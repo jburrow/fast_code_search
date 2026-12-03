@@ -7,7 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Every MCP tool now has an `fcs` command that prints the same text, from
+  the same code: `fcs read PATH[:N[-M]]` (read_file), `fcs graph deps`
+  (file_dependencies), `fcs graph affected PATH…` (change_impact),
+  `fcs graph path FROM TO` (import_path), `fcs graph overview [DIR]`
+  (dependency_overview) and `fcs status PATH…` (index_status). `--json`
+  prints the REST answer. They need the server (no offline fallback), and
+  `read` and `graph` are now command words: search for them with
+  `fcs search read`.
+- `GET /api/graph/change-impact?files=a;b`: every file that imports any of
+  several files, flat and nearest first, tests apart, with totals. MCP
+  `change_impact` now answers from it, so the REST API covers every MCP
+  tool.
+- `FCS_TOKEN`: when set, `fcs` (and `fcs mcp`) send
+  `Authorization: Bearer $FCS_TOKEN` with every request, for a server behind
+  an authenticating proxy. The server itself still checks no credentials.
+- `skills/fcs/SKILL.md`: a Claude Code agent skill that drives the `fcs`
+  command (search, read, the import graph, index freshness).
+
 ### Changed
+
+- MCP `dependency_overview` now says how many folder imports its `limit`
+  left out.
 
 - Linux downloads: the docs and every release page now say which archive to
   take. The static `x86_64-unknown-linux-musl` archive runs on any

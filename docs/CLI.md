@@ -14,9 +14,15 @@ fcs -e 'fn\s+\w+\(' -g '*.rs'    # regex, Rust files only
 fcs refs SearchEngine            # call sites and type mentions of an identifier
 fcs symbols parse_query          # definitions only
 fcs impact                       # files that use what your uncommitted changes touch
+fcs read src/main.rs:40-80       # a file with line numbers (a hit's path:line:col works too)
+fcs graph deps src/lib.rs        # what a file imports and what imports it
+fcs graph affected src/a.rs      # every file a change to a.rs can reach, tests apart
+fcs graph path src/a.rs src/b.rs # the chain of imports between two files
+fcs graph overview               # the most connected folders, cycles and hub files
 fcs -l TODO | xargs $EDITOR      # files containing TODO
 vim -q <(fcs --format vimgrep TODO)   # results as a quickfix list
 fcs status                       # is the server up, what does it hold, how current is it
+fcs status src/new.rs            # is a file you just wrote indexed yet
 fcs mcp                          # MCP over stdio, for coding agents
 fcs check                        # compare fcs with ripgrep and the import resolvers on your code
 fcs diagnose                     # what the server's diagnostic captures say
@@ -57,6 +63,14 @@ configuration file, then `http://127.0.0.1:8080`. A bind address such as
 `0.0.0.0:8080` is turned into a loopback address. The configuration file is
 `--config FILE`, else `$FCS_CONFIG`, `./fast_code_search.toml`, then
 `~/.config/fast_code_search/config.toml` (the same order as the server).
+
+The server can be on another machine: `fcs --server https://code.example:8080
+…` or `export FCS_SERVER=https://code.example:8080` works for every command,
+`fcs mcp` included. The server checks no credentials (anyone who can reach
+its web port can read the index), so a shared server belongs behind a VPN
+or an authenticating reverse proxy. For the proxy, set `FCS_TOKEN`: every
+request then carries `Authorization: Bearer $FCS_TOKEN`. It is read from
+the environment only, so it never shows in a process list.
 
 ## Options
 
@@ -142,6 +156,39 @@ Exit status: 0 when something uses the changed code, 1 when nothing does.
 How it works, what it misses and how accurate it is:
 [Diff impact](book/src/reference/impact.md).
 
+## Reading files and walking the import graph
+
+Every MCP tool has a command, so an agent (or a script) that runs shell
+commands gets what an MCP client gets without configuring MCP. These print
+the same text the MCP tools return, from the same code; only a follow-up is
+spelled as a flag (`--limit`, `--start`) instead of an argument. `--json`
+prints the REST answer instead.
+
+| Command | MCP tool | REST |
+|---|---|---|
+| `fcs QUERY`, `fcs refs`, `fcs symbols` (`-n`, `--offset`, `--max-files`, `-C`, `-g`, `--exclude`, `-s`/`-i`, `-w`, `-e`, `--deps`, `--rdeps`) | `search_code` | `GET /api/search` |
+| `fcs read PATH[:N[-M]]` (`--start`, `--end`, `-n LINES`) | `read_file` | `GET /api/file` |
+| `fcs graph deps PATH` (`--direction in\|out\|both`, `--depth 1-4`, `--limit`) | `file_dependencies` | `GET /api/graph/neighborhood` + `/api/graph/imports` |
+| `fcs graph affected PATH…` (`--limit`) | `change_impact` | `GET /api/graph/change-impact` |
+| `fcs impact` | `diff_impact` | `POST /api/impact` |
+| `fcs graph path FROM TO` | `import_path` | `GET /api/graph/path` |
+| `fcs graph overview [DIR]` (`--limit`) | `dependency_overview` | `GET /api/graph/modules` + `/api/graph/files` |
+| `fcs status [PATH…]` | `index_status` | `GET /api/status?paths=` |
+
+`fcs read` prints the whole file unless `--end` or `-n` says otherwise (the
+MCP tool reads 200 lines by default), and `PATH:N`, `PATH:N-M` or a hit's
+`PATH:N:COL` start at that line. Lists are capped like the MCP tools' (50
+files per hop or group by default, `[mcp] graph_default_limit`), and a
+capped list says how many more there are. `fcs graph affected` and `fcs
+graph path` exit 1 when nothing is affected or no chain exists.
+
+These commands need the server: unlike a search, they have no offline
+fallback, and `--offline` is an error. The words `read` and `graph` are
+commands, like `status`; to search for one of them write `fcs search read`.
+
+An agent skill that teaches a coding agent to use these commands is in
+[`skills/fcs/SKILL.md`](../skills/fcs/SKILL.md).
+
 ## MCP for coding agents
 
 `fcs mcp` serves the [Model Context Protocol](https://modelcontextprotocol.io)
@@ -201,6 +248,8 @@ no server, and exits 1 when there are no captures. See the book's
 
 - The fallback needs an `index_path`; a server started without one leaves
   nothing to search offline.
+- `fcs read`, `fcs graph …` and `fcs status PATH…` need the server; they
+  have no offline fallback.
 - Offline searches load the index each time (a few seconds for tens of
   thousands of files) and do not discover files added since the last save.
 - On a terminal, result paths are workspace-relative (`root-name/…`) unless

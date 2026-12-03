@@ -418,6 +418,120 @@ pub async fn impact_handler(
     .await
 }
 
+// --------------------------------------------------------- change impact
+
+#[derive(Debug, Deserialize)]
+pub struct ChangeImpactQuery {
+    /// Semicolon-separated paths of the files that change.
+    files: String,
+    /// Files listed in each group (tests, code); default and maximum come
+    /// from `[mcp] graph_default_limit` / `graph_max_limit`.
+    limit: Option<usize>,
+}
+
+/// One affected file and its nearest distance from a changed file.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct HopFile {
+    pub path: String,
+    pub hops: usize,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ChangeImpactResponse {
+    /// The changed files, as the index shows them.
+    pub files: Vec<String>,
+    /// Every other file that directly or transitively imports one of them.
+    pub affected: usize,
+    /// Longest nearest distance (in imports) to an affected file.
+    pub max_hops: usize,
+    pub tests_total: usize,
+    pub code_total: usize,
+    /// Affected test files, nearest first, at most `limit`.
+    pub tests: Vec<HopFile>,
+    /// Affected non-test files, nearest first, at most `limit`.
+    pub code: Vec<HopFile>,
+    /// The per-group limit applied; `tests_total`/`code_total` say what
+    /// it left out.
+    pub limit: usize,
+}
+
+/// `GET /api/graph/change-impact`: every file that imports any of `files`,
+/// directly or not, nearest first, split into tests and other code. The
+/// several-file, flat form of `/api/graph/impact` (MCP `change_impact`).
+pub async fn change_impact_handler(
+    State(state): State<WebState>,
+    ApiQuery(q): ApiQuery<ChangeImpactQuery>,
+) -> Result<Json<ChangeImpactResponse>, ApiError> {
+    let paths = super::api::split_graph_param(&q.files);
+    if paths.is_empty() {
+        return Err(ApiError::from((
+            StatusCode::BAD_REQUEST,
+            "files must not be empty".to_string(),
+        )));
+    }
+    let m = state.mcp_settings;
+    let limit = q
+        .limit
+        .unwrap_or(m.graph_default_limit)
+        .clamp(1, m.graph_max_limit);
+    blocking(state, move |_, engine| {
+        let index = &engine.dependency_index;
+        let starts = paths
+            .iter()
+            .map(|p| lookup(engine, p))
+            .collect::<Result<Vec<u32>, _>>()?;
+        // Nearest distance from any of the changed files.
+        let mut dist: FxHashMap<u32, usize> = FxHashMap::default();
+        for &s in &starts {
+            for (d, level) in index
+                .levels(s, Direction::ImportedBy, None, false)
+                .iter()
+                .enumerate()
+                .skip(1)
+            {
+                for &n in level {
+                    let e = dist.entry(n).or_insert(d);
+                    *e = (*e).min(d);
+                }
+            }
+        }
+        for s in &starts {
+            dist.remove(s);
+        }
+        let mut affected: Vec<(usize, String)> = dist
+            .into_iter()
+            .filter_map(|(id, d)| engine.display_path(id).map(|p| (d, p.into_owned())))
+            .collect();
+        affected.sort();
+        let max_hops = affected.iter().map(|(d, _)| *d).max().unwrap_or(0);
+        let total = affected.len();
+        let (tests, code): (Vec<_>, Vec<_>) =
+            affected.into_iter().partition(|(_, p)| is_test_path(p));
+        let (tests_total, code_total) = (tests.len(), code.len());
+        let listed = |v: Vec<(usize, String)>| -> Vec<HopFile> {
+            v.into_iter()
+                .take(limit)
+                .map(|(hops, path)| HopFile { path, hops })
+                .collect()
+        };
+        Ok(ChangeImpactResponse {
+            files: starts
+                .iter()
+                .zip(&paths)
+                .map(|(&id, p)| shown_path(engine, id, p))
+                .collect(),
+            affected: total,
+            max_hops,
+            tests_total,
+            code_total,
+            tests: listed(tests),
+            code: listed(code),
+            limit,
+        })
+    })
+    .await
+}
+
 // ----------------------------------------------------------- diff impact
 
 /// `POST /api/impact` body.

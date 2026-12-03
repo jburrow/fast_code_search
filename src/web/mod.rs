@@ -2,15 +2,16 @@
 
 mod api;
 mod graph;
-pub use graph::DiffImpactRequest;
+pub use graph::{ChangeImpactResponse, DiffImpactRequest, HopFile};
 mod mcp;
 pub mod metrics;
 mod single_port;
+pub mod tool_text;
 pub use single_port::{is_grpc_request, with_grpc};
 
 pub use api::{
     file_matches_to_json, results_to_json, split_graph_param, ErrorResponse, FileMatchJson,
-    LimitHitJson, ScopeJson, SearchResponse, SearchResultJson,
+    LimitHitJson, ScopeJson, SearchResponse, SearchResultJson, StatusResponse, MAX_STATUS_PATHS,
 };
 
 use crate::search::{ProgressBroadcaster, SearchEngine, SharedIndexingProgress};
@@ -260,6 +261,10 @@ pub fn create_router_with_options(
         .route("/api/dependencies", get(api::dependencies_handler))
         .route("/api/graph/neighborhood", get(graph::neighborhood_handler))
         .route("/api/graph/impact", get(graph::impact_handler))
+        .route(
+            "/api/graph/change-impact",
+            get(graph::change_impact_handler),
+        )
         .route(
             "/api/impact",
             axum::routing::post(graph::diff_impact_handler),
