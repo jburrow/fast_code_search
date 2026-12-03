@@ -1090,13 +1090,7 @@ pub async fn file_handler(
 
         let size_bytes = content.len();
         let line_count = content.lines().count();
-        // The path search results show for this file, so a client can
-        // match the two (a root reached through a symlink, as macOS's
-        // /var -> /private/var, made the recomputed form differ).
-        let file_path = engine
-            .display_path(file_id)
-            .map(std::borrow::Cow::into_owned)
-            .unwrap_or_else(|| engine.make_display_path(&mapped.path));
+        let file_path = engine.make_display_path(&mapped.path);
 
         Ok(Json(FileResponse {
             file: file_path,

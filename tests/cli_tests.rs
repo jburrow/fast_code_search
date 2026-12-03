@@ -328,6 +328,9 @@ fn check_compares_generated_queries_with_ripgrep() -> Result<()> {
 fn graph_corpus() -> Result<(TempDir, SearchEngine)> {
     let temp = TempDir::new()?;
     let root = temp.path().join("proj");
+    // The root must exist before it is added: it is canonicalized then
+    // (macOS's temp folder is under /var, a symlink to /private/var).
+    std::fs::create_dir_all(&root)?;
     let files = [
         ("pkg/__init__.py", ""),
         ("pkg/util.py", "def helper():\n    return 1\n"),
