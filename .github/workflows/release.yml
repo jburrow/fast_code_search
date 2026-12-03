@@ -177,11 +177,31 @@ jobs:
           done
           ls -la
 
+      # The gnu build links the runner's glibc, so it only runs on a glibc at
+      # least as new as the newest symbol version it uses. Read that from the
+      # binary so the release page states the real minimum.
+      - name: Find the glibc the gnu build needs
+        id: glibc
+        run: |
+          VERSION="${{ steps.version.outputs.VERSION }}"
+          ARCHIVE="artifacts/fast_code_search-${VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          mkdir -p gnu-check
+          tar -xzf "$ARCHIVE" -C gnu-check fast_code_search_server fcs
+          MIN=$(objdump -T gnu-check/fast_code_search_server gnu-check/fcs \
+            | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1)
+          if [ -z "$MIN" ]; then
+            echo "::error::could not read the glibc symbol versions from $ARCHIVE"
+            exit 1
+          fi
+          echo "gnu build needs glibc $MIN"
+          echo "MIN_GLIBC=$MIN" >> "$GITHUB_OUTPUT"
+
       - name: Extract changelog for version
         id: changelog
         run: |
           # Extract changelog section for this version
           VERSION="${{ steps.version.outputs.VERSION }}"
+          MIN_GLIBC="${{ steps.glibc.outputs.MIN_GLIBC }}"
           VERSION_NUM="${VERSION#v}"
           
           if [ -f CHANGELOG.md ]; then
@@ -214,11 +234,17 @@ jobs:
             echo
             echo "| Platform | Archive |"
             echo "|---|---|"
-            echo "| Linux x86_64 (glibc) | \`fast_code_search-${VERSION}-x86_64-unknown-linux-gnu.tar.gz\` |"
-            echo "| Linux x86_64 (static, musl) | \`fast_code_search-${VERSION}-x86_64-unknown-linux-musl.tar.gz\` |"
+            echo "| Linux x86_64 (static, musl; runs on any distribution) | \`fast_code_search-${VERSION}-x86_64-unknown-linux-musl.tar.gz\` |"
+            echo "| Linux x86_64 (glibc ${MIN_GLIBC}+) | \`fast_code_search-${VERSION}-x86_64-unknown-linux-gnu.tar.gz\` |"
             echo "| macOS Apple silicon | \`fast_code_search-${VERSION}-aarch64-apple-darwin.tar.gz\` |"
             echo "| macOS Intel | \`fast_code_search-${VERSION}-x86_64-apple-darwin.tar.gz\` |"
             echo "| Windows x86_64 | \`fast_code_search-${VERSION}-x86_64-pc-windows-msvc.zip\` |"
+            echo
+            echo "### Which Linux download?"
+            echo
+            echo "**Use \`x86_64-unknown-linux-musl\` unless your glibc is ${MIN_GLIBC} or newer.** The musl archive is statically linked and runs on any x86_64 Linux distribution."
+            echo "The \`x86_64-unknown-linux-gnu\` archive in this release needs **glibc ${MIN_GLIBC} or later** (check with \`ldd --version\`); on an older system it stops with \`version 'GLIBC_${MIN_GLIBC}' not found\`."
+            echo "See [Which Linux download?](https://jburrow.github.io/fast_code_search/docs/start/install.html#which-linux-download) for which distributions qualify."
             echo
             echo "Verify a download with the \`.sha256\` file next to it: \`sha256sum -c fast_code_search-${VERSION}-<target>.tar.gz.sha256\`."
             echo "Each archive is also signed through Sigstore; with [cosign](https://docs.sigstore.dev/cosign/installation/) installed:"

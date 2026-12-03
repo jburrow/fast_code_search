@@ -10,15 +10,15 @@ Download the archive for your platform from the
 verify it, unpack it, and put both binaries on your `PATH`:
 
 ```bash
-tar -xzf fast_code_search-v*-x86_64-unknown-linux-gnu.tar.gz
-sha256sum -c fast_code_search-v*-x86_64-unknown-linux-gnu.tar.gz.sha256
+sha256sum -c fast_code_search-v*-x86_64-unknown-linux-musl.tar.gz.sha256
+tar -xzf fast_code_search-v*-x86_64-unknown-linux-musl.tar.gz
 mkdir -p ~/.local/bin && cp fast_code_search_server fcs ~/.local/bin/
 ```
 
 | Platform | Archive |
 |---|---|
-| Linux x86_64, glibc | `…-x86_64-unknown-linux-gnu.tar.gz` |
-| Linux x86_64, static | `…-x86_64-unknown-linux-musl.tar.gz` (any distribution, no glibc dependency) |
+| Linux x86_64, static (recommended) | `…-x86_64-unknown-linux-musl.tar.gz` (any distribution, no glibc dependency) |
+| Linux x86_64, glibc | `…-x86_64-unknown-linux-gnu.tar.gz` (needs glibc 2.39 or later, see below) |
 | macOS, Apple silicon | `…-aarch64-apple-darwin.tar.gz` |
 | macOS, Intel | `…-x86_64-apple-darwin.tar.gz` |
 | Windows x86_64 | `…-x86_64-pc-windows-msvc.zip` |
@@ -26,6 +26,33 @@ mkdir -p ~/.local/bin && cp fast_code_search_server fcs ~/.local/bin/
 Each archive also contains `config.toml.example`, the startup unit files
 under `deploy/`, and the CLI and startup guides. On macOS, a downloaded
 binary may need `xattr -d com.apple.quarantine <file>` before it runs.
+
+### Which Linux download?
+
+**Use `x86_64-unknown-linux-musl` unless you know your glibc is new enough
+for the `gnu` archive.** The musl archive is statically linked: it has no
+glibc dependency and runs on any x86_64 Linux, old or new, including Alpine
+and containers.
+
+The `gnu` archive links against the system glibc and needs one at least as
+new as the release runner's. For v0.22.0 that is **glibc 2.39** (the
+binaries use `pidfd_spawnp` and `pidfd_getpid`, added in 2.39):
+
+| Works (glibc 2.39+) | Does not (older glibc) |
+|---|---|
+| Ubuntu 24.04 and later, Debian 13, Fedora 40 and later, RHEL / Rocky / Alma 10 | Ubuntu 22.04 (2.35), Debian 12 (2.36), RHEL / Rocky / Alma 9 (2.34), Amazon Linux 2023 (2.34) |
+
+Check yours with `ldd --version`. On an older glibc the `gnu` binaries stop
+at once with an error like
+`fcs: /lib/x86_64-linux-gnu/libc.so.6: version 'GLIBC_2.39' not found`;
+take the musl archive instead. Releases are built on GitHub's
+`ubuntu-latest` image, so the minimum can rise in a later release; the
+release page states it for each release.
+
+Both archives use the same allocator (mimalloc, see
+[Memory](../how-it-works/memory.md)), so musl's own slower allocator does
+not apply. No Linux arm64 archive or container image is published; on
+arm64, build with `cargo install`.
 
 ### Verifying a download
 
@@ -37,12 +64,12 @@ by this repository's release workflow for this tag, and not merely
 uploaded by someone holding the account.
 
 ```bash
-sha256sum -c fast_code_search-v0.22.0-x86_64-unknown-linux-gnu.tar.gz.sha256
+sha256sum -c fast_code_search-v0.22.0-x86_64-unknown-linux-musl.tar.gz.sha256
 cosign verify-blob \
-  --bundle fast_code_search-v0.22.0-x86_64-unknown-linux-gnu.tar.gz.sigstore.json \
+  --bundle fast_code_search-v0.22.0-x86_64-unknown-linux-musl.tar.gz.sigstore.json \
   --certificate-identity-regexp '^https://github.com/jburrow/fast_code_search/' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  fast_code_search-v0.22.0-x86_64-unknown-linux-gnu.tar.gz
+  fast_code_search-v0.22.0-x86_64-unknown-linux-musl.tar.gz
 ```
 
 [`cosign`](https://docs.sigstore.dev/cosign/installation/) is a single
