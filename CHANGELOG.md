@@ -31,6 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - MCP `dependency_overview` now says how many folder imports its `limit`
   left out.
+- `GET /api/file` (and MCP `read_file`) name the file by the path search
+  results show. With an indexed folder reached through a symlink (macOS
+  `/var` → `/private/var`) they could print an absolute path instead.
 
 - Linux downloads: the docs and every release page now say which archive to
   take. The static `x86_64-unknown-linux-musl` archive runs on any
