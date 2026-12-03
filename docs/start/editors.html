@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-92f45008.js";
+            window.path_to_searchindex_js = "../searchindex-864f3ddd.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-e1b44905.js"></script>
@@ -216,6 +216,13 @@ over stdio to the same endpoint:</p>
 </code></pre>
 <p>The tools and their arguments are listed under
 <a href="../imported/api.html#mcp-coding-agents">MCP</a> in the API reference.</p>
+<p>Agents that run shell commands can use <code>fcs</code> instead of MCP: every tool has
+a command that prints the same text (see
+<a href="../imported/cli.html#reading-files-and-walking-the-import-graph">Reading files and walking the import graph</a>).
+The repository’s <a href="https://github.com/jburrow/fast_code_search/blob/main/skills/fcs/SKILL.md"><code>skills/fcs/SKILL.md</code></a>
+is a Claude Code skill that teaches an agent those commands: copy the
+<code>skills/fcs</code> folder to <code>~/.claude/skills/</code> (every project) or a project’s
+<code>.claude/skills/</code>.</p>
 <h2 id="shell"><a class="header" href="#shell">Shell</a></h2>
 <pre><code class="language-bash">fcs -l TODO | xargs $EDITOR           # open every file containing TODO
 fcs -l 'fn main' | fzf | xargs $EDITOR
