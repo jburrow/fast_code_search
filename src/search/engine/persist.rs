@@ -326,6 +326,8 @@ impl SearchEngine {
                             line: 0,
                             column: 0,
                             is_definition: true,
+                            container: None,
+                            span: None,
                         });
                     }
                 }

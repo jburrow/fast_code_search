@@ -21,12 +21,13 @@ pub use background_indexer::{
 #[doc(hidden)]
 pub use dir_stamps::{restart_walk_for_bench, TEST_WALK_DELAY_NS};
 pub use engine::{
-    create_progress_broadcaster, unix_now_ms, BudgetRule, FileCheck, FolderProblems, GraphScope,
-    ImpactOptions, ImpactReport, IndexFreshness, IndexingProgress, IndexingStatus, InvariantReport,
-    LoadIndexResult, LoadingPhase, MemoryBreakdown, MemoryPart, PartialIndexedFile, PathFreshness,
-    PathMatch, PathQuery, PathSearch, PreIndexedFile, ProgressBroadcaster, QueryRun, RankMode,
-    ReadFailures, SearchEngine, SearchLimit, SearchLimits, SearchMatch, SearchRankingInfo,
-    SearchSettings, SearchStats, SharedIndexingProgress, WatchBacklog,
+    create_progress_broadcaster, unix_now_ms, BudgetRule, FileCheck, FolderProblems, FoundSymbol,
+    FoundSymbols, GraphScope, ImpactOptions, ImpactReport, IndexFreshness, IndexingProgress,
+    IndexingStatus, InvariantReport, LoadIndexResult, LoadingPhase, MemoryBreakdown, MemoryPart,
+    PartialIndexedFile, PathFreshness, PathMatch, PathQuery, PathSearch, PreIndexedFile,
+    ProgressBroadcaster, QueryRun, RankMode, ReadFailures, SearchEngine, SearchLimit, SearchLimits,
+    SearchMatch, SearchRankingInfo, SearchSettings, SearchStats, SharedIndexingProgress,
+    SymbolQuery, WatchBacklog,
 };
 pub use file_discovery::{
     discover_files, EligibilityProbe, FileDiscoveryConfig, FileDiscoveryIterator,

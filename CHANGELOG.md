@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- REST endpoints for editor symbol features, so an extension can build a
+  workspace symbol search and an outline on fcs (VS Code's
+  `WorkspaceSymbolProvider` and `DocumentSymbolProvider`, LSP
+  `workspace/symbol` and `textDocument/documentSymbol`).
+  `GET /api/symbols?q=…` lists definitions by name, one row each, best
+  first, with `kind`, `lsp_kind`, `container` (`Model.save`), the name's
+  LSP range (UTF-16 columns) and an exact `total`; `fuzzy=true` also
+  matches names holding the query's letters in order. `GET /api/outline`
+  and `POST /api/outline` (for unsaved text) give a file's definitions as
+  a tree with each declaration's whole range and its name's. See "Symbols
+  for editors" in the API reference, with the limitations.
+
 - Every MCP tool now has an `fcs` command that prints the same text, from
   the same code: `fcs read PATH[:N[-M]]` (read_file), `fcs graph deps`
   (file_dependencies), `fcs graph affected PATH…` (change_impact),
@@ -29,6 +41,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Each symbol in the index now records its container (the class, `impl`,
+  module or function it is defined in). Index format v14: the first start
+  after upgrading rebuilds the index. Symbols stay 16 bytes in memory and
+  take 16 bytes on disk instead of 14.
+- Kinds follow the syntax more closely: a Python or PHP function defined
+  in a class is a `method`, and a TypeScript `namespace` is a `module`
+  rather than a `class`.
 - MCP `dependency_overview` now says how many folder imports its `limit`
   left out.
 

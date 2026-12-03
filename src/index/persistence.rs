@@ -404,7 +404,7 @@ pub struct PersistedIndex {
     #[serde(skip)]
     pub trigram_index: PersistedTrigramIndex,
     /// Per-file symbols (by position in `files`), each name stored once.
-    /// (Format v13 / magic FCSIDX10.)
+    /// (Format v14 / magic FCSIDX11: each symbol names its container.)
     #[serde(default)]
     pub symbols: PersistedSymbols,
     /// Resolved dependency edges as (from_file_idx, to_file_idx) pairs
@@ -502,7 +502,7 @@ const HEADER_LEN: usize = 8 + 4 + 4 + 8 + 4 + 8;
 /// foreign file is rejected immediately — never letting a bogus length prefix
 /// drive a multi-gigabyte allocation. The trailing digits are a format version;
 /// bump them on any incompatible on-disk change.
-const INDEX_MAGIC: &[u8; 8] = b"FCSIDX10";
+const INDEX_MAGIC: &[u8; 8] = b"FCSIDX11";
 
 /// Build the bincode options used for *both* save and load.
 ///
@@ -522,7 +522,8 @@ impl PersistedIndex {
     /// 11: checkpoints keep removed ids as empty slots (`dead_slots`).
     /// 12: folder stamps count each folder's eligible files.
     /// 13: symbols are packed, each name stored once (`symbols`).
-    pub const CURRENT_VERSION: u32 = 13;
+    /// 14: each symbol names its container (`PackedSymbol::container`).
+    pub const CURRENT_VERSION: u32 = 14;
 
     /// Create a new persisted index from the current state
     #[allow(clippy::too_many_arguments)]
@@ -1227,7 +1228,13 @@ mod tests {
     #[test]
     fn test_load_rejects_older_magic() {
         let temp = tempfile::TempDir::new().unwrap();
-        for old_magic in [b"FCSIDX01", b"FCSIDX02", b"FCSIDX03", b"FCSIDX04"] {
+        for old_magic in [
+            b"FCSIDX01",
+            b"FCSIDX02",
+            b"FCSIDX03",
+            b"FCSIDX04",
+            b"FCSIDX10",
+        ] {
             let p = temp
                 .path()
                 .join(format!("{}.bin", String::from_utf8_lossy(old_magic)));
@@ -1419,6 +1426,8 @@ mod tests {
                 line: 3,
                 column: 3,
                 is_definition: true,
+                container: Some("greeter".into()),
+                span: None,
             }],
             vec![],
         ]);
@@ -1477,7 +1486,7 @@ mod tests {
     }
 
     fn golden_path() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/index-v13.fcsidx")
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/index-v14.fcsidx")
     }
 
     /// Roadmap 6.1: the on-disk format is pinned by a committed fixture.
@@ -1494,7 +1503,7 @@ mod tests {
         if std::env::var_os("FCS_WRITE_GOLDEN").is_some() {
             std::fs::write(golden_path(), &bytes).unwrap();
         }
-        let golden = std::fs::read(golden_path()).expect("fixture tests/fixtures/index-v13.fcsidx");
+        let golden = std::fs::read(golden_path()).expect("fixture tests/fixtures/index-v14.fcsidx");
         assert_eq!(&bytes[..8], INDEX_MAGIC);
         assert!(
             bytes == golden,
@@ -1513,6 +1522,10 @@ mod tests {
         assert_eq!(loaded.files[1].path, PathBuf::from("/fixture/src/main.rs"));
         assert_eq!(loaded.files[0].mtime, 1_700_000_000_000_000_001);
         assert_eq!(loaded.symbols.file(0)[0].name, "hello");
+        assert_eq!(
+            loaded.symbols.file(0)[0].container.as_deref(),
+            Some("greeter")
+        );
         assert!(loaded.symbols.file(1).is_empty());
         assert_eq!(loaded.dependency_edges, vec![(1, 0)]);
         assert_eq!(loaded.pending_imports.len(), 1);

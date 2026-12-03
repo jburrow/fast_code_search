@@ -4735,3 +4735,91 @@ async fn test_single_port_serves_grpc_ui_rest_and_mcp() -> Result<()> {
     );
     Ok(())
 }
+
+/// `/api/symbols` and `/api/outline`: what an editor's workspace symbol
+/// search and outline need (name, kind, container, LSP ranges).
+#[tokio::test]
+async fn test_symbols_and_outline_endpoints() -> Result<()> {
+    let temp_dir = TempDir::new()?;
+    let src = "class Model:\n    def save(self):\n        pass\n\ndef save_all():\n    pass\n";
+    let path = temp_dir.path().join("app/model.py");
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    std::fs::write(&path, src)?;
+    let engine: AppState = Arc::new(RwLock::new(SearchEngine::new()));
+    {
+        let mut eng = engine.write().unwrap();
+        eng.index_file(&path)?;
+        eng.finalize();
+    }
+    let progress = Arc::new(RwLock::new(IndexingProgress::default()));
+    let router = create_router(engine, progress, create_progress_broadcaster(), None);
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let client = reqwest::Client::new();
+
+    let body: serde_json::Value = client
+        .get(format!("{base}/api/symbols"))
+        .query(&[("q", "save"), ("max", "1")])
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(body["total"], 2, "{body}");
+    assert_eq!(body["next_offset"], 1, "{body}");
+    let save = &body["symbols"][0];
+    assert_eq!(save["name"], "save", "exact name first: {body}");
+    assert_eq!(save["kind"], "method");
+    assert_eq!(save["lsp_kind"], 6);
+    assert_eq!(save["container"], "Model");
+    assert_eq!(save["line"], 2);
+    assert_eq!(
+        save["selection_range"],
+        serde_json::json!({"start": {"line": 1, "character": 8}, "end": {"line": 1, "character": 12}})
+    );
+    assert!(save["file_path"]
+        .as_str()
+        .unwrap()
+        .ends_with("app/model.py"));
+
+    let bad = client
+        .get(format!("{base}/api/symbols"))
+        .query(&[("q", "save"), ("kind", "widget")])
+        .send()
+        .await?;
+    assert_eq!(bad.status(), 400);
+
+    let outline: serde_json::Value = client
+        .get(format!("{base}/api/outline"))
+        .query(&[("file", "app/model.py")])
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(outline["total"], 3, "{outline}");
+    assert_eq!(outline["symbols"][0]["name"], "Model");
+    assert_eq!(
+        outline["symbols"][0]["range"],
+        serde_json::json!({"start": {"line": 0, "character": 0}, "end": {"line": 2, "character": 12}})
+    );
+    assert_eq!(outline["symbols"][0]["children"][0]["name"], "save");
+    assert_eq!(outline["symbols"][1]["name"], "save_all");
+
+    // An unsaved buffer: the posted text, not the file on disk.
+    let posted: serde_json::Value = client
+        .post(format!("{base}/api/outline"))
+        .json(&serde_json::json!({"file": "app/model.py", "content": "def fresh():\n    pass\n"}))
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(posted["symbols"][0]["name"], "fresh", "{posted}");
+
+    let missing = client
+        .get(format!("{base}/api/outline"))
+        .query(&[("file", "nope.py")])
+        .send()
+        .await?;
+    assert_eq!(missing.status(), 404);
+    Ok(())
+}
