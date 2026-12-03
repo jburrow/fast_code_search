@@ -499,6 +499,7 @@ every place in the same PR, and say in the PR which you updated:
 | Search limits and defaults | `docs/book/src/benchmarks/search-limits.md`, `docs/book/src/reference/config-template.md`, the server's `--init` template |
 | Divergences from grep, ripgrep and git grep | `docs/book/src/reference/matching.md` |
 | Released version | `Cargo.toml`, `Cargo.lock`, `CHANGELOG.md`, `docs/book/src/start/install.md` |
+| Minimum glibc of the `linux-gnu` archive | `README.md`, `docs/book/src/start/install.md` (the release page states it per release: the release workflow reads it from the binary) |
 | Ports, CLI flags, config keys | `README.md`, `docs/CLI.md`, the book's reference pages |
 
 Numbers always name the Benchmarks run and commit they come from, so a
@@ -575,6 +576,10 @@ immutable, so a mistake means a new patch version, not an edit.
      ./fcs --version                     # fcs X.Y.Z
      ./fast_code_search_server --version # fast_code_search X.Y.Z
      ```
+   - The release page's "Which Linux download?" note names a glibc. If it
+     differs from the minimum in `README.md` and
+     `docs/book/src/start/install.md`, update both (and the distribution
+     list there) in a follow-up PR.
    - A smoke run indexes a public tree (for example tokio), `GET
      /api/check` reports no problems, and a plain search returns the same
      count as `rg -F` on that tree.
@@ -588,8 +593,8 @@ checksum and a Sigstore bundle (`.sigstore.json`):
 
 | Platform | Archive |
 |----------|---------|
-| Linux x86_64 (glibc) | `fast_code_search-v{VERSION}-x86_64-unknown-linux-gnu.tar.gz` |
-| Linux x86_64 (musl, static) | `fast_code_search-v{VERSION}-x86_64-unknown-linux-musl.tar.gz` |
+| Linux x86_64 (musl, static; any distribution) | `fast_code_search-v{VERSION}-x86_64-unknown-linux-musl.tar.gz` |
+| Linux x86_64 (glibc, needs the release runner's glibc or newer) | `fast_code_search-v{VERSION}-x86_64-unknown-linux-gnu.tar.gz` |
 | macOS x86_64 | `fast_code_search-v{VERSION}-x86_64-apple-darwin.tar.gz` |
 | macOS ARM64 | `fast_code_search-v{VERSION}-aarch64-apple-darwin.tar.gz` |
 | Windows x86_64 | `fast_code_search-v{VERSION}-x86_64-pc-windows-msvc.zip` |

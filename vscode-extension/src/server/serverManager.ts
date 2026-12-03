@@ -29,9 +29,11 @@ const BINARY_NAME = "fast_code_search_server";
  * published to GitHub Releases.
  */
 const TARGET_MAP: Record<string, Record<string, string>> = {
+  // The static musl build runs on any Linux distribution; the glibc build
+  // needs a glibc as new as the release runner's. No Linux arm64 build is
+  // published.
   linux: {
-    x64: "x86_64-unknown-linux-gnu",
-    arm64: "aarch64-unknown-linux-gnu",
+    x64: "x86_64-unknown-linux-musl",
   },
   darwin: {
     x64: "x86_64-apple-darwin",

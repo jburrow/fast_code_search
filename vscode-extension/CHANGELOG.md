@@ -9,7 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Added
-- **Auto-download**: on first use the extension downloads the correct `fast_code_search_server` binary for the current platform (Linux x86-64/arm64, macOS x86-64/arm64, Windows x86-64) from GitHub Releases.
+- **Auto-download**: on first use the extension downloads the correct `fast_code_search_server` binary for the current platform (Linux x86-64, as the static musl build that runs on any distribution; macOS x86-64/arm64, Windows x86-64) from GitHub Releases.
 - **Auto-start**: the server process is automatically started against the open workspace folders when a workspace is opened.
 - `ServerManager` class (`src/server/serverManager.ts`) encapsulates binary detection, download with HTTP redirect following, archive extraction, process spawning, and health-check polling.
 - New configuration settings:

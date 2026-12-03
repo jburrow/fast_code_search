@@ -50,7 +50,10 @@ and type mention of an identifier, across languages. The weights live in one fil
 **Release archive** (Linux, macOS, Windows): download from
 [releases](https://github.com/jburrow/fast_code_search/releases/latest), unpack, and
 put `fast_code_search_server` and `fcs` on your `PATH`. Each archive includes a
-config template, the startup unit files and the guides.
+config template, the startup unit files and the guides. On Linux, take the
+static `x86_64-unknown-linux-musl` archive: it runs on any distribution. The
+`linux-gnu` archive needs glibc 2.39 or later (Ubuntu 24.04+, Debian 13+);
+see [Which Linux download?](https://jburrow.github.io/fast_code_search/docs/start/install.html#which-linux-download).
 
 **With cargo** (Rust 1.91+; the source build also needs `protoc`):
 

@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Linux downloads: the docs and every release page now say which archive to
+  take. The static `x86_64-unknown-linux-musl` archive runs on any
+  distribution; the `linux-gnu` archive needs a glibc at least as new as the
+  release runner's (2.39 for v0.22.0, so not Ubuntu 22.04, Debian 12 or
+  RHEL 9). The release workflow reads the minimum from the built binary and
+  prints it on the release page. The VS Code extension now downloads the
+  musl build on Linux, and no longer asks for a Linux arm64 build that is
+  not published.
+
 ## [0.22.0] - 2026-11-26
 
 Dependency upgrades: file watching moves to notify 9, which brings upstream
