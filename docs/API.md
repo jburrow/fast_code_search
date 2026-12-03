@@ -193,6 +193,7 @@ edge, so it is left out too.
 | Endpoint | Parameters | Returns |
 |----------|------------|---------|
 | `GET /api/graph/neighborhood` | `file`, `depth` (1–4, default 2), `limit` (files per level, default 12, max 500), `expand` (comma-separated levels to list up to 500 files, e.g. `-2,1`) | `nodes` (`path`, signed `depth`: negative for files it imports, positive for files importing it; `imports`, `imported_by`, `test`, `cycle`), `edges` among them (`from`, `to`, `cycle`, `containment`), `hidden` (per level: `count` and the shared `folder` or number of `folders`), and `upstream` / `downstream` totals |
+| `GET /api/graph/change-impact` | `files` (semicolon-separated, one or more), `limit` (files per group; default 50 and max 500 from `[mcp] graph_default_limit` / `graph_max_limit`) | Every other file that directly or transitively imports any of `files`, flat and nearest first: `files` (as the index shows them), `affected`, `max_hops`, `tests_total` / `code_total`, `tests` and `code` (`path`, `hops`; at most `limit` each, the totals count the rest), `limit`. What MCP `change_impact` and `fcs graph affected` show. 400 when `files` is empty |
 | `GET /api/graph/impact` | `file`, `limit`, `expand` | Every file that transitively imports `file`, by distance: `affected`, `levels`, `tests_total`, `tests` (up to 200, nearest first), plus `nodes` / `edges` / `hidden` as above |
 | `GET /api/graph/path` | `from`, `to` | The shortest import chain as `files` (each imports the next). When there is none from `from` to `to`, the reverse chain with `reversed: true`; `found: false` when neither exists |
 | `GET /api/graph/modules` | — | The graph collapsed to folders: `folders` (`files`, `imports`, `imported_by`, `cycle`) and `edges` (`from`, `to`, `count` of file imports, `cycle`); `unresolved_imports`, the imports that resolve to no indexed file, and `unresolved_local`, those of them written as a path into the project (`./x`, `.x`, `crate::`, `@/`), which point at a broken import or a form fcs does not resolve. Cached until the index changes |
@@ -269,7 +270,9 @@ to the same endpoint (it finds the server like every `fcs` command:
 | `index_status` | `paths` (optional, at most 100) | When the index last synced with disk and whether file watching is on, plus, for each path, whether it is current, stale, not indexed yet or deleted. See [Index freshness](#index-freshness) |
 
 Every tool is read-only and answers from the same handlers as the REST API,
-so it shares their search permits, deadlines and caps. Results use the
+so it shares their search permits, deadlines and caps, and every tool has
+an `fcs` command that prints the same text (see the table in
+[CLI.md](CLI.md#reading-files-and-walking-the-import-graph)). Results use the
 root-relative paths search results print, and lists are capped with a note
 saying what was left out. The graph tools say which languages have import
 edges (Rust, Python, JavaScript/TypeScript), so an empty answer for another

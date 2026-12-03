@@ -21,7 +21,9 @@ Commands:
   refs      Find references (call sites, type mentions) of an identifier; `kind:call`, `kind:type`, `kind:value`, `kind:attribute` keep one kind
   symbols   Search symbol definitions (functions, types, classes, ...) only
   impact    The files that use each function, class, method or constant a diff changes (default: your uncommitted changes, `git diff HEAD`)
-  status    Show whether the server is reachable and what it has indexed
+  read      Read an indexed file with line numbers (MCP read_file)
+  graph     The import graph: deps, affected, path, overview
+  status    Show whether the server is reachable and what it has indexed; with paths, whether each file is indexed and current (MCP index_status)
   mcp       Serve MCP over stdio by relaying to the server's /mcp endpoint (for agents that launch a command rather than connect to a URL)
   check     Check fcs against independent tools on your own code: generated queries against ripgrep, and the import graph against Python's and TypeScript's own resolvers when they are installed
   diagnose  Summarize the server's diagnostic captures (written when `[diagnostics] capture = true` and the server is slow or stuck)
@@ -82,9 +84,15 @@ Examples:
   fcs refs SearchEngine         call sites and type mentions
   fcs symbols parse_query       definitions only
   fcs impact                    files that use what your uncommitted changes touch
+  fcs read src/main.rs:40-80    a file with line numbers
+  fcs graph deps src/lib.rs     what a file imports and what imports it
+  fcs graph affected src/a.rs   every file a change to a.rs can reach, tests apart
+  fcs graph path src/a.rs src/b.rs  how two files are connected
+  fcs graph overview            the most connected folders and hub files
   fcs -l TODO | xargs $EDITOR   files containing TODO
   vim -q <(fcs --format vimgrep TODO)
   fcs status                    is the server up, what does it hold
+  fcs status src/a.rs           is a file you just wrote indexed yet
   fcs mcp                       MCP over stdio, for coding agents
   fcs check                     compare fcs with ripgrep and the import resolvers
   fcs diagnose                  what the server's diagnostic captures say
@@ -136,25 +144,28 @@ Options:
       --server <URL>
           Server base URL (default: $FCS_SERVER, then the config's web_address, then http://127.0.0.1:8080)
 
-      --config <FILE>
-          Configuration file (default: $FCS_CONFIG, ./fast_code_search.toml, ~/.config/fast_code_search/config.toml)
-
-      --offline
-          Search the on-disk index directly instead of asking the server
-
       --timeout-ms <MS>
           Stop scanning after this many milliseconds and return the best so far
           
           [default: 0]
 
+      --config <FILE>
+          Configuration file (default: $FCS_CONFIG, ./fast_code_search.toml, ~/.config/fast_code_search/config.toml)
+
       --max-files <N>
           Most candidate files to read, best first (default: the server's search.fast_rank_files, no limit)
+
+      --deps <PATH[:N]>
+          Only search this file and what it imports, N hops deep (1 by default; `*` for any distance). Repeatable; `-PATH` leaves them out
+
+      --offline
+          Search the on-disk index directly instead of asking the server
 
       --no-offline
           Never fall back to the on-disk index when the server is unreachable
 
-      --deps <PATH[:N]>
-          Only search this file and what it imports, N hops deep (1 by default; `*` for any distance). Repeatable; `-PATH` leaves them out
+      --rdeps <PATH[:N]>
+          Only search this file and the files that import it (as `--deps`)
 
       --index-path <FILE>
           Index file for offline searches (default: the config's index_path)
@@ -166,9 +177,6 @@ Options:
           - grouped: File headings with `line:col: text` underneath (default on a terminal)
           - vimgrep: One `path:line:col:text` line per hit (default when piped)
           - json:    The server's JSON response, one object
-
-      --rdeps <PATH[:N]>
-          Only search this file and the files that import it (as `--deps`)
 
       --json
           Shorthand for --format json
@@ -238,25 +246,28 @@ Options:
       --server <URL>
           Server base URL (default: $FCS_SERVER, then the config's web_address, then http://127.0.0.1:8080)
 
-      --config <FILE>
-          Configuration file (default: $FCS_CONFIG, ./fast_code_search.toml, ~/.config/fast_code_search/config.toml)
-
-      --offline
-          Search the on-disk index directly instead of asking the server
-
       --timeout-ms <MS>
           Stop scanning after this many milliseconds and return the best so far
           
           [default: 0]
 
+      --config <FILE>
+          Configuration file (default: $FCS_CONFIG, ./fast_code_search.toml, ~/.config/fast_code_search/config.toml)
+
       --max-files <N>
           Most candidate files to read, best first (default: the server's search.fast_rank_files, no limit)
+
+      --deps <PATH[:N]>
+          Only search this file and what it imports, N hops deep (1 by default; `*` for any distance). Repeatable; `-PATH` leaves them out
+
+      --offline
+          Search the on-disk index directly instead of asking the server
 
       --no-offline
           Never fall back to the on-disk index when the server is unreachable
 
-      --deps <PATH[:N]>
-          Only search this file and what it imports, N hops deep (1 by default; `*` for any distance). Repeatable; `-PATH` leaves them out
+      --rdeps <PATH[:N]>
+          Only search this file and the files that import it (as `--deps`)
 
       --index-path <FILE>
           Index file for offline searches (default: the config's index_path)
@@ -268,9 +279,6 @@ Options:
           - grouped: File headings with `line:col: text` underneath (default on a terminal)
           - vimgrep: One `path:line:col:text` line per hit (default when piped)
           - json:    The server's JSON response, one object
-
-      --rdeps <PATH[:N]>
-          Only search this file and the files that import it (as `--deps`)
 
       --json
           Shorthand for --format json
@@ -340,25 +348,28 @@ Options:
       --server <URL>
           Server base URL (default: $FCS_SERVER, then the config's web_address, then http://127.0.0.1:8080)
 
-      --config <FILE>
-          Configuration file (default: $FCS_CONFIG, ./fast_code_search.toml, ~/.config/fast_code_search/config.toml)
-
-      --offline
-          Search the on-disk index directly instead of asking the server
-
       --timeout-ms <MS>
           Stop scanning after this many milliseconds and return the best so far
           
           [default: 0]
 
+      --config <FILE>
+          Configuration file (default: $FCS_CONFIG, ./fast_code_search.toml, ~/.config/fast_code_search/config.toml)
+
       --max-files <N>
           Most candidate files to read, best first (default: the server's search.fast_rank_files, no limit)
+
+      --deps <PATH[:N]>
+          Only search this file and what it imports, N hops deep (1 by default; `*` for any distance). Repeatable; `-PATH` leaves them out
+
+      --offline
+          Search the on-disk index directly instead of asking the server
 
       --no-offline
           Never fall back to the on-disk index when the server is unreachable
 
-      --deps <PATH[:N]>
-          Only search this file and what it imports, N hops deep (1 by default; `*` for any distance). Repeatable; `-PATH` leaves them out
+      --rdeps <PATH[:N]>
+          Only search this file and the files that import it (as `--deps`)
 
       --index-path <FILE>
           Index file for offline searches (default: the config's index_path)
@@ -370,9 +381,6 @@ Options:
           - grouped: File headings with `line:col: text` underneath (default on a terminal)
           - vimgrep: One `path:line:col:text` line per hit (default when piped)
           - json:    The server's JSON response, one object
-
-      --rdeps <PATH[:N]>
-          Only search this file and the files that import it (as `--deps`)
 
       --json
           Shorthand for --format json
@@ -472,12 +480,399 @@ Options:
           Print help (see a summary with '-h')
 ```
 
+## `fcs read --help`
+
+```text
+Read an indexed file with line numbers (MCP read_file)
+
+Usage: fcs read [OPTIONS] <PATH>
+
+Arguments:
+  <PATH>
+          The file, as search results print it (a unique suffix such as src/main.rs also works). `PATH:N` (or a hit's `PATH:N:COL`) starts at line N and `PATH:N-M` reads lines N to M
+
+Options:
+      --start <N>
+          First line to print (default 1)
+
+      --end <N>
+          Last line to print, inclusive (default: the end of the file)
+
+  -n, --lines <N>
+          Lines to print from the start line
+
+      --server <URL>
+          Server base URL (default: $FCS_SERVER, then the config's web_address, then http://127.0.0.1:8080)
+
+      --config <FILE>
+          Configuration file (default: $FCS_CONFIG, ./fast_code_search.toml, ~/.config/fast_code_search/config.toml)
+
+      --offline
+          Search the on-disk index directly instead of asking the server
+
+      --no-offline
+          Never fall back to the on-disk index when the server is unreachable
+
+      --index-path <FILE>
+          Index file for offline searches (default: the config's index_path)
+
+      --format <FORMAT>
+          Output layout (default: grouped on a terminal, vimgrep when piped)
+
+          Possible values:
+          - grouped: File headings with `line:col: text` underneath (default on a terminal)
+          - vimgrep: One `path:line:col:text` line per hit (default when piped)
+          - json:    The server's JSON response, one object
+
+      --json
+          Shorthand for --format json
+
+  -l, --files-with-matches
+          Print every file that matches, once, best first (pages through all hits)
+
+      --absolute
+          Print absolute paths (needs the roots from the configuration)
+
+      --color <COLOR>
+          Colour output: auto (terminal only, honours NO_COLOR), always, never
+          
+          [default: auto]
+          [possible values: auto, always, never]
+
+  -q, --quiet
+          No summary or fallback notes on stderr
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## `fcs graph --help`
+
+```text
+The import graph: deps, affected, path, overview
+
+Usage: fcs graph [OPTIONS] <COMMAND>
+
+Commands:
+  deps      The files a file imports and the files that import it, with the line of each direct import (MCP file_dependencies)
+  affected  Every file that directly or transitively imports any of these files, nearest first, tests apart (MCP change_impact)
+  path      The shortest chain of imports between two files (MCP import_path)
+  overview  The most connected folders, folder imports, import cycles and hub files (MCP dependency_overview)
+  help      Print this message or the help of the given subcommand(s)
+
+Options:
+      --server <URL>
+          Server base URL (default: $FCS_SERVER, then the config's web_address, then http://127.0.0.1:8080)
+
+      --config <FILE>
+          Configuration file (default: $FCS_CONFIG, ./fast_code_search.toml, ~/.config/fast_code_search/config.toml)
+
+      --offline
+          Search the on-disk index directly instead of asking the server
+
+      --no-offline
+          Never fall back to the on-disk index when the server is unreachable
+
+      --index-path <FILE>
+          Index file for offline searches (default: the config's index_path)
+
+      --format <FORMAT>
+          Output layout (default: grouped on a terminal, vimgrep when piped)
+
+          Possible values:
+          - grouped: File headings with `line:col: text` underneath (default on a terminal)
+          - vimgrep: One `path:line:col:text` line per hit (default when piped)
+          - json:    The server's JSON response, one object
+
+      --json
+          Shorthand for --format json
+
+  -l, --files-with-matches
+          Print every file that matches, once, best first (pages through all hits)
+
+      --absolute
+          Print absolute paths (needs the roots from the configuration)
+
+      --color <COLOR>
+          Colour output: auto (terminal only, honours NO_COLOR), always, never
+          
+          [default: auto]
+          [possible values: auto, always, never]
+
+  -q, --quiet
+          No summary or fallback notes on stderr
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## `fcs graph deps --help`
+
+```text
+The files a file imports and the files that import it, with the line of each direct import (MCP file_dependencies)
+
+Usage: fcs graph deps [OPTIONS] <PATH>
+
+Arguments:
+  <PATH>
+          
+
+Options:
+      --direction <DIRECTION>
+          out = what it imports, in = what imports it
+          
+          [default: both]
+          [possible values: in, out, both]
+
+      --depth <N>
+          Import hops to follow (1 to 4)
+          
+          [default: 1]
+
+      --limit <N>
+          Files listed per hop; the rest are counted (at most the server's `[mcp] graph_max_limit`)
+          
+          [default: 50]
+
+      --server <URL>
+          Server base URL (default: $FCS_SERVER, then the config's web_address, then http://127.0.0.1:8080)
+
+      --config <FILE>
+          Configuration file (default: $FCS_CONFIG, ./fast_code_search.toml, ~/.config/fast_code_search/config.toml)
+
+      --offline
+          Search the on-disk index directly instead of asking the server
+
+      --no-offline
+          Never fall back to the on-disk index when the server is unreachable
+
+      --index-path <FILE>
+          Index file for offline searches (default: the config's index_path)
+
+      --format <FORMAT>
+          Output layout (default: grouped on a terminal, vimgrep when piped)
+
+          Possible values:
+          - grouped: File headings with `line:col: text` underneath (default on a terminal)
+          - vimgrep: One `path:line:col:text` line per hit (default when piped)
+          - json:    The server's JSON response, one object
+
+      --json
+          Shorthand for --format json
+
+  -l, --files-with-matches
+          Print every file that matches, once, best first (pages through all hits)
+
+      --absolute
+          Print absolute paths (needs the roots from the configuration)
+
+      --color <COLOR>
+          Colour output: auto (terminal only, honours NO_COLOR), always, never
+          
+          [default: auto]
+          [possible values: auto, always, never]
+
+  -q, --quiet
+          No summary or fallback notes on stderr
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## `fcs graph affected --help`
+
+```text
+Every file that directly or transitively imports any of these files, nearest first, tests apart (MCP change_impact)
+
+Usage: fcs graph affected [OPTIONS] <PATH>...
+
+Arguments:
+  <PATH>...
+          
+
+Options:
+      --limit <N>
+          Files listed in each group (tests, code); the rest are counted (default and maximum: the server's `[mcp] graph_default_limit` and `graph_max_limit`)
+
+      --server <URL>
+          Server base URL (default: $FCS_SERVER, then the config's web_address, then http://127.0.0.1:8080)
+
+      --config <FILE>
+          Configuration file (default: $FCS_CONFIG, ./fast_code_search.toml, ~/.config/fast_code_search/config.toml)
+
+      --offline
+          Search the on-disk index directly instead of asking the server
+
+      --no-offline
+          Never fall back to the on-disk index when the server is unreachable
+
+      --index-path <FILE>
+          Index file for offline searches (default: the config's index_path)
+
+      --format <FORMAT>
+          Output layout (default: grouped on a terminal, vimgrep when piped)
+
+          Possible values:
+          - grouped: File headings with `line:col: text` underneath (default on a terminal)
+          - vimgrep: One `path:line:col:text` line per hit (default when piped)
+          - json:    The server's JSON response, one object
+
+      --json
+          Shorthand for --format json
+
+  -l, --files-with-matches
+          Print every file that matches, once, best first (pages through all hits)
+
+      --absolute
+          Print absolute paths (needs the roots from the configuration)
+
+      --color <COLOR>
+          Colour output: auto (terminal only, honours NO_COLOR), always, never
+          
+          [default: auto]
+          [possible values: auto, always, never]
+
+  -q, --quiet
+          No summary or fallback notes on stderr
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## `fcs graph path --help`
+
+```text
+The shortest chain of imports between two files (MCP import_path)
+
+Usage: fcs graph path [OPTIONS] <FROM> <TO>
+
+Arguments:
+  <FROM>
+          
+
+  <TO>
+          
+
+Options:
+      --server <URL>
+          Server base URL (default: $FCS_SERVER, then the config's web_address, then http://127.0.0.1:8080)
+
+      --config <FILE>
+          Configuration file (default: $FCS_CONFIG, ./fast_code_search.toml, ~/.config/fast_code_search/config.toml)
+
+      --offline
+          Search the on-disk index directly instead of asking the server
+
+      --no-offline
+          Never fall back to the on-disk index when the server is unreachable
+
+      --index-path <FILE>
+          Index file for offline searches (default: the config's index_path)
+
+      --format <FORMAT>
+          Output layout (default: grouped on a terminal, vimgrep when piped)
+
+          Possible values:
+          - grouped: File headings with `line:col: text` underneath (default on a terminal)
+          - vimgrep: One `path:line:col:text` line per hit (default when piped)
+          - json:    The server's JSON response, one object
+
+      --json
+          Shorthand for --format json
+
+  -l, --files-with-matches
+          Print every file that matches, once, best first (pages through all hits)
+
+      --absolute
+          Print absolute paths (needs the roots from the configuration)
+
+      --color <COLOR>
+          Colour output: auto (terminal only, honours NO_COLOR), always, never
+          
+          [default: auto]
+          [possible values: auto, always, never]
+
+  -q, --quiet
+          No summary or fallback notes on stderr
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## `fcs graph overview --help`
+
+```text
+The most connected folders, folder imports, import cycles and hub files (MCP dependency_overview)
+
+Usage: fcs graph overview [OPTIONS] [DIR]
+
+Arguments:
+  [DIR]
+          Only folders whose path contains this, e.g. src/search
+          
+          [default: ""]
+
+Options:
+      --limit <N>
+          Folders and folder imports listed
+          
+          [default: 30]
+
+      --server <URL>
+          Server base URL (default: $FCS_SERVER, then the config's web_address, then http://127.0.0.1:8080)
+
+      --config <FILE>
+          Configuration file (default: $FCS_CONFIG, ./fast_code_search.toml, ~/.config/fast_code_search/config.toml)
+
+      --offline
+          Search the on-disk index directly instead of asking the server
+
+      --no-offline
+          Never fall back to the on-disk index when the server is unreachable
+
+      --index-path <FILE>
+          Index file for offline searches (default: the config's index_path)
+
+      --format <FORMAT>
+          Output layout (default: grouped on a terminal, vimgrep when piped)
+
+          Possible values:
+          - grouped: File headings with `line:col: text` underneath (default on a terminal)
+          - vimgrep: One `path:line:col:text` line per hit (default when piped)
+          - json:    The server's JSON response, one object
+
+      --json
+          Shorthand for --format json
+
+  -l, --files-with-matches
+          Print every file that matches, once, best first (pages through all hits)
+
+      --absolute
+          Print absolute paths (needs the roots from the configuration)
+
+      --color <COLOR>
+          Colour output: auto (terminal only, honours NO_COLOR), always, never
+          
+          [default: auto]
+          [possible values: auto, always, never]
+
+  -q, --quiet
+          No summary or fallback notes on stderr
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
 ## `fcs status --help`
 
 ```text
-Show whether the server is reachable and what it has indexed
+Show whether the server is reachable and what it has indexed; with paths, whether each file is indexed and current (MCP index_status)
 
-Usage: fcs status [OPTIONS]
+Usage: fcs status [OPTIONS] [PATH]...
+
+Arguments:
+  [PATH]...
+          Files to check: indexed and current, stale, not indexed yet, or deleted (paths as search results print them, or absolute)
 
 Options:
       --server <URL>
@@ -623,14 +1018,14 @@ Options:
       --no-discovery
           With --live: skip the walk of the disk
 
+      --show-paths
+          With --live: show example file names for each kind of problem
+
       --server <URL>
           Server base URL (default: $FCS_SERVER, then the config's web_address, then http://127.0.0.1:8080)
 
       --config <FILE>
           Configuration file (default: $FCS_CONFIG, ./fast_code_search.toml, ~/.config/fast_code_search/config.toml)
-
-      --show-paths
-          With --live: show example file names for each kind of problem
 
       --offline
           Search the on-disk index directly instead of asking the server

@@ -365,7 +365,7 @@ pub struct HealthResponse {
 }
 
 /// Indexing status response
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct StatusResponse {
     pub status: String,
     pub files_discovered: usize,
@@ -387,10 +387,10 @@ pub struct StatusResponse {
     /// Total bytes of text content indexed
     pub total_content_bytes: u64,
     /// How current the index is (absent while the engine is busy).
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub index: Option<IndexFreshness>,
     /// Per-path comparison with the disk, for the `paths` that were asked about.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<PathStatus>,
 }
 

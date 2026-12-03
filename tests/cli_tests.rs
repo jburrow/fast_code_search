@@ -322,3 +322,154 @@ fn check_compares_generated_queries_with_ripgrep() -> Result<()> {
     );
     Ok(())
 }
+
+/// A small Python project with an import graph: util is imported by
+/// service and a test, service by api, api by another test.
+fn graph_corpus() -> Result<(TempDir, SearchEngine)> {
+    let temp = TempDir::new()?;
+    let root = temp.path().join("proj");
+    // The root must exist before it is added: it is canonicalized then
+    // (macOS's temp folder is under /var, a symlink to /private/var).
+    std::fs::create_dir_all(&root)?;
+    let files = [
+        ("pkg/__init__.py", ""),
+        ("pkg/util.py", "def helper():\n    return 1\n"),
+        ("pkg/service.py", "import os\nimport pkg.util\n"),
+        ("pkg/api.py", "import pkg.service\n"),
+        ("tests/test_api.py", "import pkg.api\n"),
+        ("tests/test_util.py", "import pkg.util\n"),
+    ];
+    let mut engine = SearchEngine::new();
+    engine.add_root_path(&root);
+    for (rel, content) in files {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        std::fs::write(&path, content)?;
+        engine.index_file(path)?;
+    }
+    engine.resolve_imports();
+    engine.finalize();
+    Ok((temp, engine))
+}
+
+async fn mcp_text(url: &str, name: &str, arguments: serde_json::Value) -> Result<String> {
+    let body: serde_json::Value = reqwest::Client::new()
+        .post(format!("{url}/mcp"))
+        .json(
+            &serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": name, "arguments": arguments}}),
+        )
+        .send()
+        .await?
+        .json()
+        .await?;
+    Ok(body["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string())
+}
+
+/// `fcs read`, `fcs graph …` and `fcs status PATH` answer what the MCP
+/// tools answer, in the same words.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn non_search_mcp_tools_have_cli_twins() -> Result<()> {
+    let (_temp, engine) = graph_corpus()?;
+    let url = serve(engine).await?;
+    let cli = |args: &[&str]| {
+        let mut c = fcs();
+        c.args(["--server", &url]).args(args);
+        run(&mut c)
+    };
+
+    // read: a hit's path:line:col pastes as it is.
+    let (code, out, err) = cli(&["read", "pkg/service.py:2:1"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(
+        out,
+        "proj/pkg/service.py (lines 2-2 of 2)\n     2  import pkg.util\n"
+    );
+    let (code, out, _) = cli(&["read", "pkg/service.py", "-n", "1"]);
+    assert_eq!(code, 0);
+    assert!(
+        out.ends_with("… 1 more lines; continue with --start 2\n"),
+        "{out}"
+    );
+    let (code, _, err) = cli(&["read", "pkg/nothing.py"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("File not found"), "{err}");
+
+    // graph affected == MCP change_impact, but for how to raise the limit.
+    let (code, out, err) = cli(&["graph", "affected", "pkg/util.py"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        out.contains("can affect 4 other files (2 tests, 2 other code)"),
+        "{out}"
+    );
+    let mcp = mcp_text(
+        &url,
+        "change_impact",
+        serde_json::json!({"paths": ["pkg/util.py"]}),
+    )
+    .await?;
+    assert_eq!(out, mcp);
+    let (_, out, _) = cli(&["graph", "affected", "pkg/util.py", "--limit", "1"]);
+    assert!(
+        out.contains("… 1 more (raise --limit to see them)"),
+        "{out}"
+    );
+    let (code, _, _) = cli(&["graph", "affected", "tests/test_api.py"]);
+    assert_eq!(code, 1, "nothing imports a test");
+
+    // graph deps == MCP file_dependencies.
+    let (code, out, _) = cli(&["graph", "deps", "pkg/service.py"]);
+    assert_eq!(code, 0);
+    assert!(
+        out.contains("proj/pkg/util.py  (imported at proj/pkg/service.py:2)"),
+        "{out}"
+    );
+    let mcp = mcp_text(
+        &url,
+        "file_dependencies",
+        serde_json::json!({"path": "pkg/service.py"}),
+    )
+    .await?;
+    assert_eq!(out, mcp);
+
+    // graph path and overview == import_path and dependency_overview.
+    let (code, out, _) = cli(&["graph", "path", "tests/test_api.py", "pkg/util.py"]);
+    assert_eq!(code, 0);
+    assert!(
+        out.starts_with("3 imports from proj/tests/test_api.py to proj/pkg/util.py"),
+        "{out}"
+    );
+    let mcp = mcp_text(
+        &url,
+        "import_path",
+        serde_json::json!({"from": "tests/test_api.py", "to": "pkg/util.py"}),
+    )
+    .await?;
+    assert_eq!(out, mcp);
+    let (code, out, _) = cli(&["graph", "overview"]);
+    assert_eq!(code, 0);
+    let mcp = mcp_text(&url, "dependency_overview", serde_json::json!({})).await?;
+    assert_eq!(out, mcp);
+
+    // status PATH: is a file indexed.
+    let (code, out, _) = cli(&["status", "pkg/util.py", "pkg/new.py"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("pkg/util.py: current"), "{out}");
+    assert!(out.contains("pkg/new.py: not found"), "{out}");
+
+    // --json gives the REST answer.
+    let (code, out, _) = cli(&["--json", "graph", "affected", "pkg/util.py"]);
+    assert_eq!(code, 0);
+    let v: serde_json::Value = serde_json::from_str(&out)?;
+    assert_eq!(v["affected"], 4);
+    assert_eq!(v["tests_total"], 2);
+
+    // They need the server.
+    let (code, _, err) = cli(&["--offline", "graph", "overview"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("needs the server"), "{err}");
+    Ok(())
+}

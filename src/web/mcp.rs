@@ -12,10 +12,9 @@
 //! out for a model to read: root-relative paths, `path:line` citations,
 //! sorted lists capped at a limit with a note saying what was left out.
 
-use super::api::{self, try_read_engine, ApiError, ApiQuery};
-use super::graph::{self, lookup};
+use super::api::{self, ApiError, ApiQuery};
+use super::graph;
 use super::WebState;
-use crate::dependencies::graph::{is_test_path, Direction};
 use axum::{
     body::Bytes,
     extract::State,
@@ -25,17 +24,13 @@ use axum::{
 };
 use serde::de::DeserializeOwned;
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 /// Protocol revisions this server speaks, newest first. A client asking for
 /// another one is answered with the newest (it may then disconnect).
 const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 
-/// What every graph tool says about coverage, so an empty answer for a Go
-/// file is not read as "nothing uses it".
-const GRAPH_COVERAGE: &str = "Imports are resolved for Rust, Python and JavaScript/TypeScript \
-     files only; other languages have no edges.";
+use super::tool_text::{self, GRAPH_COVERAGE};
 
 const INSTRUCTIONS: &str = "fast_code_search keeps a trigram index and a file-level import graph \
      of the codebase in memory, so these tools answer in milliseconds. Prefer search_code over \
@@ -663,40 +658,11 @@ async fn index_status(state: &WebState, a: StatusArgs) -> ToolResult {
     }
     let q = query(json!({ "paths": a.paths.join(";") }))?;
     let Json(st) = api::status_handler(State(state.clone()), q).await?;
-    let now = crate::search::unix_now_ms();
-    let mut out = String::new();
-    let _ = writeln!(out, "{} files indexed.", st.num_files);
-    if st.is_indexing {
-        let _ = writeln!(
-            out,
-            "Indexing in progress ({}, {}%): results may be incomplete.",
-            st.status, st.progress_percent
-        );
-    }
-    match &st.index {
-        Some(f) => {
-            let summary = f.summary(now);
-            let _ = writeln!(out, "{}{}.", summary[..1].to_uppercase(), &summary[1..]);
-            if !f.watching {
-                let _ = writeln!(
-                    out,
-                    "Files written after the last sync are not searchable until the server \
-                     rescans (on restart) or runs with file watching on; read_file always \
-                     reads the disk."
-                );
-            }
-        }
-        None => {
-            let _ = writeln!(
-                out,
-                "The index is busy; freshness is unknown, try again shortly."
-            );
-        }
-    }
-    for p in &st.paths {
-        let _ = writeln!(out, "{}: {}", p.path, p.state.describe());
-    }
-    Ok(out)
+    Ok(tool_text::index_status(
+        &st,
+        crate::search::unix_now_ms(),
+        tool_text::MCP,
+    ))
 }
 
 // --------------------------------------------------------------- read_file
@@ -711,39 +677,16 @@ struct ReadArgs {
 async fn read_file(state: &WebState, a: ReadArgs) -> ToolResult {
     let q = query(json!({ "file": a.path }))?;
     let Json(file) = api::file_handler(State(state.clone()), q).await?;
-    let lines: Vec<&str> = file.content.lines().collect();
-    let total = lines.len();
-    let start = a.start_line.unwrap_or(1).max(1);
-    if total == 0 {
-        return Ok(format!("{} is empty.", file.file));
-    }
-    if start > total {
-        return Err(format!(
-            "{} has {total} lines; start_line {start} is past the end.",
-            file.file
-        )
-        .into());
-    }
-    let wanted_end = a
-        .end_line
-        .unwrap_or(start + state.mcp_settings.read_file_lines - 1)
-        .max(start);
-    let end = wanted_end
-        .min(total)
-        .min(start + state.mcp_settings.max_read_file_lines - 1);
-    let mut out = format!("{} (lines {start}-{end} of {total})\n", file.file);
-    for (i, line) in lines[start - 1..end].iter().enumerate() {
-        let _ = writeln!(out, "{:>6}  {line}", start + i);
-    }
-    if end < total {
-        let _ = writeln!(
-            out,
-            "… {} more lines; continue with start_line={}",
-            total - end,
-            end + 1
-        );
-    }
-    Ok(out)
+    let file: tool_text::FileJson = reshape(&file)?;
+    let m = state.mcp_settings;
+    Ok(tool_text::read_file(
+        &file,
+        a.start_line,
+        a.end_line,
+        m.read_file_lines,
+        m.max_read_file_lines,
+        tool_text::MCP,
+    )?)
 }
 
 // ------------------------------------------------------- file_dependencies
@@ -757,46 +700,6 @@ struct DepsArgs {
     limit: Option<usize>,
 }
 
-#[derive(serde::Deserialize)]
-struct Node {
-    path: String,
-    depth: i32,
-    imports: usize,
-    imported_by: usize,
-    test: bool,
-}
-
-#[derive(serde::Deserialize)]
-struct Hidden {
-    depth: i32,
-    count: usize,
-    folder: Option<String>,
-    folders: usize,
-}
-
-/// Unresolved imports listed per file by `dependencies`.
-const UNRESOLVED_SHOWN: usize = 20;
-
-#[derive(serde::Deserialize)]
-struct NodeSetJson {
-    file: String,
-    nodes: Vec<Node>,
-    hidden: Vec<Hidden>,
-}
-
-#[derive(serde::Deserialize)]
-struct ImportLineJson {
-    line: usize,
-    spec: String,
-    target: Option<String>,
-    containment: bool,
-}
-
-#[derive(serde::Deserialize)]
-struct ImportsJson {
-    imports: Vec<ImportLineJson>,
-}
-
 /// Re-read a handler's typed response through JSON (its fields are the API).
 fn reshape<T: serde::Serialize, U: DeserializeOwned>(v: &T) -> Result<U, ToolError> {
     serde_json::to_value(v)
@@ -804,127 +707,30 @@ fn reshape<T: serde::Serialize, U: DeserializeOwned>(v: &T) -> Result<U, ToolErr
         .map_err(|e| ToolError::Failed(format!("Internal error: {e}")))
 }
 
-fn hidden_note(h: &Hidden) -> String {
-    match &h.folder {
-        Some(f) => format!(
-            "… {} more (in {}/)",
-            h.count,
-            if f.is_empty() { "." } else { f }
-        ),
-        None => format!("… {} more (in {} folders)", h.count, h.folders),
-    }
-}
-
 async fn file_dependencies(state: &WebState, a: DepsArgs) -> ToolResult {
-    let direction = a.direction.as_deref().unwrap_or("both");
-    let (show_out, show_in) = match direction {
-        "out" => (true, false),
-        "in" => (false, true),
-        "both" => (true, true),
-        other => return Err(format!("Unknown direction {other:?}: use in, out or both").into()),
-    };
+    let sides = tool_text::Sides::parse(a.direction.as_deref().unwrap_or("both"))?;
     let depth = a.depth.unwrap_or(1).clamp(1, 4);
     let m = state.mcp_settings;
     let per_level = limit(a.limit, m.graph_default_limit, m.graph_max_limit);
     let q = query(json!({ "file": a.path, "depth": depth, "limit": per_level }))?;
     let Json(resp) = graph::neighborhood_handler(State(state.clone()), q).await?;
-    let set: NodeSetJson = reshape(&resp)?;
-
+    let set: tool_text::NeighborhoodJson = reshape(&resp)?;
     // The line of each direct import, from the file itself.
-    let mut import_lines: BTreeMap<String, usize> = BTreeMap::new();
-    // Imports with no indexed target, as (line, spec).
-    let mut unresolved: Vec<(usize, String)> = Vec::new();
-    if show_out {
+    let imports = if sides.imports() {
         let q = query(json!({ "file": set.file }))?;
-        if let Ok(Json(imports)) = graph::imports_handler(State(state.clone()), q).await {
-            let imports: ImportsJson = reshape(&imports)?;
-            for i in imports.imports.into_iter().filter(|i| !i.containment) {
-                match i.target {
-                    Some(t) => {
-                        import_lines.entry(t).or_insert(i.line);
-                    }
-                    None => unresolved.push((i.line, i.spec)),
-                }
-            }
+        match graph::imports_handler(State(state.clone()), q).await {
+            Ok(Json(imports)) => Some(reshape::<_, tool_text::ImportsJson>(&imports)?),
+            Err(_) => None,
         }
-    }
-
-    let me = set.nodes.iter().find(|n| n.depth == 0);
-    let mut out = format!(
-        "{}: imports {} files, imported by {} (direct, excluding Rust `mod` declarations).\n",
-        set.file,
-        me.map_or(0, |n| n.imports),
-        me.map_or(0, |n| n.imported_by),
-    );
-    let mut section = |title: &str, sign: i32| {
-        let _ = writeln!(out, "\n{title}:");
-        let mut any = false;
-        for d in 1..=depth as i32 {
-            let level = d * sign;
-            for n in set.nodes.iter().filter(|n| n.depth == level) {
-                any = true;
-                let mut extra = String::new();
-                if level == -1 {
-                    if let Some(line) = import_lines.get(&n.path) {
-                        let _ = write!(extra, "  (imported at {}:{line})", set.file);
-                    }
-                }
-                if n.test {
-                    extra.push_str("  [test]");
-                }
-                let _ = writeln!(out, "  {d}  {}{extra}", n.path);
-            }
-            if let Some(h) = set.hidden.iter().find(|h| h.depth == level) {
-                any = true;
-                let _ = writeln!(out, "  {d}  {}", hidden_note(h));
-            }
-        }
-        if !any {
-            let _ = writeln!(out, "  (none)");
-        }
+    } else {
+        None
     };
-    if show_out {
-        section("Imports (hops away, path)", -1);
-    }
-    if show_in {
-        section("Imported by (hops away, path)", 1);
-    }
-    if !unresolved.is_empty() {
-        let local = unresolved
-            .iter()
-            .filter(|(_, s)| graph::is_local_spec(s))
-            .count();
-        let _ = writeln!(
-            out,
-            "\nImports that resolve to no indexed file (external packages, the standard library, or forms fcs does not resolve{}):",
-            if local > 0 {
-                format!("; {local} written as paths into the project, which usually means a broken import or an unsupported form")
-            } else {
-                String::new()
-            }
-        );
-        for (line, spec) in unresolved.iter().take(UNRESOLVED_SHOWN) {
-            let _ = writeln!(out, "  {}:{line}  {spec}", set.file);
-        }
-        if unresolved.len() > UNRESOLVED_SHOWN {
-            let _ = writeln!(out, "  … {} more", unresolved.len() - UNRESOLVED_SHOWN);
-        }
-    }
-    if !has_import_graph(&set.file) {
-        let _ = writeln!(out, "\nNote: {GRAPH_COVERAGE}");
-    }
-    Ok(out)
-}
-
-fn has_import_graph(path: &str) -> bool {
-    let ext = path
-        .rsplit_once('.')
-        .map_or("", |(_, e)| e)
-        .to_ascii_lowercase();
-    matches!(
-        ext.as_str(),
-        "rs" | "py" | "pyi" | "pyw" | "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts"
-    )
+    Ok(tool_text::file_dependencies(
+        &set,
+        imports.as_ref(),
+        depth,
+        sides,
+    ))
 }
 
 // ----------------------------------------------------------- change_impact
@@ -936,75 +742,15 @@ struct ImpactArgs {
 }
 
 async fn change_impact(state: &WebState, a: ImpactArgs) -> ToolResult {
-    if a.paths.is_empty() {
+    if a.paths.iter().all(|p| p.trim().is_empty()) {
         return Err("paths is empty".to_string().into());
     }
-    let m = state.mcp_settings;
-    let per_group = limit(a.limit, m.graph_default_limit, m.graph_max_limit);
-    let engine = state.engine.clone();
-    tokio::task::spawn_blocking(move || -> ToolResult {
-        let engine = try_read_engine(&engine).map_err(|(_, m)| ToolError::Failed(m))?;
-        let index = &engine.dependency_index;
-        let mut starts = Vec::new();
-        for p in &a.paths {
-            starts.push(lookup(&engine, p).map_err(|(_, m)| ToolError::Failed(m))?);
-        }
-        // Nearest distance from any of the changed files.
-        let mut dist: BTreeMap<u32, usize> = BTreeMap::new();
-        for &s in &starts {
-            for (d, level) in index.levels(s, Direction::ImportedBy, None, false).iter().enumerate().skip(1) {
-                for &n in level {
-                    let e = dist.entry(n).or_insert(d);
-                    *e = (*e).min(d);
-                }
-            }
-        }
-        for s in &starts {
-            dist.remove(s);
-        }
-        let mut affected: Vec<(usize, String)> = dist
-            .into_iter()
-            .filter_map(|(id, d)| engine.display_path(id).map(|p| (d, p.into_owned())))
-            .collect();
-        affected.sort();
-        let (tests, code): (Vec<_>, Vec<_>) = affected.iter().partition(|(_, p)| is_test_path(p));
-        let names: Vec<String> = starts
-            .iter()
-            .filter_map(|&s| engine.display_path(s).map(|p| p.into_owned()))
-            .collect();
-        let what = if names.len() == 1 {
-            names[0].clone()
-        } else {
-            format!("these {} files", names.len())
-        };
-        if affected.is_empty() {
-            return Ok(format!(
-                "Nothing imports {what}, so a change there affects no other indexed file. {GRAPH_COVERAGE}\n"
-            ));
-        }
-        let max_d = affected.iter().map(|(d, _)| *d).max().unwrap_or(0);
-        let mut out = format!(
-            "Changing {what} can affect {} other files ({} tests, {} other code), up to {max_d} imports away.\n",
-            affected.len(),
-            tests.len(),
-            code.len()
-        );
-        for (title, list) in [("Tests", &tests), ("Code", &code)] {
-            if list.is_empty() {
-                continue;
-            }
-            let _ = writeln!(out, "\n{title} (hops away, path):");
-            for (d, p) in list.iter().take(per_group) {
-                let _ = writeln!(out, "  {d}  {p}");
-            }
-            if list.len() > per_group {
-                let _ = writeln!(out, "  … {} more (raise limit to see them)", list.len() - per_group);
-            }
-        }
-        Ok(out)
-    })
-    .await
-    .map_err(|e| ToolError::Failed(format!("Task join error: {e}")))?
+    let mut params = json!({ "files": a.paths.join(";") });
+    if let Some(n) = a.limit {
+        params["limit"] = json!(n);
+    }
+    let Json(resp) = graph::change_impact_handler(State(state.clone()), query(params)?).await?;
+    Ok(tool_text::change_impact(&resp, tool_text::MCP))
 }
 
 // ------------------------------------------------------------- diff_impact
@@ -1029,23 +775,15 @@ async fn diff_impact(state: &WebState, a: DiffImpactArgs) -> ToolResult {
         max_files: Some(a.max_files.unwrap_or(MCP_IMPACT_FILES)),
         max_lines: Some(a.max_lines.unwrap_or(MCP_IMPACT_LINES)),
     };
-    let engine = state.engine.clone();
-    tokio::task::spawn_blocking(move || -> ToolResult {
-        let engine = try_read_engine(&engine).map_err(|(_, m)| ToolError::Failed(m))?;
-        let report = engine
-            .impact(&req.diff, &req.options())
-            .map_err(ToolError::Failed)?;
-        let mut out = crate::impact::report::summary(&report);
-        out.push_str(".\n");
-        out.push_str(&crate::impact::report::grouped(
-            &report,
-            &|p| p.to_string(),
-            false,
-        ));
-        Ok(out)
-    })
-    .await
-    .map_err(|e| ToolError::Failed(format!("Task join error: {e}")))?
+    let Json(report) = graph::diff_impact_handler(State(state.clone()), Json(req)).await?;
+    let mut out = crate::impact::report::summary(&report);
+    out.push_str(".\n");
+    out.push_str(&crate::impact::report::grouped(
+        &report,
+        &|p| p.to_string(),
+        false,
+    ));
+    Ok(out)
 }
 
 // ------------------------------------------------------------- import_path
@@ -1056,46 +794,10 @@ struct PathArgs {
     to: String,
 }
 
-#[derive(serde::Deserialize)]
-struct PathJson {
-    from: String,
-    to: String,
-    found: bool,
-    reversed: bool,
-    files: Vec<String>,
-}
-
 async fn import_path(state: &WebState, a: PathArgs) -> ToolResult {
     let q = query(json!({ "from": a.from, "to": a.to }))?;
     let Json(resp) = graph::path_handler(State(state.clone()), q).await?;
-    let p: PathJson = reshape(&resp)?;
-    if !p.found {
-        return Ok(format!(
-            "No chain of imports connects {} and {} in either direction (Rust `mod` declarations \
-             not counted). {GRAPH_COVERAGE}\n",
-            p.from, p.to
-        ));
-    }
-    let mut out = String::new();
-    if p.reversed {
-        let _ = writeln!(
-            out,
-            "{} does not reach {} through imports, but the reverse holds:",
-            p.from, p.to
-        );
-    }
-    let steps = p.files.len() - 1;
-    let _ = writeln!(
-        out,
-        "{steps} import{} from {} to {} (each file imports the next):",
-        if steps == 1 { "" } else { "s" },
-        p.files[0],
-        p.files[p.files.len() - 1]
-    );
-    for (i, f) in p.files.iter().enumerate() {
-        let _ = writeln!(out, "  {}{f}", if i == 0 { "" } else { "→ " });
-    }
-    Ok(out)
+    Ok(tool_text::import_path(&reshape(&resp)?))
 }
 
 // ------------------------------------------------------ dependency_overview
@@ -1107,143 +809,18 @@ struct OverviewArgs {
     limit: Option<usize>,
 }
 
-#[derive(serde::Deserialize)]
-struct FolderJson {
-    folder: String,
-    files: usize,
-    imports: usize,
-    imported_by: usize,
-    cycle: bool,
-}
-
-#[derive(serde::Deserialize)]
-struct FolderEdgeJson {
-    from: String,
-    to: String,
-    count: usize,
-}
-
-#[derive(serde::Deserialize)]
-struct ModulesJson {
-    folders: Vec<FolderJson>,
-    edges: Vec<FolderEdgeJson>,
-    unresolved_imports: usize,
-    unresolved_local: usize,
-}
-
-#[derive(serde::Deserialize)]
-struct FileJson {
-    path: String,
-    imports: usize,
-    imported_by: usize,
-}
-
-#[derive(serde::Deserialize)]
-struct FilesJson {
-    total: usize,
-    files: Vec<FileJson>,
-}
-
 async fn dependency_overview(state: &WebState, a: OverviewArgs) -> ToolResult {
     let n = limit(a.limit, 30, 200);
-    let dir = a.directory.trim().trim_matches('/').to_string();
+    let dir = tool_text::overview_dir(&a.directory);
     let Json(modules) = graph::modules_handler(State(state.clone()), query(json!({}))?).await?;
-    let modules: ModulesJson = reshape(&modules)?;
-    let in_scope = |f: &str| dir.is_empty() || f == dir || f.contains(&dir);
-    let mut folders: Vec<&FolderJson> = modules
-        .folders
-        .iter()
-        .filter(|f| in_scope(&f.folder))
-        .collect();
-    if folders.is_empty() {
-        return Ok(if dir.is_empty() {
-            format!("The import graph is empty. {GRAPH_COVERAGE}\n")
-        } else {
-            format!("No indexed folder matches {dir:?}.\n")
-        });
-    }
-    let files_total: usize = folders.iter().map(|f| f.files).sum();
-    folders.sort_by(|x, y| {
-        (y.imports + y.imported_by)
-            .cmp(&(x.imports + x.imported_by))
-            .then_with(|| x.folder.cmp(&y.folder))
-    });
-    let shown = |f: &str| {
-        if f.is_empty() {
-            "./".to_string()
-        } else {
-            format!("{f}/")
-        }
-    };
-
-    let mut out = format!(
-        "{files_total} files in the import graph, in {} folders{}. {GRAPH_COVERAGE}\n\nMost connected folders (files, imported by ←, imports →):\n",
-        folders.len(),
-        if dir.is_empty() { String::new() } else { format!(" matching {dir:?}") }
-    );
-    for f in folders.iter().take(n) {
-        let _ = writeln!(
-            out,
-            "  {}  {} files  ←{} →{}{}",
-            shown(&f.folder),
-            f.files,
-            f.imported_by,
-            f.imports,
-            if f.cycle {
-                "  [in an import cycle]"
-            } else {
-                ""
-            }
-        );
-    }
-    if folders.len() > n {
-        let _ = writeln!(out, "  … {} more folders", folders.len() - n);
-    }
-
-    let mut edges: Vec<&FolderEdgeJson> = modules
-        .edges
-        .iter()
-        .filter(|e| in_scope(&e.from) || in_scope(&e.to))
-        .collect();
-    edges.sort_by(|x, y| y.count.cmp(&x.count).then_with(|| x.from.cmp(&y.from)));
-    if !edges.is_empty() {
-        let _ = writeln!(
-            out,
-            "\nHeaviest folder imports (folder → folder it imports: file-level imports):"
-        );
-        for e in edges.iter().take(n) {
-            let _ = writeln!(out, "  {} → {}: {}", shown(&e.from), shown(&e.to), e.count);
-        }
-    }
-    let cyclic: Vec<String> = folders
-        .iter()
-        .filter(|f| f.cycle)
-        .map(|f| shown(&f.folder))
-        .collect();
-    if !cyclic.is_empty() {
-        let _ = writeln!(out, "\nFolders in import cycles: {}", cyclic.join(", "));
-    }
-    if modules.unresolved_imports > 0 {
-        let _ = writeln!(
-            out,
-            "\n{} imports resolve to no indexed file (external packages, the standard library, files outside the index); {} of them are written as paths into the project, which usually means a broken import or a form fcs does not resolve.",
-            modules.unresolved_imports, modules.unresolved_local
-        );
-    }
-
-    let q = query(json!({ "q": dir, "limit": n.min(15) }))?;
+    let q = query(json!({ "q": dir, "limit": n.min(tool_text::OVERVIEW_HUB_FILES) }))?;
     let Json(files) = graph::files_handler(State(state.clone()), q).await?;
-    let files: FilesJson = reshape(&files)?;
-    if !files.files.is_empty() {
-        let _ = writeln!(out, "\nHub files (imported by, imports):");
-        for f in &files.files {
-            let _ = writeln!(out, "  {}  ←{} →{}", f.path, f.imported_by, f.imports);
-        }
-        if files.total > files.files.len() {
-            let _ = writeln!(out, "  (top {} of {})", files.files.len(), files.total);
-        }
-    }
-    Ok(out)
+    Ok(tool_text::dependency_overview(
+        &reshape(&modules)?,
+        &reshape(&files)?,
+        &dir,
+        n,
+    ))
 }
 
 #[cfg(test)]
@@ -1292,13 +869,5 @@ mod tests {
             &headers(Some("https://ide.example"), "127.0.0.1:8080"),
             &listed
         ));
-    }
-
-    #[test]
-    fn graph_coverage_by_extension() {
-        assert!(has_import_graph("r/src/a.rs"));
-        assert!(has_import_graph("r/web/App.TSX"));
-        assert!(!has_import_graph("r/main.go"));
-        assert!(!has_import_graph("r/Makefile"));
     }
 }

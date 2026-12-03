@@ -4058,6 +4058,59 @@ async fn test_graph_impact_lists_affected_tests() -> Result<()> {
     Ok(())
 }
 
+/// `/api/graph/change-impact`: several files at once, flat, tests apart,
+/// with totals that name what the limit left out (MCP `change_impact`).
+#[tokio::test]
+async fn test_graph_change_impact_takes_several_files() -> Result<()> {
+    let (base, _dir) = setup_graph_server().await?;
+    let body = get_graph(
+        &base,
+        "change-impact",
+        &[("files", "pkg/api.py;pkg/service.py")],
+    )
+    .await?;
+    // util imports service, so it is affected too; api and service are not
+    // counted as their own importers.
+    assert_eq!(body["files"].as_array().unwrap().len(), 2, "{body}");
+    assert_eq!(body["affected"], 3, "util and both tests: {body}");
+    assert_eq!(body["tests_total"], 2, "{body}");
+    assert_eq!(body["code_total"], 1, "{body}");
+    assert_eq!(body["code"][0]["hops"], 1, "{body}");
+    // Nearest distance from either file: test_api imports api directly.
+    assert_eq!(body["tests"][0]["hops"], 1, "{body}");
+    assert_eq!(body["limit"], 50, "the [mcp] default: {body}");
+
+    let body = get_graph(
+        &base,
+        "change-impact",
+        &[("files", "pkg/util.py"), ("limit", "1")],
+    )
+    .await?;
+    assert_eq!(body["tests"].as_array().unwrap().len(), 1, "{body}");
+    assert_eq!(
+        body["tests_total"], 2,
+        "the total still counts both: {body}"
+    );
+    assert!(body["tests"][0]["path"]
+        .as_str()
+        .unwrap()
+        .ends_with("tests/test_util.py"));
+
+    let response = reqwest::Client::new()
+        .get(format!("{base}/api/graph/change-impact"))
+        .query(&[("files", "pkg/nothing.py")])
+        .send()
+        .await?;
+    assert_eq!(response.status(), 404);
+    let response = reqwest::Client::new()
+        .get(format!("{base}/api/graph/change-impact"))
+        .query(&[("files", " ; ")])
+        .send()
+        .await?;
+    assert_eq!(response.status(), 400);
+    Ok(())
+}
+
 #[tokio::test]
 async fn test_graph_path_and_imports() -> Result<()> {
     let (base, _dir) = setup_graph_server().await?;

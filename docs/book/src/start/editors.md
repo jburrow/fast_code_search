@@ -51,6 +51,14 @@ over stdio to the same endpoint:
 The tools and their arguments are listed under
 [MCP](../imported/api.md#mcp-coding-agents) in the API reference.
 
+Agents that run shell commands can use `fcs` instead of MCP: every tool has
+a command that prints the same text (see
+[Reading files and walking the import graph](../imported/cli.md#reading-files-and-walking-the-import-graph)).
+The repository's [`skills/fcs/SKILL.md`](https://github.com/jburrow/fast_code_search/blob/main/skills/fcs/SKILL.md)
+is a Claude Code skill that teaches an agent those commands: copy the
+`skills/fcs` folder to `~/.claude/skills/` (every project) or a project's
+`.claude/skills/`.
+
 ## Shell
 
 ```bash

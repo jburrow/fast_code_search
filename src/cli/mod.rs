@@ -20,6 +20,7 @@
 
 pub mod format;
 pub mod mcp;
+pub mod tools;
 
 use crate::config::Config;
 use crate::web::{ErrorResponse, SearchResponse};
@@ -37,7 +38,8 @@ pub const DEFAULT_SERVER: &str = "http://127.0.0.1:8080";
 /// Subcommands `fcs` understands; anything else on the command line is a
 /// search query (see [`normalize_args`]).
 pub const SUBCOMMANDS: &[&str] = &[
-    "search", "refs", "symbols", "impact", "status", "mcp", "check", "diagnose", "help",
+    "search", "refs", "symbols", "impact", "read", "graph", "status", "mcp", "check", "diagnose",
+    "help",
 ];
 
 #[derive(Parser, Debug)]
@@ -58,9 +60,15 @@ pub const SUBCOMMANDS: &[&str] = &[
                   fcs refs SearchEngine         call sites and type mentions\n  \
                   fcs symbols parse_query       definitions only\n  \
                   fcs impact                    files that use what your uncommitted changes touch\n  \
+                  fcs read src/main.rs:40-80    a file with line numbers\n  \
+                  fcs graph deps src/lib.rs     what a file imports and what imports it\n  \
+                  fcs graph affected src/a.rs   every file a change to a.rs can reach, tests apart\n  \
+                  fcs graph path src/a.rs src/b.rs  how two files are connected\n  \
+                  fcs graph overview            the most connected folders and hub files\n  \
                   fcs -l TODO | xargs $EDITOR   files containing TODO\n  \
                   vim -q <(fcs --format vimgrep TODO)\n  \
                   fcs status                    is the server up, what does it hold\n  \
+                  fcs status src/a.rs           is a file you just wrote indexed yet\n  \
                   fcs mcp                       MCP over stdio, for coding agents\n  \
                   fcs check                     compare fcs with ripgrep and the import resolvers\n  \
                   fcs diagnose                  what the server's diagnostic captures say"
@@ -86,8 +94,14 @@ pub enum Command {
     /// The files that use each function, class, method or constant a diff
     /// changes (default: your uncommitted changes, `git diff HEAD`)
     Impact(ImpactArgs),
-    /// Show whether the server is reachable and what it has indexed
-    Status,
+    /// Read an indexed file with line numbers (MCP read_file)
+    Read(tools::ReadArgs),
+    /// The import graph: deps, affected, path, overview
+    #[command(subcommand)]
+    Graph(tools::GraphCommand),
+    /// Show whether the server is reachable and what it has indexed; with
+    /// paths, whether each file is indexed and current (MCP index_status)
+    Status(StatusArgs),
     /// Serve MCP over stdio by relaying to the server's /mcp endpoint (for
     /// agents that launch a command rather than connect to a URL)
     Mcp,
@@ -98,6 +112,15 @@ pub enum Command {
     /// Summarize the server's diagnostic captures (written when
     /// `[diagnostics] capture = true` and the server is slow or stuck)
     Diagnose(DiagnoseArgs),
+}
+
+/// `fcs status`.
+#[derive(Args, Debug, Clone, Default)]
+pub struct StatusArgs {
+    /// Files to check: indexed and current, stale, not indexed yet, or
+    /// deleted (paths as search results print them, or absolute)
+    #[arg(value_name = "PATH")]
+    pub paths: Vec<String>,
 }
 
 /// `fcs diagnose`.
@@ -729,11 +752,7 @@ impl Session {
 
     fn client(&self, timeout_ms: u64) -> Result<reqwest::blocking::Client> {
         let total = Duration::from_millis(timeout_ms.max(1)).max(Duration::from_secs(35));
-        reqwest::blocking::Client::builder()
-            .connect_timeout(Duration::from_secs(2))
-            .timeout(total)
-            .build()
-            .context("building HTTP client")
+        http_client(total)
     }
 
     fn search_server(
@@ -1062,6 +1081,47 @@ fn unreachable_error(server: &str, err: &str) -> anyhow::Error {
     )
 }
 
+/// The environment variable holding a bearer token for the server.
+pub const TOKEN_ENV: &str = "FCS_TOKEN";
+
+/// An HTTP client for the server: 2 s to connect, `total` per request,
+/// and `Authorization: Bearer $FCS_TOKEN` on every request when that is
+/// set (for a server behind an authenticating proxy; the server itself
+/// checks no token).
+pub fn http_client(total: Duration) -> Result<reqwest::blocking::Client> {
+    let mut headers = reqwest::header::HeaderMap::new();
+    if let Some(token) = std::env::var(TOKEN_ENV)
+        .ok()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+    {
+        let mut value = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
+            .map_err(|_| anyhow!("${TOKEN_ENV} holds characters a header cannot carry"))?;
+        value.set_sensitive(true);
+        headers.insert(reqwest::header::AUTHORIZATION, value);
+    }
+    reqwest::blocking::Client::builder()
+        .connect_timeout(Duration::from_secs(2))
+        .timeout(total)
+        .default_headers(headers)
+        .build()
+        .context("building HTTP client")
+}
+
+/// Print a subcommand's text and return its exit code; a closed pipe is
+/// not an error.
+fn emit(out: Result<(String, i32)>) -> Result<i32> {
+    let (text, code) = out?;
+    let mut stdout = std::io::stdout().lock();
+    match stdout
+        .write_all(text.as_bytes())
+        .and_then(|_| stdout.flush())
+    {
+        Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => Err(e.into()),
+        _ => Ok(code),
+    }
+}
+
 /// Run the CLI with `args` (including the program name); returns the exit
 /// code (0 matches, 1 no matches, 2 error).
 pub fn main_with_args(args: Vec<std::ffi::OsString>) -> i32 {
@@ -1090,12 +1150,8 @@ fn check_live(session: &Session, args: &CheckArgs) -> Result<i32> {
         "checking the index of the server at {}…",
         session.server
     ));
-    let client = reqwest::blocking::Client::builder()
-        .connect_timeout(Duration::from_secs(2))
-        // Reading every file of a large index takes a while.
-        .timeout(Duration::from_secs(3600))
-        .build()
-        .context("building HTTP client")?;
+    // Reading every file of a large index takes a while.
+    let client = http_client(Duration::from_secs(3600))?;
     let mut url = format!(
         "{}/api/check?content={}&discovery={}&examples={}",
         session.server,
@@ -1174,10 +1230,13 @@ fn diagnose(session: &Session, args: &DiagnoseArgs) -> Result<i32> {
 fn run(cli: Cli) -> Result<i32> {
     let session = Session::new(cli.conn, cli.output)?;
     let (args, mode) = match cli.command {
-        Command::Status => {
+        Command::Status(a) if a.paths.is_empty() => {
             print!("{}", session.status()?);
             return Ok(0);
         }
+        Command::Status(a) => return emit(Ok((tools::path_status(&session, &a.paths)?, 0))),
+        Command::Read(a) => return emit(tools::read(&session, &a)),
+        Command::Graph(g) => return emit(tools::graph(&session, &g)),
         Command::Mcp => {
             mcp::run(&session.server)?;
             return Ok(0);

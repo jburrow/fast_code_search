@@ -137,7 +137,14 @@ Tests (hops away, path):
 ```
 
 Every tool is read-only and shares the REST API's deadlines and caps. The
-arguments are in [docs/API.md](docs/API.md#mcp-coding-agents). Import edges
+arguments are in [docs/API.md](docs/API.md#mcp-coding-agents).
+
+Agents that run shell commands can skip MCP: every tool has an `fcs`
+command that prints the same text (`fcs read`, `fcs graph deps|affected|path|overview`,
+`fcs impact`, `fcs status PATH`; see [docs/CLI.md](docs/CLI.md#reading-files-and-walking-the-import-graph)),
+and [`skills/fcs/SKILL.md`](skills/fcs/SKILL.md) is an agent skill that teaches
+Claude Code to use them. Copy the folder to `~/.claude/skills/` or a
+project's `.claude/skills/`. Import edges
 cover Rust, Python and JavaScript/TypeScript; search covers every language.
 
 ## What you get
