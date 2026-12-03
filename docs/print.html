@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "searchindex-2c490332.js";
+            window.path_to_searchindex_js = "searchindex-92f45008.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-e1b44905.js"></script>
@@ -258,8 +258,8 @@ graph, a diagnostics page.</li>
 <p>Download the archive for your platform from the
 <a href="https://github.com/jburrow/fast_code_search/releases/latest">latest release</a>,
 verify it, unpack it, and put both binaries on your <code>PATH</code>:</p>
-<pre><code class="language-bash">tar -xzf fast_code_search-v*-x86_64-unknown-linux-gnu.tar.gz
-sha256sum -c fast_code_search-v*-x86_64-unknown-linux-gnu.tar.gz.sha256
+<pre><code class="language-bash">sha256sum -c fast_code_search-v*-x86_64-unknown-linux-musl.tar.gz.sha256
+tar -xzf fast_code_search-v*-x86_64-unknown-linux-musl.tar.gz
 mkdir -p ~/.local/bin &amp;&amp; cp fast_code_search_server fcs ~/.local/bin/
 </code></pre>
 <div class="table-wrapper">
@@ -268,8 +268,8 @@ mkdir -p ~/.local/bin &amp;&amp; cp fast_code_search_server fcs ~/.local/bin/
 <tr><th>Platform</th><th>Archive</th></tr>
 </thead>
 <tbody>
-<tr><td>Linux x86_64, glibc</td><td><code>…-x86_64-unknown-linux-gnu.tar.gz</code></td></tr>
-<tr><td>Linux x86_64, static</td><td><code>…-x86_64-unknown-linux-musl.tar.gz</code> (any distribution, no glibc dependency)</td></tr>
+<tr><td>Linux x86_64, static (recommended)</td><td><code>…-x86_64-unknown-linux-musl.tar.gz</code> (any distribution, no glibc dependency)</td></tr>
+<tr><td>Linux x86_64, glibc</td><td><code>…-x86_64-unknown-linux-gnu.tar.gz</code> (needs glibc 2.39 or later, see below)</td></tr>
 <tr><td>macOS, Apple silicon</td><td><code>…-aarch64-apple-darwin.tar.gz</code></td></tr>
 <tr><td>macOS, Intel</td><td><code>…-x86_64-apple-darwin.tar.gz</code></td></tr>
 <tr><td>Windows x86_64</td><td><code>…-x86_64-pc-windows-msvc.zip</code></td></tr>
@@ -279,6 +279,34 @@ mkdir -p ~/.local/bin &amp;&amp; cp fast_code_search_server fcs ~/.local/bin/
 <p>Each archive also contains <code>config.toml.example</code>, the startup unit files
 under <code>deploy/</code>, and the CLI and startup guides. On macOS, a downloaded
 binary may need <code>xattr -d com.apple.quarantine &lt;file&gt;</code> before it runs.</p>
+<h3 id="which-linux-download"><a class="header" href="#which-linux-download">Which Linux download?</a></h3>
+<p><strong>Use <code>x86_64-unknown-linux-musl</code> unless you know your glibc is new enough
+for the <code>gnu</code> archive.</strong> The musl archive is statically linked: it has no
+glibc dependency and runs on any x86_64 Linux, old or new, including Alpine
+and containers.</p>
+<p>The <code>gnu</code> archive links against the system glibc and needs one at least as
+new as the release runner’s. For v0.22.0 that is <strong>glibc 2.39</strong> (the
+binaries use <code>pidfd_spawnp</code> and <code>pidfd_getpid</code>, added in 2.39):</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Works (glibc 2.39+)</th><th>Does not (older glibc)</th></tr>
+</thead>
+<tbody>
+<tr><td>Ubuntu 24.04 and later, Debian 13, Fedora 40 and later, RHEL / Rocky / Alma 10</td><td>Ubuntu 22.04 (2.35), Debian 12 (2.36), RHEL / Rocky / Alma 9 (2.34), Amazon Linux 2023 (2.34)</td></tr>
+</tbody>
+</table>
+</div>
+<p>Check yours with <code>ldd --version</code>. On an older glibc the <code>gnu</code> binaries stop
+at once with an error like
+<code>fcs: /lib/x86_64-linux-gnu/libc.so.6: version 'GLIBC_2.39' not found</code>;
+take the musl archive instead. Releases are built on GitHub’s
+<code>ubuntu-latest</code> image, so the minimum can rise in a later release; the
+release page states it for each release.</p>
+<p>Both archives use the same allocator (mimalloc, see
+<a href="#memory-and-limits">Memory</a>), so musl’s own slower allocator does
+not apply. No Linux arm64 archive or container image is published; on
+arm64, build with <code>cargo install</code>.</p>
 <h3 id="verifying-a-download"><a class="header" href="#verifying-a-download">Verifying a download</a></h3>
 <p>Every archive ships with a <code>.sha256</code> file and, for releases after v0.13.0,
 a Sigstore bundle (<code>.sigstore.json</code>) produced by the release workflow’s own
@@ -286,12 +314,12 @@ identity.
 The checksum proves the file is intact; the signature proves it was built
 by this repository’s release workflow for this tag, and not merely
 uploaded by someone holding the account.</p>
-<pre><code class="language-bash">sha256sum -c fast_code_search-v0.22.0-x86_64-unknown-linux-gnu.tar.gz.sha256
+<pre><code class="language-bash">sha256sum -c fast_code_search-v0.22.0-x86_64-unknown-linux-musl.tar.gz.sha256
 cosign verify-blob \
-  --bundle fast_code_search-v0.22.0-x86_64-unknown-linux-gnu.tar.gz.sigstore.json \
+  --bundle fast_code_search-v0.22.0-x86_64-unknown-linux-musl.tar.gz.sigstore.json \
   --certificate-identity-regexp '^https://github.com/jburrow/fast_code_search/' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  fast_code_search-v0.22.0-x86_64-unknown-linux-gnu.tar.gz
+  fast_code_search-v0.22.0-x86_64-unknown-linux-musl.tar.gz
 </code></pre>
 <p><a href="https://docs.sigstore.dev/cosign/installation/"><code>cosign</code></a> is a single
 binary; no key management is involved because the signing is keyless.</p>
@@ -6554,6 +6582,17 @@ targets and records its numbers for comparison with the previous release.</li>
 <p>The format is based on <a href="https://keepachangelog.com/en/1.1.0/">Keep a Changelog</a>,
 and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semantic Versioning</a>.</p>
 <h2 id="unreleased"><a class="header" href="#unreleased"><a href="https://github.com/jburrow/fast_code_search/compare/v0.22.0...HEAD">Unreleased</a></a></h2>
+<h3 id="changed"><a class="header" href="#changed">Changed</a></h3>
+<ul>
+<li>Linux downloads: the docs and every release page now say which archive to
+take. The static <code>x86_64-unknown-linux-musl</code> archive runs on any
+distribution; the <code>linux-gnu</code> archive needs a glibc at least as new as the
+release runner’s (2.39 for v0.22.0, so not Ubuntu 22.04, Debian 12 or
+RHEL 9). The release workflow reads the minimum from the built binary and
+prints it on the release page. The VS Code extension now downloads the
+musl build on Linux, and no longer asks for a Linux arm64 build that is
+not published.</li>
+</ul>
 <h2 id="0220---2026-11-26"><a class="header" href="#0220---2026-11-26"><a href="https://github.com/jburrow/fast_code_search/compare/v0.21.0...v0.22.0">0.22.0</a> - 2026-11-26</a></h2>
 <p>Dependency upgrades: file watching moves to notify 9, which brings upstream
 fixes for large recursive watches on Linux, and symbol extraction moves to
@@ -6563,7 +6602,7 @@ ranking and the index format are unchanged, and the same-machine A/B found
 no metric slower.</p>
 <p><strong>Upgrading:</strong> no config change and no index rebuild (the index format is
 still v13). Building from source now needs Rust 1.91 or later (was 1.89).</p>
-<h3 id="changed"><a class="header" href="#changed">Changed</a></h3>
+<h3 id="changed-1"><a class="header" href="#changed-1">Changed</a></h3>
 <ul>
 <li>
 <p>Minimum supported Rust is now 1.91 (was 1.89), needed by notify 9 and
@@ -6628,7 +6667,7 @@ files were indexed; it now uses the last status it saw. The nightly
 scale scoreboard caught it: ready after 23 s of a 200,000-file build,
 with 145,201 files still to index (#234).</li>
 </ul>
-<h3 id="changed-1"><a class="header" href="#changed-1">Changed</a></h3>
+<h3 id="changed-2"><a class="header" href="#changed-2">Changed</a></h3>
 <ul>
 <li>
 <p>Timestamps in diagnostics are formatted with <code>jiff</code> instead of the
@@ -6667,7 +6706,7 @@ A loaded index maps its file, so resident memory includes page-cache pages
 of the index that the OS can evict and share; <code>/api/diagnostics</code> reports
 them as <code>mapped_postings_bytes</code>. Windows still decodes posting lists onto
 the heap.</p>
-<h3 id="changed-2"><a class="header" href="#changed-2">Changed</a></h3>
+<h3 id="changed-3"><a class="header" href="#changed-3">Changed</a></h3>
 <ul>
 <li><strong>Loading and saving an index are about 20% faster.</strong> The index file’s
 checksum uses the CPU’s carry-less multiply (<code>crc32fast</code>) instead of a
@@ -6946,7 +6985,7 @@ a minute; set <code>scrub = false</code> to turn it off. <code>fcs --rank</code>
 the REST and gRPC APIs still work but no longer change the order with
 default settings. Release binaries are about 3 MB larger because they keep
 function names for readable stacks.</p>
-<h3 id="changed-3"><a class="header" href="#changed-3">Changed</a></h3>
+<h3 id="changed-4"><a class="header" href="#changed-4">Changed</a></h3>
 <ul>
 <li><strong>The web UI’s Ranking setting (Auto, Fast, Full) is gone.</strong> With the
 default settings all three gave the same results; only a server with a
@@ -7294,7 +7333,7 @@ its best-scoring hits rather than its first ones, so result order changes
 for broad searches. <code>search.per_file_matches</code> now defaults to 1,000 (was
 100). Files that were skipped as binary only because of control
 characters, and SVG files, are now indexed, as ripgrep searches them.</p>
-<h3 id="changed-4"><a class="header" href="#changed-4">Changed</a></h3>
+<h3 id="changed-5"><a class="header" href="#changed-5">Changed</a></h3>
 <ul>
 <li><strong><code>watch</code> defaults to <code>true</code>.</strong> The server follows edits, renames and
 deletes unless the config says <code>watch = false</code>, matching what the README
@@ -7359,7 +7398,7 @@ different (better) hits than 0.16.x. If your config sets
 <code>server.fast_rank_files</code>, <code>server.max_fast_rank_files</code> or
 <code>server.max_page_offset</code>, move them to the new <code>[search]</code> section; the
 old keys still work but log a deprecation warning.</p>
-<h3 id="changed-5"><a class="header" href="#changed-5">Changed</a></h3>
+<h3 id="changed-6"><a class="header" href="#changed-6">Changed</a></h3>
 <ul>
 <li><strong>Page 1 ranks far more of a broad query’s matches.</strong> A first page
 collected 512 matches before ranking (the “match budget”); it now
@@ -7420,7 +7459,7 @@ matching symbol, and reported its total as exact. It now reports
 <p>Watch mode keeps answering searches on very large trees, and Python
 projects whose imports were listed as external now resolve. Re-index a
 Python project to pick up the import fixes.</p>
-<h3 id="changed-6"><a class="header" href="#changed-6">Changed</a></h3>
+<h3 id="changed-7"><a class="header" href="#changed-7">Changed</a></h3>
 <ul>
 <li>Web UI: Semantic is no longer in the header nav, since semantic search
 is not being developed for now. The page still works at
@@ -7546,7 +7585,7 @@ on stderr, MCP’s <code>search_code</code> adds a “Results capped” line (al
 nothing was found), and the web UI names the limit in the count’s
 tooltip and shows “stopped at time limit” beside the time.</li>
 </ul>
-<h3 id="changed-7"><a class="header" href="#changed-7">Changed</a></h3>
+<h3 id="changed-8"><a class="header" href="#changed-8">Changed</a></h3>
 <ul>
 <li>Import graph: a Rust path into the crate used without a <code>use</code>
 (<code>crate::a::b::f()</code>, <code>super::x::Y</code>) is an import of the module it names,
@@ -7735,7 +7774,7 @@ request may ask for, and <code>max_page_offset</code> (default 100000, 0 = no li
 sets how deep a client may page. Responses report the cap as
 <code>max_files_allowed</code> when one is set.</li>
 </ul>
-<h3 id="changed-8"><a class="header" href="#changed-8">Changed</a></h3>
+<h3 id="changed-9"><a class="header" href="#changed-9">Changed</a></h3>
 <ul>
 <li><strong>Plain-text search is a literal, like <code>rg -F</code>.</strong> Several words are one
 phrase: <code>fn main</code> finds lines holding <code>fn main</code>, not every line holding
@@ -7861,7 +7900,7 @@ literally or escaped. The regex docs gained examples and pitfalls.</li>
 <li>rustls 0.23.36 -&gt; 0.23.45 for RUSTSEC-2026-0285 (TLS 1.3 handshake
 messages accepted across encryption-level boundaries).</li>
 </ul>
-<h3 id="changed-9"><a class="header" href="#changed-9">Changed</a></h3>
+<h3 id="changed-10"><a class="header" href="#changed-10">Changed</a></h3>
 <ul>
 <li>
 <p>The keyword search results header is shorter: “1,234 RESULTS · 42 ms”
@@ -7979,7 +8018,7 @@ recorded) and refuses FUSE/NFS/SMB mounts, where scan tools are unfairly
 slow. CI runs it and the documentation site shows the result alongside
 the latency and ranking-quality figures, with two new book pages.</li>
 </ul>
-<h3 id="changed-10"><a class="header" href="#changed-10">Changed</a></h3>
+<h3 id="changed-11"><a class="header" href="#changed-11">Changed</a></h3>
 <ul>
 <li>Ranking: single-term lines of a multi-term query are capped per file and
 the files holding the phrase are scanned first, so the match budget can
@@ -8021,7 +8060,7 @@ reference, moved out of the README.</li>
 <li>Release pages carry an install table, checksum instructions and a
 first-run line alongside the changelog section.</li>
 </ul>
-<h3 id="changed-11"><a class="header" href="#changed-11">Changed</a></h3>
+<h3 id="changed-12"><a class="header" href="#changed-12">Changed</a></h3>
 <ul>
 <li>README rewritten as a landing page that leads with how results are
 ranked; benchmark figures are from the latest CI run and link to it.</li>
@@ -8037,7 +8076,7 @@ moved under <code>docs/internal/</code>.</li>
 built-in runner over <code>static/tests</code>) and fails if the committed
 <code>tailwind.css</code> does not match the markup.</li>
 </ul>
-<h3 id="changed-12"><a class="header" href="#changed-12">Changed</a></h3>
+<h3 id="changed-13"><a class="header" href="#changed-13">Changed</a></h3>
 <ul>
 <li>Web UI: the keyword pages use inline SVG icons instead of the 3.9 MB
 icon font (which stays only for the semantic pages); result groups are
@@ -8074,7 +8113,7 @@ HTTP client).</li>
 </ul>
 <p>Fixes from the 2026-09-06 engine and UI review
 (<code>docs/internal/plans/2026-09-06-keyword-engine-and-ui-review.md</code>).</p>
-<h3 id="changed-13"><a class="header" href="#changed-13">Changed</a></h3>
+<h3 id="changed-14"><a class="header" href="#changed-14">Changed</a></h3>
 <ul>
 <li>Line-mode regex patterns are matched in one pass per file (compiled with
 <code>(?mR)</code>, one hit per line, per-line semantics for <code>^</code>, <code>$</code>, <code>\s</code> and CRLF
@@ -8268,7 +8307,7 @@ and the standard <code>grpc.health.v1</code> service.</li>
 <li>gRPC <code>SearchRequest.offset</code> / <code>rank</code> / <code>deadline_ms</code>; results carry
 <code>dependency_count</code>.</li>
 </ul>
-<h3 id="changed-14"><a class="header" href="#changed-14">Changed</a></h3>
+<h3 id="changed-15"><a class="header" href="#changed-15">Changed</a></h3>
 <ul>
 <li>Build: the semantic engine is behind the <code>semantic</code> Cargo feature (off by
 default; <code>ml-models</code> implies it), release binaries use thin LTO and are
@@ -8374,7 +8413,7 @@ refresh, dependency-edge removal) instead of leaving stale entries until restart
 <li>Keyboard navigation in results (<code>j</code>/<code>k</code>/arrows to move, Enter to open, <code>/</code> to focus).</li>
 <li>Per-result copy-path button.</li>
 </ul>
-<h3 id="changed-15"><a class="header" href="#changed-15">Changed</a></h3>
+<h3 id="changed-16"><a class="header" href="#changed-16">Changed</a></h3>
 <ul>
 <li>API errors are now consistent JSON (<code>{ "error": … }</code>); 503s include <code>Retry-After</code>.</li>
 <li>Static assets use compile-time content hashes for ETags and honor <code>If-None-Match</code>
@@ -8413,7 +8452,7 @@ tracks server recovery; <code>wss://</code> under HTTPS; rebuilt CSS; removed de
 <li>Dependency popover and tooltip interactions in the web UI to improve code navigation context.</li>
 <li>Shared search history utilities used by both keyword and semantic UIs for more consistent query history behavior.</li>
 </ul>
-<h3 id="changed-16"><a class="header" href="#changed-16">Changed</a></h3>
+<h3 id="changed-17"><a class="header" href="#changed-17">Changed</a></h3>
 <ul>
 <li>Search result highlighting now uses dynamic, context-aware highlight styles in the keyword UI.</li>
 <li>Reduced duplicated UI styling by removing redundant syntax-highlighting and tooltip rules from keyword-specific CSS and inheriting from shared styles.</li>
@@ -8428,7 +8467,7 @@ tracks server recovery; <code>wss://</code> under HTTPS; rebuilt CSS; removed de
 <li>Web UI regression where loading <code>/</code> or <code>/semantic.html</code> with <code>?q=...</code> restored the query text but did not execute search automatically on page load.</li>
 </ul>
 <h2 id="074---2026-03-20"><a class="header" href="#074---2026-03-20"><a href="https://github.com/jburrow/fast_code_search/compare/v0.7.3...v0.7.4">0.7.4</a> - 2026-03-20</a></h2>
-<h3 id="changed-17"><a class="header" href="#changed-17">Changed</a></h3>
+<h3 id="changed-18"><a class="header" href="#changed-18">Changed</a></h3>
 <ul>
 <li>New UI theme for the keyword search interface with improved layout and styling.</li>
 </ul>
@@ -8437,7 +8476,7 @@ tracks server recovery; <code>wss://</code> under HTTPS; rebuilt CSS; removed de
 <ul>
 <li>New agent skills: normalize, onboard, optimize, overdrive, quieter, and teach-impeccable for design context.</li>
 </ul>
-<h3 id="changed-18"><a class="header" href="#changed-18">Changed</a></h3>
+<h3 id="changed-19"><a class="header" href="#changed-19">Changed</a></h3>
 <ul>
 <li>Updated scoring factors and improved score tooltip information in keyword search results.</li>
 <li>Enhanced UI/UX across diagnostics and semantic pages: improved status banner styles, typography, spacing, input focus styles, and semantic score display.</li>
@@ -8452,7 +8491,7 @@ tracks server recovery; <code>wss://</code> under HTTPS; rebuilt CSS; removed de
 <li>Workspace-relative display paths in results (VSCode-style folder name prefix) (#95).</li>
 <li>New agent skills: arrange, audit, bolder, colorize, critique, delight, polish, typeset.</li>
 </ul>
-<h3 id="changed-19"><a class="header" href="#changed-19">Changed</a></h3>
+<h3 id="changed-20"><a class="header" href="#changed-20">Changed</a></h3>
 <ul>
 <li>UI improvements: wordmark styling, help icon for docs header link, and accessibility enhancements.</li>
 <li>Improved touch target sizes for mobile accessibility.</li>
@@ -8473,7 +8512,7 @@ tracks server recovery; <code>wss://</code> under HTTPS; rebuilt CSS; removed de
 <li>URL state encoding for semantic search UI; refactored shared helpers into <code>common.js</code> (#93).</li>
 <li>VS Code configuration and tasks for Rust development.</li>
 </ul>
-<h3 id="changed-20"><a class="header" href="#changed-20">Changed</a></h3>
+<h3 id="changed-21"><a class="header" href="#changed-21">Changed</a></h3>
 <ul>
 <li>Refactor code structure for improved readability and maintainability.</li>
 </ul>
@@ -8483,7 +8522,7 @@ tracks server recovery; <code>wss://</code> under HTTPS; rebuilt CSS; removed de
 <li><strong>GitHub Pages site</strong> (<code>docs/site/</code>): A static project site deployed to <code>gh-pages</code> on every push to <code>main</code> via a new <code>pages.yml</code> workflow. The site includes a features overview, live CI badge matrix, embedded benchmark trend charts (from <code>dev/bench/</code> pushed by <code>github-action-benchmark</code>), Codecov coverage badge, dynamically-rendered changelog (from <code>changelog.json</code> generated at deploy time), and a Getting Started guide. Theme toggle (dark/light) with OS preference detection. The deploy action uses <code>clean-exclude: dev/</code> to preserve benchmark data, and both <code>pages.yml</code> and <code>benchmark.yml</code> share a <code>gh-pages-deploy</code> concurrency group to prevent simultaneous pushes.</li>
 </ul>
 <h2 id="069---2026-02-28"><a class="header" href="#069---2026-02-28"><a href="https://github.com/jburrow/fast_code_search/compare/v0.6.8...v0.6.9">0.6.9</a> - 2026-02-28</a></h2>
-<h3 id="changed-21"><a class="header" href="#changed-21">Changed</a></h3>
+<h3 id="changed-22"><a class="header" href="#changed-22">Changed</a></h3>
 <ul>
 <li>Version bump and release.</li>
 </ul>
@@ -8614,7 +8653,7 @@ batch_size = 1000   # raise on high-RAM machines; lower if still OOM
 <li><strong>Binary-detection tests use genuine binary bytes</strong>: Test helpers in <code>file_store</code>, <code>lazy_file_store</code>, <code>engine</code>, and <code>integration_tests</code> now construct binary payloads from real non-UTF-8 byte sequences instead of synthetic strings, making the tests more robust and accurately representative of real-world binary files.</li>
 </ul>
 <h2 id="055---2026-02-26"><a class="header" href="#055---2026-02-26"><a href="https://github.com/jburrow/fast_code_search/compare/v0.5.4...v0.5.5">0.5.5</a> - 2026-02-26</a></h2>
-<h3 id="changed-22"><a class="header" href="#changed-22">Changed</a></h3>
+<h3 id="changed-23"><a class="header" href="#changed-23">Changed</a></h3>
 <ul>
 <li>Maintenance release: version/changelog update only; no functional code changes.</li>
 </ul>
@@ -8678,7 +8717,7 @@ are serialised.</li>
 </ul>
 </li>
 </ul>
-<h3 id="changed-23"><a class="header" href="#changed-23">Changed</a></h3>
+<h3 id="changed-24"><a class="header" href="#changed-24">Changed</a></h3>
 <ul>
 <li>Semantic search vector index now uses HNSW instead of linear search</li>
 <li>Updated documentation with HNSW configuration and tuning guide</li>
@@ -8711,7 +8750,7 @@ are serialised.</li>
 <p><strong>Semantic model download verification</strong>: Optional SHA256 verification via <code>FCS_MODEL_SHA256</code> or <code>FCS_MODEL_SHA256_&lt;MODEL&gt;</code></p>
 </li>
 </ul>
-<h3 id="changed-24"><a class="header" href="#changed-24">Changed</a></h3>
+<h3 id="changed-25"><a class="header" href="#changed-25">Changed</a></h3>
 <ul>
 <li>Tracing subscriber upgraded from simple <code>FmtSubscriber</code> to layered <code>Registry</code> (fmt + OTel)</li>
 <li><code>tracing-subscriber</code> now uses <code>registry</code> feature alongside <code>env-filter</code></li>
@@ -8752,7 +8791,7 @@ are serialised.</li>
 </ul>
 </li>
 </ul>
-<h3 id="changed-25"><a class="header" href="#changed-25">Changed</a></h3>
+<h3 id="changed-26"><a class="header" href="#changed-26">Changed</a></h3>
 <ul>
 <li>Symbol extractor now handles C/C++ function declarators correctly (name is in <code>declarator</code> field, not <code>name</code>)</li>
 </ul>
@@ -8787,7 +8826,7 @@ are serialised.</li>
 </ul>
 </li>
 </ul>
-<h3 id="changed-26"><a class="header" href="#changed-26">Changed</a></h3>
+<h3 id="changed-27"><a class="header" href="#changed-27">Changed</a></h3>
 <ul>
 <li>Search methods now use file metadata ranking instead of early termination for large candidate sets</li>
 <li><code>search_regex()</code> and <code>search_symbols()</code> also use fast ranking for consistency</li>
@@ -8845,7 +8884,7 @@ are serialised.</li>
 <p><strong>Symbols-only search mode</strong>: New search mode that searches only in discovered symbol names (functions, classes, methods, types, etc.) plus filename matches. Enable via <code>symbols=true</code> query parameter in REST API or <code>symbols_only=true</code> in gRPC SearchRequest. This provides faster, more targeted results when looking for definitions.</p>
 </li>
 </ul>
-<h3 id="changed-27"><a class="header" href="#changed-27">Changed</a></h3>
+<h3 id="changed-28"><a class="header" href="#changed-28">Changed</a></h3>
 <ul>
 <li><strong>Updated performance comparison docs</strong>: Added comprehensive benchmark comparison with traditional search tools (ripgrep, ag, git grep, grep) in README.md and PRIOR_ART.md. Includes published benchmark data from ripgrep’s official benchmarks, break-even analysis for when indexing pays off, and detailed feature comparison tables.</li>
 </ul>
@@ -8868,7 +8907,7 @@ are serialised.</li>
 </li>
 </ul>
 <h2 id="022---2026-02-01"><a class="header" href="#022---2026-02-01"><a href="https://github.com/jburrow/fast_code_search/compare/v0.2.1...v0.2.2">0.2.2</a> - 2026-02-01</a></h2>
-<h3 id="changed-28"><a class="header" href="#changed-28">Changed</a></h3>
+<h3 id="changed-29"><a class="header" href="#changed-29">Changed</a></h3>
 <ul>
 <li><strong>Improved indexing log readability</strong>: The background indexing completion message now formats large numbers with underscore separators (e.g., <code>89_210</code>), rounds <code>files_per_sec</code> to whole numbers, and removes redundant raw byte values.</li>
 </ul>
@@ -9660,6 +9699,7 @@ every place in the same PR, and say in the PR which you updated:</p>
 <tr><td>Search limits and defaults</td><td><code>docs/book/src/benchmarks/search-limits.md</code>, <code>docs/book/src/reference/config-template.md</code>, the server’s <code>--init</code> template</td></tr>
 <tr><td>Divergences from grep, ripgrep and git grep</td><td><code>docs/book/src/reference/matching.md</code></td></tr>
 <tr><td>Released version</td><td><code>Cargo.toml</code>, <code>Cargo.lock</code>, <code>CHANGELOG.md</code>, <code>docs/book/src/start/install.md</code></td></tr>
+<tr><td>Minimum glibc of the <code>linux-gnu</code> archive</td><td><code>README.md</code>, <code>docs/book/src/start/install.md</code> (the release page states it per release: the release workflow reads it from the binary)</td></tr>
 <tr><td>Ports, CLI flags, config keys</td><td><code>README.md</code>, <code>docs/CLI.md</code>, the book’s reference pages</td></tr>
 </tbody>
 </table>
@@ -9739,6 +9779,10 @@ and a <code>.sigstore.json</code>.</li>
 ./fast_code_search_server --version # fast_code_search X.Y.Z
 </code></pre>
 </li>
+<li>The release page’s “Which Linux download?” note names a glibc. If it
+differs from the minimum in <code>README.md</code> and
+<code>docs/book/src/start/install.md</code>, update both (and the distribution
+list there) in a follow-up PR.</li>
 <li>A smoke run indexes a public tree (for example tokio), <code>GET /api/check</code> reports no problems, and a plain search returns the same
 count as <code>rg -F</code> on that tree.</li>
 <li><code>ghcr.io/jburrow/fast_code_search</code> has <code>X.Y.Z</code>, <code>X.Y</code> and (for a
@@ -9755,8 +9799,8 @@ checksum and a Sigstore bundle (<code>.sigstore.json</code>):</p>
 <tr><th>Platform</th><th>Archive</th></tr>
 </thead>
 <tbody>
-<tr><td>Linux x86_64 (glibc)</td><td><code>fast_code_search-v{VERSION}-x86_64-unknown-linux-gnu.tar.gz</code></td></tr>
-<tr><td>Linux x86_64 (musl, static)</td><td><code>fast_code_search-v{VERSION}-x86_64-unknown-linux-musl.tar.gz</code></td></tr>
+<tr><td>Linux x86_64 (musl, static; any distribution)</td><td><code>fast_code_search-v{VERSION}-x86_64-unknown-linux-musl.tar.gz</code></td></tr>
+<tr><td>Linux x86_64 (glibc, needs the release runner’s glibc or newer)</td><td><code>fast_code_search-v{VERSION}-x86_64-unknown-linux-gnu.tar.gz</code></td></tr>
 <tr><td>macOS x86_64</td><td><code>fast_code_search-v{VERSION}-x86_64-apple-darwin.tar.gz</code></td></tr>
 <tr><td>macOS ARM64</td><td><code>fast_code_search-v{VERSION}-aarch64-apple-darwin.tar.gz</code></td></tr>
 <tr><td>Windows x86_64</td><td><code>fast_code_search-v{VERSION}-x86_64-pc-windows-msvc.zip</code></td></tr>

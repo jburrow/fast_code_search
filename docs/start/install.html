@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-2c490332.js";
+            window.path_to_searchindex_js = "../searchindex-92f45008.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-e1b44905.js"></script>
@@ -188,8 +188,8 @@
 <p>Download the archive for your platform from the
 <a href="https://github.com/jburrow/fast_code_search/releases/latest">latest release</a>,
 verify it, unpack it, and put both binaries on your <code>PATH</code>:</p>
-<pre><code class="language-bash">tar -xzf fast_code_search-v*-x86_64-unknown-linux-gnu.tar.gz
-sha256sum -c fast_code_search-v*-x86_64-unknown-linux-gnu.tar.gz.sha256
+<pre><code class="language-bash">sha256sum -c fast_code_search-v*-x86_64-unknown-linux-musl.tar.gz.sha256
+tar -xzf fast_code_search-v*-x86_64-unknown-linux-musl.tar.gz
 mkdir -p ~/.local/bin &amp;&amp; cp fast_code_search_server fcs ~/.local/bin/
 </code></pre>
 <div class="table-wrapper">
@@ -198,8 +198,8 @@ mkdir -p ~/.local/bin &amp;&amp; cp fast_code_search_server fcs ~/.local/bin/
 <tr><th>Platform</th><th>Archive</th></tr>
 </thead>
 <tbody>
-<tr><td>Linux x86_64, glibc</td><td><code>…-x86_64-unknown-linux-gnu.tar.gz</code></td></tr>
-<tr><td>Linux x86_64, static</td><td><code>…-x86_64-unknown-linux-musl.tar.gz</code> (any distribution, no glibc dependency)</td></tr>
+<tr><td>Linux x86_64, static (recommended)</td><td><code>…-x86_64-unknown-linux-musl.tar.gz</code> (any distribution, no glibc dependency)</td></tr>
+<tr><td>Linux x86_64, glibc</td><td><code>…-x86_64-unknown-linux-gnu.tar.gz</code> (needs glibc 2.39 or later, see below)</td></tr>
 <tr><td>macOS, Apple silicon</td><td><code>…-aarch64-apple-darwin.tar.gz</code></td></tr>
 <tr><td>macOS, Intel</td><td><code>…-x86_64-apple-darwin.tar.gz</code></td></tr>
 <tr><td>Windows x86_64</td><td><code>…-x86_64-pc-windows-msvc.zip</code></td></tr>
@@ -209,6 +209,34 @@ mkdir -p ~/.local/bin &amp;&amp; cp fast_code_search_server fcs ~/.local/bin/
 <p>Each archive also contains <code>config.toml.example</code>, the startup unit files
 under <code>deploy/</code>, and the CLI and startup guides. On macOS, a downloaded
 binary may need <code>xattr -d com.apple.quarantine &lt;file&gt;</code> before it runs.</p>
+<h3 id="which-linux-download"><a class="header" href="#which-linux-download">Which Linux download?</a></h3>
+<p><strong>Use <code>x86_64-unknown-linux-musl</code> unless you know your glibc is new enough
+for the <code>gnu</code> archive.</strong> The musl archive is statically linked: it has no
+glibc dependency and runs on any x86_64 Linux, old or new, including Alpine
+and containers.</p>
+<p>The <code>gnu</code> archive links against the system glibc and needs one at least as
+new as the release runner’s. For v0.22.0 that is <strong>glibc 2.39</strong> (the
+binaries use <code>pidfd_spawnp</code> and <code>pidfd_getpid</code>, added in 2.39):</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Works (glibc 2.39+)</th><th>Does not (older glibc)</th></tr>
+</thead>
+<tbody>
+<tr><td>Ubuntu 24.04 and later, Debian 13, Fedora 40 and later, RHEL / Rocky / Alma 10</td><td>Ubuntu 22.04 (2.35), Debian 12 (2.36), RHEL / Rocky / Alma 9 (2.34), Amazon Linux 2023 (2.34)</td></tr>
+</tbody>
+</table>
+</div>
+<p>Check yours with <code>ldd --version</code>. On an older glibc the <code>gnu</code> binaries stop
+at once with an error like
+<code>fcs: /lib/x86_64-linux-gnu/libc.so.6: version 'GLIBC_2.39' not found</code>;
+take the musl archive instead. Releases are built on GitHub’s
+<code>ubuntu-latest</code> image, so the minimum can rise in a later release; the
+release page states it for each release.</p>
+<p>Both archives use the same allocator (mimalloc, see
+<a href="../how-it-works/memory.html">Memory</a>), so musl’s own slower allocator does
+not apply. No Linux arm64 archive or container image is published; on
+arm64, build with <code>cargo install</code>.</p>
 <h3 id="verifying-a-download"><a class="header" href="#verifying-a-download">Verifying a download</a></h3>
 <p>Every archive ships with a <code>.sha256</code> file and, for releases after v0.13.0,
 a Sigstore bundle (<code>.sigstore.json</code>) produced by the release workflow’s own
@@ -216,12 +244,12 @@ identity.
 The checksum proves the file is intact; the signature proves it was built
 by this repository’s release workflow for this tag, and not merely
 uploaded by someone holding the account.</p>
-<pre><code class="language-bash">sha256sum -c fast_code_search-v0.22.0-x86_64-unknown-linux-gnu.tar.gz.sha256
+<pre><code class="language-bash">sha256sum -c fast_code_search-v0.22.0-x86_64-unknown-linux-musl.tar.gz.sha256
 cosign verify-blob \
-  --bundle fast_code_search-v0.22.0-x86_64-unknown-linux-gnu.tar.gz.sigstore.json \
+  --bundle fast_code_search-v0.22.0-x86_64-unknown-linux-musl.tar.gz.sigstore.json \
   --certificate-identity-regexp '^https://github.com/jburrow/fast_code_search/' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  fast_code_search-v0.22.0-x86_64-unknown-linux-gnu.tar.gz
+  fast_code_search-v0.22.0-x86_64-unknown-linux-musl.tar.gz
 </code></pre>
 <p><a href="https://docs.sigstore.dev/cosign/installation/"><code>cosign</code></a> is a single
 binary; no key management is involved because the signing is keyless.</p>

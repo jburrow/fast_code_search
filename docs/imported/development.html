@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-2c490332.js";
+            window.path_to_searchindex_js = "../searchindex-92f45008.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-e1b44905.js"></script>
@@ -611,6 +611,7 @@ every place in the same PR, and say in the PR which you updated:</p>
 <tr><td>Search limits and defaults</td><td><code>docs/book/src/benchmarks/search-limits.md</code>, <code>docs/book/src/reference/config-template.md</code>, the server’s <code>--init</code> template</td></tr>
 <tr><td>Divergences from grep, ripgrep and git grep</td><td><code>docs/book/src/reference/matching.md</code></td></tr>
 <tr><td>Released version</td><td><code>Cargo.toml</code>, <code>Cargo.lock</code>, <code>CHANGELOG.md</code>, <code>docs/book/src/start/install.md</code></td></tr>
+<tr><td>Minimum glibc of the <code>linux-gnu</code> archive</td><td><code>README.md</code>, <code>docs/book/src/start/install.md</code> (the release page states it per release: the release workflow reads it from the binary)</td></tr>
 <tr><td>Ports, CLI flags, config keys</td><td><code>README.md</code>, <code>docs/CLI.md</code>, the book’s reference pages</td></tr>
 </tbody>
 </table>
@@ -690,6 +691,10 @@ and a <code>.sigstore.json</code>.</li>
 ./fast_code_search_server --version # fast_code_search X.Y.Z
 </code></pre>
 </li>
+<li>The release page’s “Which Linux download?” note names a glibc. If it
+differs from the minimum in <code>README.md</code> and
+<code>docs/book/src/start/install.md</code>, update both (and the distribution
+list there) in a follow-up PR.</li>
 <li>A smoke run indexes a public tree (for example tokio), <code>GET /api/check</code> reports no problems, and a plain search returns the same
 count as <code>rg -F</code> on that tree.</li>
 <li><code>ghcr.io/jburrow/fast_code_search</code> has <code>X.Y.Z</code>, <code>X.Y</code> and (for a
@@ -706,8 +711,8 @@ checksum and a Sigstore bundle (<code>.sigstore.json</code>):</p>
 <tr><th>Platform</th><th>Archive</th></tr>
 </thead>
 <tbody>
-<tr><td>Linux x86_64 (glibc)</td><td><code>fast_code_search-v{VERSION}-x86_64-unknown-linux-gnu.tar.gz</code></td></tr>
-<tr><td>Linux x86_64 (musl, static)</td><td><code>fast_code_search-v{VERSION}-x86_64-unknown-linux-musl.tar.gz</code></td></tr>
+<tr><td>Linux x86_64 (musl, static; any distribution)</td><td><code>fast_code_search-v{VERSION}-x86_64-unknown-linux-musl.tar.gz</code></td></tr>
+<tr><td>Linux x86_64 (glibc, needs the release runner’s glibc or newer)</td><td><code>fast_code_search-v{VERSION}-x86_64-unknown-linux-gnu.tar.gz</code></td></tr>
 <tr><td>macOS x86_64</td><td><code>fast_code_search-v{VERSION}-x86_64-apple-darwin.tar.gz</code></td></tr>
 <tr><td>macOS ARM64</td><td><code>fast_code_search-v{VERSION}-aarch64-apple-darwin.tar.gz</code></td></tr>
 <tr><td>Windows x86_64</td><td><code>fast_code_search-v{VERSION}-x86_64-pc-windows-msvc.zip</code></td></tr>
