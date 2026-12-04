@@ -180,7 +180,7 @@ impl SymbolNameIndex {
                 (
                     folded_id[s.name as usize],
                     file,
-                    kind_bit(SymbolType::from_index(s.kind)),
+                    kind_bit(SymbolType::from_index(s.kind())),
                 )
             })
         };
@@ -281,6 +281,25 @@ impl SymbolNameIndex {
             });
         }
         Some(hits)
+    }
+
+    /// Every name `keep` accepts (given folded), each once. Covers only the
+    /// files not in [`Self::unindexed`]. For matches `memmem` cannot find,
+    /// such as a fuzzy query's letters in order.
+    pub(super) fn names_where(&self, keep: impl Fn(&str) -> bool) -> Vec<NameHit<'_>> {
+        (0..self.starts.len())
+            .filter_map(|id| {
+                let name = name_at(&self.text, &self.starts, id);
+                keep(name).then(|| {
+                    let range = self.file_ranges[id] as usize..self.file_ranges[id + 1] as usize;
+                    NameHit {
+                        name,
+                        files: &self.files[range.clone()],
+                        kinds: &self.kinds[range],
+                    }
+                })
+            })
+            .collect()
     }
 
     /// Files out of `num_files` the dictionary does not describe: changed
@@ -425,6 +444,8 @@ mod tests {
                 line: 0,
                 column: 0,
                 is_definition: true,
+                container: None,
+                span: None,
             })
             .collect()
     }

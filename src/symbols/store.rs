@@ -4,7 +4,8 @@
 //! files that was 386 MB, 28% of the server's heap, for 8 million symbols
 //! that have under 2 million distinct names. Here each name is stored once,
 //! in one string, and a symbol is 16 bytes: the name's number, its line,
-//! column, kind and whether it is a definition.
+//! its container's name number, and one word holding its column, kind and
+//! whether it is a definition.
 //!
 //! Names are counted by the symbols that use them. A name no symbol uses
 //! any more stays in the string until the dead outnumber the living, when
@@ -15,20 +16,69 @@ use hashbrown::HashTable;
 use serde::{Deserialize, Serialize};
 use std::hash::BuildHasher;
 
-/// One symbol, with its name as a number in the store's name table.
+/// One symbol, with its name and its container's as numbers in the
+/// store's name table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PackedSymbol {
     pub name: u32,
     pub line: u32,
-    pub column: u32,
-    pub kind: u8,
-    pub is_definition: bool,
+    /// The container's name number; [`Self::NO_CONTAINER`] for none.
+    pub container: u32,
+    /// Column (low 27 bits), kind (next 4), definition (top bit).
+    bits: u32,
+}
+
+impl PackedSymbol {
+    pub const NO_CONTAINER: u32 = u32::MAX;
+    const KIND_SHIFT: u32 = 27;
+    const COLUMN_MASK: u32 = (1 << Self::KIND_SHIFT) - 1;
+    const DEFINITION: u32 = 1 << 31;
+
+    /// A column past 2^27 bytes is clamped: symbol search then finds the
+    /// name elsewhere on the line, or reports where it was told.
+    pub fn new(
+        name: u32,
+        line: u32,
+        container: u32,
+        column: u32,
+        kind: u8,
+        is_definition: bool,
+    ) -> Self {
+        debug_assert!(kind < 16);
+        Self {
+            name,
+            line,
+            container,
+            bits: column.min(Self::COLUMN_MASK)
+                | (u32::from(kind & 15) << Self::KIND_SHIFT)
+                | if is_definition { Self::DEFINITION } else { 0 },
+        }
+    }
+
+    pub fn column(&self) -> u32 {
+        self.bits & Self::COLUMN_MASK
+    }
+
+    pub fn kind(&self) -> u8 {
+        ((self.bits >> Self::KIND_SHIFT) & 15) as u8
+    }
+
+    pub fn is_definition(&self) -> bool {
+        self.bits & Self::DEFINITION != 0
+    }
+
+    fn container(&self) -> Option<u32> {
+        (self.container != Self::NO_CONTAINER).then_some(self.container)
+    }
 }
 
 /// A symbol as callers see it: the name borrowed from the table.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SymbolView<'a> {
     pub name: &'a str,
+    /// The definitions it sits inside, joined with `.` (see
+    /// [`Symbol::container`]).
+    pub container: Option<&'a str>,
     pub symbol_type: SymbolType,
     pub line: usize,
     pub column: usize,
@@ -43,6 +93,8 @@ impl SymbolView<'_> {
             line: self.line,
             column: self.column,
             is_definition: self.is_definition,
+            container: self.container.map(str::to_string),
+            span: None,
         }
     }
 }
@@ -143,10 +195,11 @@ impl<'a> FileSymbols<'a> {
         let names = self.names;
         self.symbols.iter().map(move |s| SymbolView {
             name: names.get(s.name),
-            symbol_type: SymbolType::from_index(s.kind),
+            container: s.container().map(|c| names.get(c)),
+            symbol_type: SymbolType::from_index(s.kind()),
             line: s.line as usize,
-            column: s.column as usize,
-            is_definition: s.is_definition,
+            column: s.column() as usize,
+            is_definition: s.is_definition(),
         })
     }
 
@@ -227,17 +280,25 @@ impl SymbolStore {
         }
         let packed: Box<[PackedSymbol]> = symbols
             .iter()
-            .map(|s| PackedSymbol {
-                name: self.names.intern(&s.name),
-                line: clamp(s.line),
-                column: clamp(s.column),
-                kind: s.symbol_type.index(),
-                is_definition: s.is_definition,
+            .map(|s| {
+                PackedSymbol::new(
+                    self.names.intern(&s.name),
+                    clamp(s.line),
+                    s.container
+                        .as_deref()
+                        .map_or(PackedSymbol::NO_CONTAINER, |c| self.names.intern(c)),
+                    clamp(s.column),
+                    s.symbol_type.index(),
+                    s.is_definition,
+                )
             })
             .collect();
         let old = std::mem::replace(&mut self.files[idx], packed);
         for s in old.iter() {
             self.names.release(s.name);
+            if let Some(c) = s.container() {
+                self.names.release(c);
+            }
         }
         self.collect_dead_names();
     }
@@ -254,6 +315,9 @@ impl SymbolStore {
         if let Some(slot) = self.files.get_mut(id as usize) {
             for s in std::mem::take(slot).iter() {
                 self.names.release(s.name);
+                if let Some(c) = s.container() {
+                    self.names.release(c);
+                }
             }
         }
         self.collect_dead_names();
@@ -274,15 +338,21 @@ impl SymbolStore {
         const UNSET: u32 = u32::MAX;
         let old = std::mem::take(&mut self.names);
         let mut new_id = vec![UNSET; old.starts.len()];
+        let mut renumber = |id: u32, names: &mut Names| {
+            let slot = &mut new_id[id as usize];
+            if *slot == UNSET {
+                *slot = names.intern(old.get(id));
+            } else {
+                names.uses[*slot as usize] += 1;
+            }
+            *slot
+        };
         for syms in &mut self.files {
             for s in syms.iter_mut() {
-                let slot = &mut new_id[s.name as usize];
-                if *slot == UNSET {
-                    *slot = self.names.intern(old.get(s.name));
-                } else {
-                    self.names.uses[*slot as usize] += 1;
+                s.name = renumber(s.name, &mut self.names);
+                if let Some(c) = s.container() {
+                    s.container = renumber(c, &mut self.names);
                 }
-                s.name = *slot;
             }
         }
     }
@@ -317,13 +387,22 @@ impl SymbolStore {
         out.file_ranges.push(0);
         for slot in slots {
             for s in slot.map_or(&[][..], |id| self.of(id).symbols) {
-                let id = &mut new_id[s.name as usize];
-                if *id == UNSET {
-                    *id = clamp(out.name_starts.len());
-                    out.name_starts.push(out.names.len() as u32);
-                    out.names.push_str(self.names.get(s.name));
-                }
-                out.symbols.push(PackedSymbol { name: *id, ..*s });
+                let mut renumber = |id: u32| {
+                    let new = &mut new_id[id as usize];
+                    if *new == UNSET {
+                        *new = clamp(out.name_starts.len());
+                        out.name_starts.push(out.names.len() as u32);
+                        out.names.push_str(self.names.get(id));
+                    }
+                    *new
+                };
+                let name = renumber(s.name);
+                let container = s.container().map_or(PackedSymbol::NO_CONTAINER, renumber);
+                out.symbols.push(PackedSymbol {
+                    name,
+                    container,
+                    ..*s
+                });
             }
             out.file_ranges.push(clamp(out.symbols.len()));
         }
@@ -353,6 +432,9 @@ impl SymbolStore {
             let syms = &symbols[range[0] as usize..range[1] as usize];
             for s in syms {
                 uses[s.name as usize] += 1;
+                if let Some(c) = s.container() {
+                    uses[c as usize] += 1;
+                }
             }
             store.files[id as usize] = syms.into();
         }
@@ -406,10 +488,14 @@ impl PersistedSymbols {
             .iter()
             .map(|s| Symbol {
                 name: name_at(&self.names, &self.name_starts, s.name as usize).to_string(),
-                symbol_type: SymbolType::from_index(s.kind),
+                symbol_type: SymbolType::from_index(s.kind()),
                 line: s.line as usize,
-                column: s.column as usize,
-                is_definition: s.is_definition,
+                column: s.column() as usize,
+                is_definition: s.is_definition(),
+                container: s
+                    .container()
+                    .map(|c| name_at(&self.names, &self.name_starts, c as usize).to_string()),
+                span: None,
             })
             .collect()
     }
@@ -441,10 +527,11 @@ impl PersistedSymbols {
         let names = self.name_starts.len();
         starts_ok
             && ranges_ok
-            && self
-                .symbols
-                .iter()
-                .all(|s| (s.name as usize) < names && SymbolType::valid_index(s.kind))
+            && self.symbols.iter().all(|s| {
+                (s.name as usize) < names
+                    && s.container().is_none_or(|c| (c as usize) < names)
+                    && SymbolType::valid_index(s.kind())
+            })
     }
 }
 
@@ -459,6 +546,8 @@ mod tests {
             line,
             column: 4,
             is_definition: true,
+            container: None,
+            span: None,
         }
     }
 
@@ -537,8 +626,11 @@ mod tests {
         let mut bad = good.clone();
         bad.file_ranges[1] = 5;
         assert!(!bad.validate());
+        let mut bad = good.clone();
+        bad.symbols[0].container = 9;
+        assert!(!bad.validate());
         let mut bad = good;
-        bad.symbols[0].kind = 200;
+        bad.symbols[0] = PackedSymbol::new(0, 0, PackedSymbol::NO_CONTAINER, 0, 15, true);
         assert!(!bad.validate());
     }
 }

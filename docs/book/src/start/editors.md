@@ -26,6 +26,12 @@ The repository also contains a
 [VS Code extension](https://github.com/jburrow/fast_code_search/tree/main/vscode-extension)
 that talks to the server directly.
 
+To build symbol search or an outline on fcs in your own extension, use
+`/api/symbols` and `/api/outline`: they return names, kinds, containers and
+LSP ranges that map onto VS Code's `SymbolInformation` and
+`DocumentSymbol` (see
+[Symbols for editors](../imported/api.md#symbols-for-editors)).
+
 ## Emacs
 
 `M-x grep` with `fcs --format vimgrep --absolute QUERY` produces a

@@ -6,6 +6,7 @@ pub use graph::{ChangeImpactResponse, DiffImpactRequest, HopFile};
 mod mcp;
 pub mod metrics;
 mod single_port;
+mod symbols;
 pub mod tool_text;
 pub use single_port::{is_grpc_request, with_grpc};
 
@@ -275,6 +276,11 @@ pub fn create_router_with_options(
         .route("/api/graph/files", get(graph::files_handler))
         .route("/api/file", get(api::file_handler))
         .route("/api/context", get(api::context_handler))
+        .route("/api/symbols", get(symbols::symbols_handler))
+        .route(
+            "/api/outline",
+            get(symbols::outline_handler).post(symbols::outline_post_handler),
+        )
         // Model Context Protocol (streamable HTTP) for coding agents
         .route("/mcp", get(mcp::mcp_get).post(mcp::mcp_post))
         // WebSocket for progress streaming

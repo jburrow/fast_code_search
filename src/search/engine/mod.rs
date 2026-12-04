@@ -24,6 +24,8 @@ mod persist;
 mod progress;
 mod query;
 mod scope;
+pub use symbol_find::{FoundSymbol, FoundSymbols, SymbolQuery};
+mod symbol_find;
 mod symbol_names;
 mod text;
 
@@ -1069,6 +1071,8 @@ impl PreIndexedFile {
                 line: 0,
                 column: 0,
                 is_definition: true,
+                container: None,
+                span: None,
             });
         }
 

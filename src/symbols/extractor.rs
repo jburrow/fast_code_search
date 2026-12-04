@@ -62,6 +62,53 @@ impl SymbolType {
     pub fn valid_index(i: u8) -> bool {
         (i as usize) < Self::ALL.len()
     }
+
+    /// The kind's name in the REST API: `function`, `class`, `file_name`, ...
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Function => "function",
+            Self::Class => "class",
+            Self::Method => "method",
+            Self::Variable => "variable",
+            Self::Constant => "constant",
+            Self::Interface => "interface",
+            Self::Type => "type",
+            Self::Enum => "enum",
+            Self::Trait => "trait",
+            Self::Struct => "struct",
+            Self::FileName => "file_name",
+            Self::Module => "module",
+            Self::Macro => "macro",
+            Self::Field => "field",
+            Self::Property => "property",
+        }
+    }
+
+    /// The kind named `s` by [`Self::as_str`].
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|k| k.as_str() == s)
+    }
+
+    /// The nearest LSP `SymbolKind` (1-based; VS Code's `SymbolKind` is
+    /// this minus one). A trait is an interface, a type alias a type
+    /// parameter and a macro a function, as rust-analyzer reports them.
+    pub fn lsp_kind(self) -> u8 {
+        match self {
+            Self::FileName => 1,
+            Self::Module => 2,
+            Self::Class => 5,
+            Self::Method => 6,
+            Self::Property => 7,
+            Self::Field => 8,
+            Self::Enum => 10,
+            Self::Interface | Self::Trait => 11,
+            Self::Function | Self::Macro => 12,
+            Self::Variable => 13,
+            Self::Constant => 14,
+            Self::Struct => 23,
+            Self::Type => 26,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -71,6 +118,40 @@ pub struct Symbol {
     pub line: usize,
     pub column: usize,
     pub is_definition: bool,
+    /// The definitions this one sits inside, outermost first, joined with
+    /// `.` (`Model.save`, `outer.inner`, `Runtime.spawn` for a method in
+    /// `impl Runtime`). `None` at the top level of a file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<String>,
+    /// The whole declaration, when it was just parsed. The index does not
+    /// keep it: [`SymbolExtractor::outline`] parses the file again.
+    #[serde(skip)]
+    pub span: Option<Span>,
+}
+
+/// A declaration from its first line (decorators and `export` included)
+/// to its last: 0-based rows, byte columns, end exclusive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Span {
+    pub start_line: usize,
+    pub start_column: usize,
+    pub end_line: usize,
+    pub end_column: usize,
+}
+
+impl Span {
+    fn start(&self) -> (usize, usize) {
+        (self.start_line, self.start_column)
+    }
+
+    fn end(&self) -> (usize, usize) {
+        (self.end_line, self.end_column)
+    }
+
+    /// Whether `other` lies inside this span and is not the same span.
+    pub fn encloses(&self, other: &Span) -> bool {
+        self != other && self.start() <= other.start() && other.end() <= self.end()
+    }
 }
 
 /// What kind of use a reference is, from the tags query's capture name.
@@ -617,6 +698,7 @@ impl SymbolExtractor {
             }
         }
         symbols.sort_by_key(|s| s.line);
+        super::scope::assign(root_node, source, &mut symbols);
         refs.sort_by_key(|r| (r.line, r.column));
         (symbols, refs)
     }
@@ -690,6 +772,8 @@ impl SymbolExtractor {
                     line: start.row,
                     column: start.column,
                     is_definition: true,
+                    container: None,
+                    span: None,
                 });
             } else if let Some(kind) = ref_kind {
                 if let Some(&i) = seen_refs.get(&(range.start, range.end)) {
@@ -777,6 +861,8 @@ impl SymbolExtractor {
                             line: start.row,
                             column: start.column,
                             is_definition: true,
+                            container: None,
+                            span: None,
                         });
                     }
                 }
@@ -792,6 +878,8 @@ impl SymbolExtractor {
                         line: start.row,
                         column: start.column,
                         is_definition: true,
+                        container: None,
+                        span: None,
                     });
                 }
             }
@@ -806,6 +894,8 @@ impl SymbolExtractor {
                         line: start.row,
                         column: start.column,
                         is_definition: true,
+                        container: None,
+                        span: None,
                     });
                 }
             }
@@ -836,6 +926,8 @@ impl SymbolExtractor {
                                 line: start.row,
                                 column: start.column,
                                 is_definition: true,
+                                container: None,
+                                span: None,
                             });
                         }
                     }
@@ -852,6 +944,8 @@ impl SymbolExtractor {
                         line: start.row,
                         column: start.column,
                         is_definition: true,
+                        container: None,
+                        span: None,
                     });
                 }
             }
@@ -866,6 +960,8 @@ impl SymbolExtractor {
                         line: start.row,
                         column: start.column,
                         is_definition: true,
+                        container: None,
+                        span: None,
                     });
                 }
             }
@@ -880,6 +976,8 @@ impl SymbolExtractor {
                         line: start.row,
                         column: start.column,
                         is_definition: true,
+                        container: None,
+                        span: None,
                     });
                 }
             }
@@ -894,6 +992,8 @@ impl SymbolExtractor {
                         line: start.row,
                         column: start.column,
                         is_definition: true,
+                        container: None,
+                        span: None,
                     });
                 }
             }
@@ -908,6 +1008,8 @@ impl SymbolExtractor {
                         line: start.row,
                         column: start.column,
                         is_definition: true,
+                        container: None,
+                        span: None,
                     });
                 }
             }
@@ -922,6 +1024,8 @@ impl SymbolExtractor {
                         line: start.row,
                         column: start.column,
                         is_definition: true,
+                        container: None,
+                        span: None,
                     });
                 }
             }
@@ -936,6 +1040,8 @@ impl SymbolExtractor {
                         line: start.row,
                         column: start.column,
                         is_definition: true,
+                        container: None,
+                        span: None,
                     });
                 }
             }
@@ -950,6 +1056,8 @@ impl SymbolExtractor {
                         line: start.row,
                         column: start.column,
                         is_definition: true,
+                        container: None,
+                        span: None,
                     });
                 }
             }
@@ -964,6 +1072,8 @@ impl SymbolExtractor {
                         line: start.row,
                         column: start.column,
                         is_definition: true,
+                        container: None,
+                        span: None,
                     });
                 }
             }
@@ -978,6 +1088,8 @@ impl SymbolExtractor {
                         line: start.row,
                         column: start.column,
                         is_definition: true,
+                        container: None,
+                        span: None,
                     });
                 }
             }
@@ -992,6 +1104,8 @@ impl SymbolExtractor {
                         line: start.row,
                         column: start.column,
                         is_definition: true,
+                        container: None,
+                        span: None,
                     });
                 }
             }
@@ -1006,6 +1120,8 @@ impl SymbolExtractor {
                         line: start.row,
                         column: start.column,
                         is_definition: true,
+                        container: None,
+                        span: None,
                     });
                 }
             }
@@ -1022,6 +1138,8 @@ impl SymbolExtractor {
                                 line: start.row,
                                 column: start.column,
                                 is_definition: true,
+                                container: None,
+                                span: None,
                             });
                         }
                     }
@@ -1038,6 +1156,8 @@ impl SymbolExtractor {
                         line: start.row,
                         column: start.column,
                         is_definition: true,
+                        container: None,
+                        span: None,
                     });
                 }
             }
@@ -1052,6 +1172,8 @@ impl SymbolExtractor {
                         line: start.row,
                         column: start.column,
                         is_definition: true,
+                        container: None,
+                        span: None,
                     });
                 }
             }
@@ -1066,6 +1188,8 @@ impl SymbolExtractor {
                         line: start.row,
                         column: start.column,
                         is_definition: true,
+                        container: None,
+                        span: None,
                     });
                 }
             }
@@ -1080,6 +1204,8 @@ impl SymbolExtractor {
                         line: start.row,
                         column: start.column,
                         is_definition: true,
+                        container: None,
+                        span: None,
                     });
                 }
             }
@@ -1094,6 +1220,8 @@ impl SymbolExtractor {
                         line: start.row,
                         column: start.column,
                         is_definition: true,
+                        container: None,
+                        span: None,
                     });
                 }
             }
@@ -1110,6 +1238,8 @@ impl SymbolExtractor {
                                 line: start.row,
                                 column: start.column,
                                 is_definition: true,
+                                container: None,
+                                span: None,
                             });
                         }
                         continue;
@@ -1134,6 +1264,8 @@ impl SymbolExtractor {
                                 line: start.row,
                                 column: start.column,
                                 is_definition: true,
+                                container: None,
+                                span: None,
                             });
                         }
                     }
@@ -1158,6 +1290,8 @@ impl SymbolExtractor {
                                 line: start.row,
                                 column: start.column,
                                 is_definition: true,
+                                container: None,
+                                span: None,
                             });
                         }
                     }
@@ -1174,6 +1308,8 @@ impl SymbolExtractor {
                         line: start.row,
                         column: start.column,
                         is_definition: true,
+                        container: None,
+                        span: None,
                     });
                 }
             }
@@ -1188,6 +1324,8 @@ impl SymbolExtractor {
                         line: start.row,
                         column: start.column,
                         is_definition: true,
+                        container: None,
+                        span: None,
                     });
                 }
             }
@@ -1206,6 +1344,8 @@ impl SymbolExtractor {
                         line: start.row,
                         column: start.column,
                         is_definition: true,
+                        container: None,
+                        span: None,
                     });
                 }
             }
@@ -1283,6 +1423,8 @@ impl SymbolExtractor {
                 &mut refs,
                 0,
             );
+            // Definitions in macro bodies inside an `impl` or `mod`.
+            super::scope::link(&mut symbols);
         }
 
         let mut imports = Vec::new();
@@ -1297,6 +1439,14 @@ impl SymbolExtractor {
         imports.sort_by_key(|i| i.line);
 
         Ok((symbols, imports, refs))
+    }
+
+    /// Every definition of `source` as the index stores it, with its whole
+    /// declaration ([`Symbol::span`]) as well, for an editor's outline;
+    /// [`super::parents`] nests them. The index keeps no spans, so this
+    /// parses the file again.
+    pub fn outline(&self, source: &str) -> Result<Vec<Symbol>> {
+        Ok(self.extract_all_with_refs(source)?.0)
     }
 
     /// Items wrapped in a brace-delimited macro invocation (tokio's
@@ -1362,6 +1512,10 @@ impl SymbolExtractor {
                         );
                         for s in &mut inner_symbols {
                             s.line += row_offset as usize;
+                            if let Some(span) = &mut s.span {
+                                span.start_line += row_offset as usize;
+                                span.end_line += row_offset as usize;
+                            }
                         }
                         for r in &mut inner_refs {
                             r.line += row_offset;
@@ -1841,7 +1995,7 @@ namespace Util {
         assert!(has("Widget", SymbolType::Class), "class");
         assert!(has("render", SymbolType::Method), "method_definition");
         assert!(has("Shape", SymbolType::Class), "abstract class");
-        assert!(has("Util", SymbolType::Class), "namespace");
+        assert!(has("Util", SymbolType::Module), "namespace");
         assert!(
             has("helper", SymbolType::Function),
             "function expression const"

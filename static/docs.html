@@ -240,6 +240,7 @@ fcs check                     # compare results with ripgrep on your code</code>
                 <tr><td><code><a href="/api/stats">GET /api/stats</a></code></td><td>Index size</td></tr>
                 <tr><td><code><a href="/api/health">GET /api/health</a></code></td><td>Liveness and the server's version</td></tr>
                 <tr><td><code>GET /api/file?file=…</code></td><td>A file's contents</td></tr>
+                <tr><td><code><a href="/api/symbols?q=main&amp;max=5">GET /api/symbols?q=main</a></code></td><td>Definitions by name with kind, container and LSP range, for editor symbol search (<code>/api/outline?file=…</code>: a file's definitions as a tree)</td></tr>
                 <tr><td><code>GET /api/graph/neighborhood?file=…</code></td><td>What a file imports and what imports it</td></tr>
             </table>
             <p>Every endpoint, parameter and response field is in the

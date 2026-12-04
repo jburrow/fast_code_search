@@ -19,6 +19,8 @@ when the request timeout is hit.
 | `GET /api/search` | Search (text, regex, symbols, references) |
 | `GET /api/file?file=…` | Full content of an indexed file |
 | `GET /api/context?file=…&line=N&context=K` | Lines around a match (K ≤ 200) |
+| `GET /api/symbols?q=…` | Definitions by name, one row each, with kind, container and the name's LSP range: for an editor's workspace symbol search. See [Symbols for editors](#symbols-for-editors) |
+| `GET /api/outline?file=…` / `POST /api/outline` | A file's definitions as a tree, each with its whole declaration's range and its name's: for an editor's outline |
 | `GET /api/dependents?file=…` / `GET /api/dependencies?file=…` | Files that import this file / files it imports |
 | `POST /api/impact` | The files that use each symbol a diff changes. See [Diff impact](#post-apiimpact) |
 | `POST /mcp` | Model Context Protocol for coding agents. See [MCP](#mcp-coding-agents) |
@@ -202,6 +204,100 @@ edge, so it is left out too.
 
 Imports are resolved for Rust (`crate::`, `self::`, `super::`, sibling
 modules and the crate's own name), Python and JavaScript/TypeScript.
+
+### Symbols for editors
+
+Two endpoints give an editor what its symbol features need, so an
+extension can implement them over fcs: VS Code's `WorkspaceSymbolProvider`
+(Ctrl+T) from `/api/symbols` and `DocumentSymbolProvider` (outline,
+breadcrumbs) from `/api/outline`, or LSP `workspace/symbol` and
+`textDocument/documentSymbol`.
+
+Positions come both ways. `line` is 1-based, as in search results.
+`range` and `selection_range` are LSP ranges: 0-based `line`, `character`
+in UTF-16 code units, end exclusive, ready for `new vscode.Range(...)`.
+`kind` is a name and `lsp_kind` the LSP `SymbolKind` number (VS Code's
+`SymbolKind` is one less). `container` is the definitions a symbol sits
+inside, outermost first, joined with `.` (`Model.save`, `net.Server` for a
+method in `impl Server` inside `mod net`).
+
+#### `GET /api/symbols`
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `q` | required | The name or part of it. Empty returns nothing. No query syntax: `file:` and the like are part of the name. |
+| `max` | 50 | Page size, as `/api/search` (`search.default_page_size`, at most `search.max_page_size`). |
+| `offset` | 0 | Definitions to skip (at most `search.max_page_offset`). |
+| `case` | false | Compare case exactly. |
+| `fuzzy` | false | Also match names that hold the query's letters in order (`srchEng` finds `SearchEngine`); case is ignored. They rank after every name that holds the query whole. It checks every distinct name in the index, so it costs more as the index grows: 1.5 to 2.6 ms more per query on tokio + Django (same run as the outline timings below). VS Code asks providers for exactly this relaxed matching (it re-scores what they return but cannot show what they leave out), so a `WorkspaceSymbolProvider` should turn it on. |
+| `kind` | all | Comma-separated kinds to keep: `function`, `method`, `class`, `struct`, `enum`, `interface`, `trait`, `type`, `module`, `macro`, `field`, `property`, `constant`, `variable`. |
+| `include` / `exclude` | none | Semicolon-separated path globs, as `/api/search`. |
+
+The answer: `symbols`, best first, each with `name`, `kind`, `lsp_kind`,
+`container` (absent at the top level), `file_path` (as search results
+show it; what `/api/file` and `/api/outline` take), `line`, `column`
+(0-based characters, as `match_column`), `selection_range` (the name),
+`score`, and `stale: true` when the file changed since it was indexed and
+the name is no longer on its line (the indexed position is given; the
+definition is still listed). Then `total` (every matching definition, on
+every page), `offset`, `next_offset` when more exist, `indexing: true`
+while the index is still being built (files not indexed yet cannot
+match), and `elapsed_ms`.
+
+Ranking is symbol search's: an exact name (ignoring case) first, then
+names that start with the query, then names that contain it, then fuzzy
+matches; within each, types and functions above variables and constants,
+a Rust `impl` block below its type, and files by the same file score as
+every search. Ties go by path, then line. Unlike symbol mode of
+`/api/search`, which lists matching lines, every definition is its own
+row, and file names are not symbols here.
+
+To turn a result into a VS Code `SymbolInformation`, use `selection_range`
+as the location's range. Its whole declaration is in `/api/outline` for the
+file, if the editor wants it (`resolveWorkspaceSymbol`).
+
+#### `GET /api/outline`, `POST /api/outline`
+
+`GET /api/outline?file=PATH` outlines an indexed file as it is on disk
+(`file` as search results show it; a unique suffix works; 404 when it is
+not indexed). `POST /api/outline` with `{"file": PATH, "content": TEXT}`
+outlines the text sent, such as an editor's unsaved buffer; `file` picks
+the language and need not be indexed.
+
+The answer: `file`, `supported` (false when fcs does not parse that
+language, so an empty outline means "unsupported", not "no definitions"),
+`total` (definitions at every depth) and `symbols`, the top-level
+definitions in source order. Each has `name`, `kind`, `lsp_kind`,
+`container`, `line`, `range` (the whole declaration: Python decorators and
+a JavaScript `export` included, Rust attributes not), `selection_range`
+(the name) and `children`, nested the same way. These map one to one onto
+VS Code's `DocumentSymbol`.
+
+The file is parsed on each request (the index keeps where a definition
+starts, not where it ends). Measured on tokio 1.45.0 and Django 5.2 (the
+3,527 Rust and Python files, one 4-core cloud VM, 2026-12-03): median
+0.4 ms, 95th percentile 5 ms, and 76 ms for the largest file (375 KB).
+
+#### Limitations
+
+Containers and kinds come from the syntax tree, file by file, not from a
+compiler:
+
+- A C++ method defined outside its class (`void Widget::draw() {}`) is
+  named `Widget::draw` and has no container.
+- PHP `namespace App;` (the statement form, without braces) is not a
+  container; `namespace App { ... }` is.
+- A Rust `impl Foo<T>` block is a symbol of kind `class` named `Foo<T>`;
+  the methods in it have container `Foo`. A Go method's container is its
+  receiver type.
+- Rust items inside a macro call (`cfg_if! { ... }`) are found, but on
+  the macro's first line their column can be off.
+- Struct fields, enum variants and local variables are symbols only
+  where the language's tags query reports them (for example C# properties
+  and PHP properties are, Rust struct fields and Python class attributes
+  with a type annotation are not).
+- `/api/symbols` searches the index, so it sees files as they were last
+  indexed; only `POST /api/outline` sees unsaved text.
 
 ### `POST /api/impact`
 

@@ -1739,6 +1739,7 @@ mod symbol_lines_tests {
             line,
             column: 0,
             is_definition: true,
+            container: None,
         }
     }
 

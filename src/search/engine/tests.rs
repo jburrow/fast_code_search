@@ -676,6 +676,8 @@ fn test_symbol_search_ranking_and_line_dedupe() {
         line: 1,
         column: 3,
         is_definition: true,
+        container: None,
+        span: None,
     };
     engine.symbol_cache.push(id, dup);
     let hits = engine.search_symbols("calc", "", "", 10).unwrap();

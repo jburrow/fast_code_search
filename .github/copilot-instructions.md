@@ -10,12 +10,14 @@ High-performance, in-memory code search service in Rust. Trigram indexing + symb
 | `src/index/file_store.rs` | Memory-mapped file storage via `memmap2` |
 | `src/index/persistence.rs` | Save/load index to disk with file locking (v3: includes symbols & dependencies) |
 | `src/symbols/extractor.rs` | Tree-sitter parsing for 12+ languages (Rust, Python, JS/TS, Go, C/C++, Java, C#, Ruby, PHP, Bash) |
+| `src/symbols/scope.rs` | Each definition's declaration span and container (`Model.save`), from the syntax tree |
 | `src/dependencies/mod.rs` | Import graph for PageRank-style scoring |
 | `src/search/engine.rs` | Core parallel search with rayon + scoring |
 | `src/search/regex_search.rs` | Regex pattern analysis for trigram acceleration |
 | `src/search/path_filter.rs` | Glob-based include/exclude filtering |
 | `src/server/service.rs` | gRPC streaming server (port 50051) |
 | `src/web/api.rs` | REST/JSON API via axum (port 8080) |
+| `src/web/symbols.rs` | `/api/symbols` and `/api/outline` for editor symbol providers (engine side: `src/search/engine/symbol_find.rs`) |
 | `src/semantic/engine.rs` | Semantic search coordinator |
 | `src/semantic/embeddings.rs` | TF-IDF / ONNX ML embeddings |
 | `src/semantic/chunking.rs` | Code chunking into functions/classes |
