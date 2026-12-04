@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-04
+
+Editor and agent APIs: new REST endpoints for workspace symbol search and
+file outlines (`/api/symbols`, `/api/outline`), so an editor extension can
+build both on fcs; every MCP tool now has an `fcs` command and a REST
+endpoint (including change impact), plus a Claude Code skill for the `fcs`
+command and `FCS_TOKEN` for servers behind an authenticating proxy. The docs
+and release pages now say which Linux archive to take. Search results and
+ranking are unchanged, and the same-machine A/B found no metric slower
+(symbol memory rises about 5% for the new container names).
+
+**Upgrading:** the index format is now v14, so the first start after
+upgrading rebuilds the index once. No config change. `read` and `graph` are
+now `fcs` command words: to search for those words, use `fcs search read`.
+
 ### Added
 
 - REST endpoints for editor symbol features, so an extension can build a
@@ -2396,7 +2411,8 @@ brew install protobuf
 cargo build --release
 ```
 
-[Unreleased]: https://github.com/jburrow/fast_code_search/compare/v0.22.0...HEAD
+[Unreleased]: https://github.com/jburrow/fast_code_search/compare/v0.23.0...HEAD
+[0.23.0]: https://github.com/jburrow/fast_code_search/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/jburrow/fast_code_search/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/jburrow/fast_code_search/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/jburrow/fast_code_search/compare/v0.19.0...v0.20.0
