@@ -166,13 +166,14 @@ prints the REST answer instead.
 
 | Command | MCP tool | REST |
 |---|---|---|
-| `fcs QUERY`, `fcs refs`, `fcs symbols` (`-n`, `--offset`, `--max-files`, `-C`, `-g`, `--exclude`, `-s`/`-i`, `-w`, `-e`, `--deps`, `--rdeps`) | `search_code` | `GET /api/search` |
+| `fcs QUERY`, `fcs refs`, `fcs symbols` (`-n`, `--offset`, `--max-files`, `-C`, `-g`, `--exclude`, `-s`/`-i`, `-w`, `-e`, `--deps`, `--rdeps`, `--branch`, `--changed`) | `search_code` | `GET /api/search` |
 | `fcs read PATH[:N[-M]]` (`--start`, `--end`, `-n LINES`) | `read_file` | `GET /api/file` |
 | `fcs graph deps PATH` (`--direction in\|out\|both`, `--depth 1-4`, `--limit`) | `file_dependencies` | `GET /api/graph/neighborhood` + `/api/graph/imports` |
 | `fcs graph affected PATH…` (`--limit`) | `change_impact` | `GET /api/graph/change-impact` |
 | `fcs impact` | `diff_impact` | `POST /api/impact` |
 | `fcs graph path FROM TO` | `import_path` | `GET /api/graph/path` |
 | `fcs graph overview [DIR]` (`--limit`) | `dependency_overview` | `GET /api/graph/modules` + `/api/graph/files` |
+| `fcs branches [PATTERN]` (`-n`, `--offset`) | `list_branches` | `GET /api/branches` |
 | `fcs status [PATH…]` | `index_status` | `GET /api/status?paths=` |
 
 `fcs read` prints the whole file unless `--end` or `-n` says otherwise (the
@@ -183,7 +184,7 @@ capped list says how many more there are. `fcs graph affected` and `fcs
 graph path` exit 1 when nothing is affected or no chain exists.
 
 These commands need the server: unlike a search, they have no offline
-fallback, and `--offline` is an error. The words `read` and `graph` are
+fallback, and `--offline` is an error. The words `read`, `graph` and `branches` are
 commands, like `status`; to search for one of them write `fcs search read`.
 
 An agent skill that teaches a coding agent to use these commands is in

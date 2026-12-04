@@ -13,6 +13,10 @@ const excludeFilterInput = document.getElementById('exclude-filter');
 // Graph scope (`rdeps` / `deps`): per task, so kept in the URL, not storage.
 const rdepsFilterInput = document.getElementById('rdeps-filter');
 const depsFilterInput = document.getElementById('deps-filter');
+// Branch layout filters (`branch` / `changed`): shown only when the server
+// has a branch layout; per task, so kept in the URL like the graph scope.
+const branchFilterInput = document.getElementById('branch-filter');
+const changedFilterInput = document.getElementById('changed-filter');
 const regexModeCheckbox = document.getElementById('regex-mode');
 const symbolsModeCheckbox = document.getElementById('symbols-mode');
 const referencesModeCheckbox = document.getElementById('references-mode');
@@ -168,6 +172,8 @@ function syncFilterIndicators() {
         [excludeFilterInput, 'Skipping'],
         [rdepsFilterInput, 'Files that import'],
         [depsFilterInput, 'Files imported by'],
+        [branchFilterInput, 'Branch'],
+        [changedFilterInput, 'Changed on'],
     ].filter(([input]) => input && input.value.trim());
 
     const count = document.getElementById('filter-count');
@@ -304,6 +310,8 @@ function applyUrlState(params, opts = {}) {
     text(excludeFilterInput, 'exclude');
     text(rdepsFilterInput, 'rdeps');
     text(depsFilterInput, 'deps');
+    text(branchFilterInput, 'branch');
+    text(changedFilterInput, 'changed');
     if (params.has('max')) applyMaxResults(params.get('max'));
     else if (absentIsDefault) setSelectValue(maxResultsSelect, '50');
     select(contextLinesSelect, 'context', DEFAULT_CONTEXT);
@@ -317,6 +325,7 @@ function applyUrlState(params, opts = {}) {
     // so the applied filters are discoverable.
     const hasAdvanced = params.has('include') || params.has('exclude') ||
         params.has('rdeps') || params.has('deps') ||
+        params.has('branch') || params.has('changed') ||
         params.has('max') || params.has('context');
     if (hasAdvanced) {
         const filterPanel = document.getElementById('filter-panel');
@@ -349,6 +358,10 @@ function currentUrlParams() {
     if (rdeps) params.set('rdeps', rdeps);
     const deps = depsFilterInput?.value.trim() || '';
     if (deps) params.set('deps', deps);
+    const branch = branchFilterInput?.value.trim() || '';
+    if (branch) params.set('branch', branch);
+    const changed = changedFilterInput?.value.trim() || '';
+    if (changed) params.set('changed', changed);
 
     if (regexModeCheckbox?.checked) params.set('regex', 'true');
     if (symbolsModeCheckbox?.checked) params.set('symbols', 'true');
@@ -1075,6 +1088,10 @@ function buildSearchParams(s) {
     const deps = pathFilterParam(s.depsFilter);
     if (rdeps) params.set('rdeps', rdeps);
     if (deps) params.set('deps', deps);
+    const branch = pathFilterParam(s.branchFilter || '');
+    const changed = pathFilterParam(s.changedFilter || '');
+    if (branch) params.set('branch', branch);
+    if (changed) params.set('changed', changed);
     // The three modes are mutually exclusive in the UI (the server lets
     // references and symbols silently win over regex).
     if (s.isReferences) params.set('references', 'true');
@@ -1170,6 +1187,8 @@ async function performSearch(opts = {}) {
         excludeFilter: excludeFilterInput?.value.trim() || '',
         rdepsFilter: rdepsFilterInput?.value.trim() || '',
         depsFilter: depsFilterInput?.value.trim() || '',
+        branchFilter: branchFilterInput?.value.trim() || '',
+        changedFilter: changedFilterInput?.value.trim() || '',
         isRegex: regexModeCheckbox?.checked || false,
         symbolsOnly: symbolsModeCheckbox?.checked || false,
         isReferences: referencesModeCheckbox?.checked || false,
@@ -1743,6 +1762,11 @@ function renderGroupHtml(group) {
             aria-label="${depCount} dependents; show files that import this file"
             data-file-path="${escapeHtml(group.filePath)}" title="Files that import this one">imported by ${depCount}</button>`
         : '';
+    // With a branch layout, say which branch's folder holds the file (the
+    // name exactly as the folder is named); base files get no badge.
+    const branchBadge = firstHit.branch
+        ? `<span class="result-badge branch-badge" title="This file is branch ${escapeHtml(firstHit.branch)}'s own copy">branch ${escapeHtml(firstHit.branch)}</span>`
+        : '';
     // A muted outline badge with the language's colour as a dot, so it no
     // longer competes with the match highlight.
     const langBadge = ext
@@ -1821,7 +1845,7 @@ function renderGroupHtml(group) {
                     <span class="group-path font-mono">${dirPath ? `<span class="group-dir">${escapeHtml(dirPath)}</span>` : ''}<span class="group-name">${escapeHtml(fileName)}</span></span>
                 </button>
                 <span class="result-badge group-count"${hitsLabel.title ? ` title="${escapeHtml(hitsLabel.title)}"` : ''}>${hitsLabel.text}</span>
-                <span class="group-badges">${langBadge}${depBadge}</span>
+                <span class="group-badges">${branchBadge}${langBadge}${depBadge}</span>
                 <span class="group-actions">
                     ${hasImportGraph(group.filePath) ? `<a class="explore-graph-link"
                         href="${escapeHtml(graphExplorerUrl(group.filePath))}"
@@ -2981,10 +3005,11 @@ document.getElementById('active-filters')?.addEventListener('click', (e) => {
     if (btn) clearPathFilters([document.getElementById(btn.dataset.clear)]);
 });
 document.getElementById('clear-filters-btn')?.addEventListener('click', () => {
-    clearPathFilters([includeFilterInput, excludeFilterInput, rdepsFilterInput, depsFilterInput]);
+    clearPathFilters([includeFilterInput, excludeFilterInput, rdepsFilterInput, depsFilterInput,
+        branchFilterInput, changedFilterInput]);
 });
 
-[rdepsFilterInput, depsFilterInput].filter(Boolean).forEach((input) => {
+[rdepsFilterInput, depsFilterInput, branchFilterInput, changedFilterInput].filter(Boolean).forEach((input) => {
     input.addEventListener('input', syncFilterIndicators);
     input.addEventListener('input', debouncedSearch);
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') optionChanged(); });
@@ -3025,3 +3050,43 @@ checkBackendHealth().then(() => {
     runInitialSearchFromUrl();
     openFileViewFromHash();
 });
+
+
+// ---------------------------------------------------------------- branches
+// The branch filters appear only when the server has a branch layout; the
+// names offered while typing come from /api/branches (a page of matches,
+// not every branch: there may be hundreds of thousands).
+(function setUpBranchFilters() {
+    if (!branchFilterInput) return;
+    const list = document.getElementById('branch-names');
+    fetch('/api/branches?limit=1')
+        .then(r => r.ok ? r.json() : null)
+        .then((data) => {
+            if (!data || !data.layout) return;
+            document.querySelectorAll('.branch-filter').forEach((el) => { el.hidden = false; });
+            syncFilterIndicators();
+            suggest(branchFilterInput);
+        })
+        .catch(() => {});
+    let timer = null;
+    function suggest(input) {
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+            const q = input.value.trim().replace(/^-/, '');
+            fetch(`/api/branches?limit=50&q=${encodeURIComponent(q)}`)
+                .then(r => r.ok ? r.json() : null)
+                .then((data) => {
+                    if (!data || !list) return;
+                    // `*` first: every branch (searches leave branch
+                    // folders out until one is named).
+                    list.innerHTML = `<option value="*">every branch (${Number(data.branch_count).toLocaleString('en-US')})</option>`
+                        + data.branches
+                            .map(b => `<option value="${escapeHtml(b.name)}">${b.files} file${b.files === 1 ? '' : 's'}</option>`)
+                            .join('');
+                })
+                .catch(() => {});
+        }, 150);
+    }
+    [branchFilterInput, changedFilterInput].filter(Boolean)
+        .forEach((input) => input.addEventListener('input', () => suggest(input)));
+})();

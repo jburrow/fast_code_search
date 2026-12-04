@@ -190,6 +190,7 @@ pub fn run(config: BackgroundIndexerConfig) {
     {
         let mut engine = engine_lock::write(&index_engine);
         engine.enable_symbols = indexer_config.enable_symbols;
+        engine.branches = indexer_config.branch_layout();
         engine.transcode_non_utf8 = indexer_config.transcode_non_utf8;
         engine.max_file_size = indexer_config.max_file_size;
         engine.show_root_name = indexer_config.show_root_name;
@@ -342,6 +343,8 @@ pub fn run(config: BackgroundIndexerConfig) {
         let mut engine = engine_lock::write(&index_engine);
         engine.synced_at_ms = Some(scan_started_ms);
         engine.building = false;
+        // Branch folders with no indexed file yet are branches too.
+        engine.refresh_branch_dirs();
     }
     broadcast_progress(&index_progress, &index_progress_tx, |p| {
         p.status = IndexingStatus::Completed;
@@ -738,6 +741,7 @@ fn process_batches(
     shutdown: &Arc<AtomicBool>,
 ) -> (usize, usize) {
     let batch_size = indexer_config.batch_size.max(1);
+    let branches = indexer_config.branch_layout();
     let mut batch: Vec<PathBuf> = Vec::with_capacity(batch_size);
     let mut total_indexed = 0usize;
     let mut batch_num = 0usize;
@@ -767,6 +771,7 @@ fn process_batches(
                         &indexer_config.exclude_files,
                         indexer_config.transcode_non_utf8,
                         indexer_config.enable_symbols,
+                        branches.as_ref(),
                         indexer_config.max_file_size,
                     );
                     total_indexed += indexed;
@@ -836,6 +841,7 @@ fn process_batches(
             &indexer_config.exclude_files,
             indexer_config.transcode_non_utf8,
             indexer_config.enable_symbols,
+            branches.as_ref(),
             indexer_config.max_file_size,
         );
         total_indexed += indexed;
@@ -874,6 +880,7 @@ fn retry_unreadable(
     indexer_config: &IndexerConfig,
     shutdown: &Arc<AtomicBool>,
 ) -> usize {
+    let branches = indexer_config.branch_layout();
     let read_failures = Arc::clone(
         &index_engine
             .read()
@@ -900,6 +907,7 @@ fn retry_unreadable(
                 &indexer_config.exclude_files,
                 indexer_config.transcode_non_utf8,
                 indexer_config.enable_symbols,
+                branches.as_ref(),
                 indexer_config.max_file_size,
             );
         }
@@ -933,6 +941,7 @@ fn process_batch(
     exclude_files: &[String],
     transcode_non_utf8: bool,
     enable_symbols: bool,
+    branches: Option<&crate::search::engine::BranchLayout>,
     max_file_size: u64,
 ) -> usize {
     *batch_num += 1;
@@ -1027,8 +1036,9 @@ fn process_batch(
             // from_partial already wraps individual tree-sitter calls, but this
             // outer catch_unwind provides defense-in-depth against unexpected
             // panics anywhere in the processing pipeline.
+            let symbols = enable_symbols && !branches.is_some_and(|b| b.text_only(&p.path));
             match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                PreIndexedFile::from_partial(p, enable_symbols)
+                PreIndexedFile::from_partial(p, symbols)
             })) {
                 Ok(result) => Some(result),
                 Err(_) => {
@@ -1462,6 +1472,7 @@ mod tests {
             &[],
             true,
             true,
+            None,
             0,
         );
         assert_eq!(indexed, 1);

@@ -761,6 +761,17 @@
                         <input type="text" id="deps-filter" placeholder="app/main.py" autocomplete="off"
                             class="bg-white border border-black px-2 py-1.5 font-mono text-xs focus:outline-none focus:ring-1 focus:ring-focus placeholder:text-outline"/>
                     </label>
+                    <label class="branch-filter flex flex-col gap-1 text-xs font-label label-case text-outline" hidden title="The repository as this branch sees it: the branch's own files plus the base's files at every path it does not hold. A name or a glob (release-*); * for every branch. Without it, searches leave the branch folders out. Same as branch: in the query.">
+                        Branch
+                        <input type="text" id="branch-filter" list="branch-names" placeholder="A branch, or * for all" autocomplete="off"
+                            class="bg-white border border-black px-2 py-1.5 font-mono text-xs focus:outline-none focus:ring-1 focus:ring-focus placeholder:text-outline"/>
+                    </label>
+                    <label class="branch-filter flex flex-col gap-1 text-xs font-label label-case text-outline" hidden title="Only the files this branch changed or added. A name or a glob; -NAME leaves a branch's files out. Same as changed: in the query.">
+                        Only files changed on
+                        <input type="text" id="changed-filter" list="branch-names" placeholder="Type to find a branch" autocomplete="off"
+                            class="bg-white border border-black px-2 py-1.5 font-mono text-xs focus:outline-none focus:ring-1 focus:ring-focus placeholder:text-outline"/>
+                    </label>
+                    <datalist id="branch-names"></datalist>
                 </div>
                 <div class="flex flex-wrap items-center justify-between gap-2">
                     <p class="text-[10px] font-label text-outline">Glob patterns, separated by <code class="bg-surface-container-highest px-1">,</code> or <code class="bg-surface-container-highest px-1">;</code>, matched against paths relative to the indexed folder. Use <code class="bg-surface-container-highest px-1">**</code> for any depth of folders.</p>

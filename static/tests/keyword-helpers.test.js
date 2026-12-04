@@ -737,6 +737,10 @@ test('parseQueryTerms: deps: and rdeps: are filters, not text', () => {
 
 test('scopeLabel: file count, plain-words tooltip and the incomplete warning', () => {
     assert.equal(H.scopeLabel({}), null);
+    assert.equal(H.scopeLabel({ scope: { filters: [], unresolved_local: 0 } }), null);
+    const base = H.scopeLabel({ scope: { filters: [], unresolved_local: 0, note: 'branch folders not searched (3 branches): add branch:* for every branch, or branch:NAME for one' } });
+    assert.equal(base.text, 'Branch folders not searched');
+    assert.match(base.title, /^Branch folders not searched \(3 branches\): add branch:\*/);
     const one = H.scopeLabel({ scope: { filters: ['rdeps:src/a.rs:1'], files: 23, unresolved_local: 0 } });
     assert.equal(one.text, 'In 23 files by imports');
     assert.match(one.title, /src\/a\.rs and the files that import it directly/);
@@ -768,4 +772,13 @@ test('historyWith: a settled query that keeps being edited is replaced, not stac
     assert.deepStrictEqual(H.historyWith(['Trigr', 'fn main'], 'parse', 'Trigr', 50), ['parse', 'Trigr', 'fn main']);
     // An Enter-recorded query (replace = null) is never replaced.
     assert.deepStrictEqual(H.historyWith(['Trigr'], 'TrigramIndex', null, 50), ['TrigramIndex', 'Trigr']);
+});
+
+test('scopeLabel: branch filters read as branches', () => {
+    const l = H.scopeLabel({ scope: { filters: ['branch:feature-1234'], files: null, unresolved_local: 0 } });
+    assert.equal(l.text, 'Scoped by branch');
+    assert.match(l.title, /as branch feature-1234 sees it/);
+    const c = H.scopeLabel({ scope: { filters: ['changed:release-* (3 branches)'], files: 7, unresolved_local: 0 } });
+    assert.equal(c.text, 'In 7 files by branch');
+    assert.match(c.title, /files changed on release-\* \(3 branches\)/);
 });

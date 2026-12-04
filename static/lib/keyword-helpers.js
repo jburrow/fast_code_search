@@ -1044,7 +1044,19 @@ function exactPathGlob(path) {
 function scopeLabel(data) {
     const scope = data && data.scope;
     if (!scope || !Array.isArray(scope.filters)) return null;
+    if (scope.filters.length === 0) {
+        // Only the default of a branch layout: branch folders left out.
+        if (!scope.note) return null;
+        const note = String(scope.note);
+        return { text: 'Branch folders not searched', title: note.charAt(0).toUpperCase() + note.slice(1), incomplete: false };
+    }
     const describe = (f) => {
+        const b = /^(-?)(branch|changed):(.*)$/.exec(f);
+        if (b) {
+            const [, neg, kind, name] = b;
+            if (kind === 'branch') return `the repository as branch ${name} sees it`;
+            return `${neg ? 'not ' : ''}the files changed on ${name}`;
+        }
         const m = /^(-?)(r?deps):(.*):(\d+|\*)$/.exec(f);
         if (!m) return f;
         const [, neg, kind, path, hops] = m;
@@ -1053,9 +1065,12 @@ function scopeLabel(data) {
         return `${neg ? 'not ' : ''}${path} and the ${what} it ${reach}`;
     };
     const n = scope.files;
+    const byImports = scope.filters.some(f => /^-?r?deps:/.test(f));
+    const byBranch = scope.filters.some(f => /^-?(branch|changed):/.test(f));
+    const by = byImports && byBranch ? 'by imports and branch' : byBranch ? 'by branch' : 'by imports';
     const text = n == null
-        ? 'Scoped by imports'
-        : `In ${Number(n).toLocaleString('en-US')} file${n === 1 ? '' : 's'} by imports`;
+        ? `Scoped ${by}`
+        : `In ${Number(n).toLocaleString('en-US')} file${n === 1 ? '' : 's'} ${by}`;
     const lines = ['Searched only ' + scope.filters.map(describe).join('; and ')];
     const gap = Number(scope.unresolved_local) || 0;
     if (gap > 0) {

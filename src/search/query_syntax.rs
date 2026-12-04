@@ -1,6 +1,8 @@
 //! Search query syntax for plain-text searches: the text to find, plus
 //! `file:`, `lang:`, `deps:`, `rdeps:`, `case:` and `word:` operators in the
-//! style of Zoekt / Sourcegraph, and `kind:` for reference searches.
+//! style of Zoekt / Sourcegraph, `kind:` for reference searches, and
+//! `branch:` / `changed:` for a branch layout (see
+//! [`crate::search::engine::BranchLayout`]).
 //!
 //! Filters of different kinds narrow each other (`file:src/ lang:rs` is the
 //! Rust files under `src/`); repeating one kind widens it (`lang:rs lang:py`
@@ -47,6 +49,40 @@ pub struct ParsedQuery {
     /// Reference kinds to keep (from `kind:` / `-kind:`), one bit per
     /// [`RefKind`]; `None` keeps every kind. Reference search only.
     pub ref_kinds: Option<u8>,
+    /// Branch filters (from `branch:` / `changed:` / `-changed:`).
+    pub branches: Vec<BranchFilter>,
+}
+
+/// What a branch filter selects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BranchView {
+    /// `branch:` — the repository as the branch sees it: the branch's own
+    /// files, plus the base's files at every path it did not change.
+    Overlay,
+    /// `changed:` — only the branch's own files.
+    Changed,
+}
+
+/// A `branch:` / `changed:` filter as typed: a branch name or a glob over
+/// branch names (`release-*`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct BranchFilter {
+    pub view: BranchView,
+    /// `-changed:`: leave those branches' files out.
+    pub negate: bool,
+    pub pattern: String,
+}
+
+impl BranchFilter {
+    /// The filter as it would be typed.
+    pub fn display(&self) -> String {
+        let dash = if self.negate { "-" } else { "" };
+        let op = match self.view {
+            BranchView::Overlay => "branch",
+            BranchView::Changed => "changed",
+        };
+        format!("{dash}{op}:{}", self.pattern)
+    }
 }
 
 impl ParsedQuery {
@@ -115,6 +151,9 @@ impl ParsedQuery {
 /// - `case:yes`   case-sensitive (`case:no` forces insensitive; any other
 ///   argument makes the token text)
 /// - `word:yes`   whole-word matching (`word:no`, likewise)
+/// - `branch:NAME` the repository as branch NAME (or a glob over branch
+///   names) sees it; `changed:NAME` only the files that branch holds;
+///   `-changed:NAME` leaves them out
 /// - `kind:call`  references of these kinds only (`call`, `type`, `value`,
 ///   `attribute`; comma-separated or repeated); `-kind:attribute` drops one
 ///
@@ -171,6 +210,15 @@ fn apply_operator(q: &mut ParsedQuery, token: &Token) -> bool {
             negate: token.op.starts_with('-'),
             arg: arg.to_string(),
         }),
+        "branch:" | "changed:" | "-changed:" => q.branches.push(BranchFilter {
+            view: if token.op == "branch:" {
+                BranchView::Overlay
+            } else {
+                BranchView::Changed
+            },
+            negate: token.op.starts_with('-'),
+            pattern: arg.to_string(),
+        }),
         "kind:" | "-kind:" => {
             let mut bits = 0u8;
             for name in arg.split(',').filter(|n| !n.is_empty()) {
@@ -216,8 +264,21 @@ fn yes_no(v: &str) -> Option<bool> {
 
 /// Operator prefixes, longest first where one is a suffix of another.
 const OPERATORS: &[&str] = &[
-    "-file:", "file:", "-lang:", "lang:", "-rdeps:", "rdeps:", "-deps:", "deps:", "-kind:",
-    "kind:", "case:", "word:",
+    "-file:",
+    "file:",
+    "-lang:",
+    "lang:",
+    "-rdeps:",
+    "rdeps:",
+    "-deps:",
+    "deps:",
+    "-kind:",
+    "kind:",
+    "case:",
+    "word:",
+    "branch:",
+    "-changed:",
+    "changed:",
 ];
 
 /// One whitespace-separated token: `raw[start..end]`. When it starts with
@@ -489,6 +550,30 @@ mod tests {
         assert_eq!(q.graph[1].display(), "-deps:my dir/a.py");
         assert_eq!(parse("deps:").text, "deps:");
         assert!(parse("url=deps:x").graph.is_empty());
+    }
+
+    #[test]
+    fn branch_operators() {
+        let q = parse("TAX_RATE branch:feature-1234 changed:release-* -changed:\"my branch\"");
+        assert_eq!(q.text, "TAX_RATE");
+        let b = |view, negate, pattern: &str| BranchFilter {
+            view,
+            negate,
+            pattern: pattern.to_string(),
+        };
+        assert_eq!(
+            q.branches,
+            vec![
+                b(BranchView::Overlay, false, "feature-1234"),
+                b(BranchView::Changed, false, "release-*"),
+                b(BranchView::Changed, true, "my branch"),
+            ]
+        );
+        assert_eq!(q.branches[2].display(), "-changed:my branch");
+        // Without an argument, or with a dash before branch:, it is text.
+        assert_eq!(parse("branch:").text, "branch:");
+        assert_eq!(parse("-branch:x").text, "-branch:x");
+        assert!(parse("-branch:x").branches.is_empty());
     }
 
     /// `file:` and `lang:` narrow each other; each widens itself.

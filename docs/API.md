@@ -25,6 +25,7 @@ when the request timeout is hit.
 | `POST /api/impact` | The files that use each symbol a diff changes. See [Diff impact](#post-apiimpact) |
 | `POST /mcp` | Model Context Protocol for coding agents. See [MCP](#mcp-coding-agents) |
 | `GET /api/graph/…` | The import graph: neighbourhoods, impact, import chains, the folder map. See [Import graph](#import-graph) |
+| `GET /api/branches?q=…` | Branch folders by name, with their file counts (`q`: a glob, or text a name contains; `offset`, `limit` up to 1,000). Empty without a [branch layout](book/src/guides/branches.md) |
 | `GET /api/stats` | Index statistics (files, trigrams, dependency edges, content bytes) |
 | `GET /api/status` | Indexing progress, and how current the index is (see [Index freshness](#index-freshness)) |
 | `GET /api/health` | Liveness (`{"status":"healthy","version":…,"problems":N}`); `problems` counts startup and storage problems |
@@ -47,6 +48,7 @@ when the request timeout is hit.
 | `case` | — | `true` / `false` overrides `case:` in the query. Plain text ignores case by default; a regex is case-sensitive by default and `case=false` adds `(?i)`. |
 | `word` | — | `true` for whole-word matching. |
 | `include` / `exclude` | — | Semicolon-separated path globs (`src/**/*.rs;lib/**`). |
+| `branch` / `changed` | — | Semicolon-separated branch names or globs, as `branch:` / `changed:` in the query; they apply in regex mode too. See [Branch folders](book/src/guides/branches.md). |
 | `rank` | auto | Deprecated: every search is ranked the same way, reading candidate files best first (by a per-file score that needs no reads) until the match budget is spent. The only difference left is that `full` ignores `max_files`; with the default (no file limit) all three values give the same results. The web UI and MCP no longer offer it. |
 | `max_files` | `search.fast_rank_files` (no limit) | Most candidate files a search reads. Capped by `search.max_fast_rank_files`, reported in `max_files_allowed` when the server sets one. When `candidates_searched` < `total_candidates`, ask again with `max_files=total_candidates` to search the rest. |
 | `context` | 0 | Context lines before and after each hit, 0 to `search.max_context_lines` (10). |
@@ -84,7 +86,9 @@ truncated window of a long line, see `content_truncated`);
 `line_match_start`/`line_match_end` are byte offsets into the full line and
 `match_column` the 0-based character column, for placing an editor cursor.
 `line_number` is 0 for a filename match. `match_type` is `TEXT`,
-`SYMBOL_DEFINITION` or `SYMBOL_REFERENCE`. `file_hits` is how many hits
+`SYMBOL_DEFINITION` or `SYMBOL_REFERENCE`. A result from a branch folder
+has `branch`, the branch's name; with a branch layout, a search without a
+branch filter covers the base only and says so in `scope.note`. `file_hits` is how many hits
 the search found in the result's file across all pages (a file cut at a
 page boundary shows only some of them on this page);
 `file_hits_capped: true` means the file reached the per-file cap and may
@@ -160,6 +164,7 @@ query minus its operators is searched for as written.
 | `lang:rust` / `-lang:py` | Only / never files of that language. |
 | `case:yes` | Case-sensitive. |
 | `word:yes` | Whole words only. |
+| `branch:NAME` / `changed:NAME` / `-changed:NAME` | With a branch layout: the code as that branch sees it / only / never its own files; `branch:*` is every branch. Without any of them, a search covers the base only and `scope.note` says so. See [Branch folders](book/src/guides/branches.md). |
 
 ### Ranking
 
@@ -356,13 +361,14 @@ to the same endpoint (it finds the server like every `fcs` command:
 
 | Tool | Arguments | What it returns |
 |------|-----------|-----------------|
-| `search_code` | `query` (the [query syntax](#query-syntax)), `mode` (`text`, `regex`, `symbols`, `references`), `include` / `exclude` globs, `limit` (default 50, max 1,000: `mcp.default_limit` / `mcp.max_limit`), `offset` (page on from there), `max_files`, `context` (0–5); an old client's `rank` is accepted and ignored | `path:line:column: line` per hit, with the match count and, when more exist, the `offset` of the next page; in text and regex mode up to 20 files whose path matches are listed first (`mcp.file_matches`) |
+| `search_code` | `query` (the [query syntax](#query-syntax)), `mode` (`text`, `regex`, `symbols`, `references`), `include` / `exclude` globs, `limit` (default 50, max 1,000: `mcp.default_limit` / `mcp.max_limit`), `offset` (page on from there), `max_files`, `context` (0–5), `branch` / `changed` (branch layout only); an old client's `rank` is accepted and ignored | `path:line:column: line` per hit, with the match count and, when more exist, the `offset` of the next page; in text and regex mode up to 20 files whose path matches are listed first (`mcp.file_matches`) |
 | `read_file` | `path`, `start_line`, `end_line` | Numbered lines, 200 by default and at most 1,000 (`mcp.read_file_lines` / `mcp.max_read_file_lines`), with how to continue |
 | `file_dependencies` | `path`, `direction` (`in`, `out`, `both`), `depth` (1–4), `limit` | Files it imports and files importing it, by distance, with the line of each direct import |
 | `change_impact` | `paths` (one or more), `limit` | Every file that transitively imports any of them, nearest first, split into tests and other code |
 | `diff_impact` | `diff` (unified diff), `root` (optional), `max_files` (default 50, 0 = all), `max_lines` (default 2) | For each symbol the diff changes, the files that use it, best first, with use lines and tiers. See [`POST /api/impact`](#post-apiimpact) |
 | `import_path` | `from`, `to` | The shortest chain of imports between two files, either way round |
 | `dependency_overview` | `directory` (optional), `limit` | The most connected folders, the heaviest folder-to-folder imports, folder cycles and hub files |
+| `list_branches` | `query` (a glob, or text a name contains), `limit`, `offset` | Branch folders by name with their file counts, when the server has a [branch layout](book/src/guides/branches.md) |
 | `index_status` | `paths` (optional, at most 100) | When the index last synced with disk and whether file watching is on, plus, for each path, whether it is current, stale, not indexed yet or deleted. See [Index freshness](#index-freshness) |
 
 Every tool is read-only and answers from the same handlers as the REST API,
@@ -481,6 +487,19 @@ it is slow (a search over `slow_search_secs`, a lock wait over
 `lock_wait_secs`) or stuck (no progress for `stall_secs`), saying what it
 was doing; `fcs diagnose` summarizes them. Off by default; see the book's
 [Diagnostic captures](book/src/guides/diagnostic-captures.md).
+
+`[indexer.branches]` indexes a folder whose child folders are branches of
+a base tree, each holding only the whole files the branch changed:
+
+```toml
+[indexer.branches]
+root = "/data/branches"   # every folder directly in it is a branch
+base = "/data/main"       # what they change; branch:NAME overlays NAME on it
+symbols = false           # branch files are text only (default)
+rescan_secs = 300         # how often the branch folders are checked (0 = never)
+```
+
+See [Branch folders](book/src/guides/branches.md).
 
 Changing exclude patterns, extensions, the size cap or a `.gitignore` takes
 effect on the next start: files that are no longer eligible are dropped

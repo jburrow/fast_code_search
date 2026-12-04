@@ -11,8 +11,9 @@ pub mod tool_text;
 pub use single_port::{is_grpc_request, with_grpc};
 
 pub use api::{
-    file_matches_to_json, results_to_json, split_graph_param, ErrorResponse, FileMatchJson,
-    LimitHitJson, ScopeJson, SearchResponse, SearchResultJson, StatusResponse, MAX_STATUS_PATHS,
+    file_matches_to_json, list_branches, results_to_json, split_graph_param, BranchesQuery,
+    BranchesResponse, ErrorResponse, FileMatchJson, LimitHitJson, ScopeJson, SearchResponse,
+    SearchResultJson, StatusResponse, DEFAULT_BRANCH_PAGE, MAX_BRANCH_PAGE, MAX_STATUS_PATHS,
 };
 
 use crate::search::{ProgressBroadcaster, SearchEngine, SharedIndexingProgress};
@@ -253,6 +254,7 @@ pub fn create_router_with_options(
         .route("/api/search", get(api::search_handler))
         .route("/api/stats", get(api::stats_handler))
         .route("/api/status", get(api::status_handler))
+        .route("/api/branches", get(api::branches_handler))
         .route("/api/health", get(api::health_handler))
         .route("/api/ready", get(api::ready_handler))
         .route("/metrics", get(api::metrics_handler))

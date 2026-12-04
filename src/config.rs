@@ -589,11 +589,46 @@ pub struct IndexerConfig {
     #[serde(default = "default_true")]
     pub show_root_name: bool,
 
+    /// A branch layout: a folder whose child folders are branches of
+    /// another indexed root (see the "Branches" guide). Off by default.
+    #[serde(default)]
+    pub branches: Option<BranchesConfig>,
+
     /// Load `index_path` but never write it. Not a config key: the server
     /// sets it when another server holds the index lock, so the two cannot
     /// overwrite each other's index.
     #[serde(skip)]
     pub index_read_only: bool,
+}
+
+/// `[indexer.branches]`: a folder whose child folders are branches.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BranchesConfig {
+    /// The branch root. Every folder directly in it is a branch, named as
+    /// the folder is named, holding only the whole files the branch
+    /// changed or added, at the same paths as in `base`. Indexed like a
+    /// path in `paths` (it is added to them if missing).
+    pub root: String,
+    /// The root the branches change (main), also indexed. `branch:NAME`
+    /// shows NAME's files plus this root's files at every path NAME does
+    /// not hold. Without it, `branch:` shows only the branch's own files.
+    #[serde(default)]
+    pub base: Option<String>,
+    /// Extract symbols, references and imports from branch files (default
+    /// false: text only, which is what makes very many branches cheap).
+    /// Text-only branch files are never import targets either.
+    #[serde(default)]
+    pub symbols: bool,
+    /// Seconds between checks of the branch folders for added, changed and
+    /// removed files, while `watch` is on (0: never). The branch root is
+    /// not watched: a watch per branch folder would exhaust the OS limit.
+    #[serde(default = "default_branch_rescan_secs")]
+    pub rescan_secs: u64,
+}
+
+fn default_branch_rescan_secs() -> u64 {
+    300
 }
 
 // Both servers bind to loopback by default: there is no authentication, the
@@ -684,6 +719,7 @@ impl Default for IndexerConfig {
             batch_size: default_batch_size(),
             enable_symbols: true,
             show_root_name: true,
+            branches: None,
             index_read_only: false,
         }
     }
@@ -730,10 +766,20 @@ impl IndexerConfig {
         sorted_excluded_files.sort();
 
         // Create a deterministic string representation
-        let config_str = format!(
+        let mut config_str = format!(
             "paths:{:?}|exts:{:?}|excludes:{:?}|max_size:{}|exclude_files:{:?}|transcode_non_utf8:{}",
             sorted_paths, sorted_exts, sorted_excludes, self.max_file_size, sorted_excluded_files, self.transcode_non_utf8
         );
+        // A branch root indexed as text only holds no symbols: switching the
+        // layout on or off changes what the index holds. Without one, the
+        // fingerprint is what it always was.
+        if let Some(b) = &self.branches {
+            config_str.push_str(&format!(
+                "|branches:{}|symbols:{}",
+                normalize_path_for_comparison(&b.root),
+                b.symbols
+            ));
+        }
 
         // Generate MD5 hash
         // FxHasher is a documented, deterministic algorithm (unlike
@@ -765,11 +811,55 @@ impl IndexerConfig {
     /// an O(n) suffix scan. Non-existent paths are left as written so the
     /// usual "path does not exist" warning still names what the user typed.
     pub fn canonicalize_paths(&mut self) {
+        let canonical = |p: &mut String| {
+            if let Ok(c) = std::path::Path::new(p.as_str()).canonicalize() {
+                *p = c.to_string_lossy().to_string();
+            }
+        };
         for p in &mut self.paths {
-            if let Ok(canonical) = std::path::Path::new(p.as_str()).canonicalize() {
-                *p = canonical.to_string_lossy().to_string();
+            canonical(p);
+        }
+        if let Some(b) = &mut self.branches {
+            canonical(&mut b.root);
+            if let Some(base) = &mut b.base {
+                canonical(base);
             }
         }
+    }
+
+    /// Add the branch root and its base to `paths` when they are missing,
+    /// so they are indexed like any other root.
+    pub fn include_branch_roots(&mut self) {
+        let Some(b) = self.branches.clone() else {
+            return;
+        };
+        for p in std::iter::once(b.root).chain(b.base) {
+            let key = normalize_path_for_comparison(&p);
+            if !self
+                .paths
+                .iter()
+                .any(|q| normalize_path_for_comparison(q) == key)
+            {
+                self.paths.push(p);
+            }
+        }
+    }
+
+    /// The branch layout the engine uses, from `[indexer.branches]` (with
+    /// canonical paths when they exist on disk).
+    pub fn branch_layout(&self) -> Option<crate::search::engine::BranchLayout> {
+        let b = self.branches.as_ref()?;
+        let canonical = |p: &str| -> std::sync::Arc<std::path::Path> {
+            let path = std::path::Path::new(p);
+            path.canonicalize()
+                .unwrap_or_else(|_| path.to_path_buf())
+                .into()
+        };
+        Some(crate::search::engine::BranchLayout {
+            root: canonical(&b.root),
+            base: b.base.as_deref().map(canonical),
+            symbols: b.symbols,
+        })
     }
 }
 
@@ -800,6 +890,13 @@ impl Config {
         if let Some(p) = &mut self.indexer.index_path {
             *p = expand_path(p, base_dir);
         }
+        if let Some(b) = &mut self.indexer.branches {
+            b.root = expand_path(&b.root, base_dir);
+            if let Some(base) = &mut b.base {
+                *base = expand_path(base, base_dir);
+            }
+        }
+        self.indexer.include_branch_roots();
         if let Some(p) = &mut self.server.static_dir {
             *p = expand_path(p, base_dir);
         }
@@ -1324,6 +1421,19 @@ show_root_name = true
 # Peak RAM scales with batch_size x average file size x ~4: lower it on small
 # machines, raise it on large ones to reduce lock contention.
 batch_size = 500
+
+# A branch layout (off by default): a folder whose child folders are branches
+# of another root. Each branch folder holds only the whole files the branch
+# changed or added, at the same paths as in the base. Search with
+# branch:NAME (the repository as NAME sees it; branch:* for every branch) or
+# changed:NAME (only NAME's files); without either, a search covers the base
+# only. Both folders are indexed; they are added to paths if missing.
+# [indexer.branches]
+# root = "/data/branches"
+# base = "/data/main"
+# symbols = false   # branch files are text only (default)
+# rescan_secs = 300   # check the branch folders for changes this often while
+#                     # watch is on (0 = never); the branch root is not watched
 
 [telemetry]
 # Enable OpenTelemetry trace export (default: false)

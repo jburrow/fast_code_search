@@ -12,6 +12,9 @@ use tracing::{info, warn};
 pub const LIMITS_HIT_HEADER: &str = "fcs-limits-hit";
 /// Response header naming how many files a graph-scoped search searched.
 pub const SCOPE_FILES_HEADER: &str = "fcs-scope-files";
+/// Response header saying what a search left out without a filter asking:
+/// with a branch layout, the branch folders (see `ScopeJson::note`).
+pub const SCOPE_NOTE_HEADER: &str = "fcs-scope-note";
 
 // Include the generated protobuf code
 pub mod search_proto {
@@ -159,6 +162,8 @@ impl CodeSearch for CodeSearchService {
             path_matches: 0,
             deps: req.deps,
             rdeps: req.rdeps,
+            branch: req.branch,
+            changed: req.changed,
         };
         let max_results = request.page_size(&self.search_settings);
         let limits = request
@@ -190,50 +195,58 @@ impl CodeSearch for CodeSearchService {
             }
         };
         let engine_arc = std::sync::Arc::clone(&self.engine);
-        let (matches, limits_hit, scope_files) = tokio::task::spawn_blocking(move || {
-            // Held for the search's real lifetime, not the RPC future's.
-            let _permit = permit;
-            let mut probe = crate::diagnostics::capture::SearchProbe::start(
-                "grpc",
-                request.mode.name(),
-                &request.query,
-            );
-            // Wait briefly for a writer (a watcher batch step) rather than
-            // turning the search away the moment one holds the lock.
-            let Some(engine) = crate::search::engine_lock::read_within(
-                &engine_arc,
-                crate::search::engine_lock::SEARCH_READ_WAIT,
-            ) else {
-                return Err(Status::unavailable(
-                    "Index is currently being updated, please retry shortly",
-                ));
-            };
-            probe.locked();
+        let (matches, limits_hit, scope_files, scope_note) =
+            tokio::task::spawn_blocking(move || {
+                // Held for the search's real lifetime, not the RPC future's.
+                let _permit = permit;
+                let mut probe = crate::diagnostics::capture::SearchProbe::start(
+                    "grpc",
+                    request.mode.name(),
+                    &request.query,
+                );
+                // Wait briefly for a writer (a watcher batch step) rather than
+                // turning the search away the moment one holds the lock.
+                let Some(engine) = crate::search::engine_lock::read_within(
+                    &engine_arc,
+                    crate::search::engine_lock::SEARCH_READ_WAIT,
+                ) else {
+                    return Err(Status::unavailable(
+                        "Index is currently being updated, please retry shortly",
+                    ));
+                };
+                probe.locked();
 
-            let outcome = engine
-                .run(&request, limits)
-                .map_err(Status::invalid_argument)?;
-            probe.searched(&outcome.info, outcome.matches.len());
-            let hops: Vec<Option<u32>> = outcome
-                .matches
-                .iter()
-                .map(|m| outcome.scope.as_ref().and_then(|s| s.hops(m.file_id)))
-                .collect();
-            let scope_files = outcome.scope.as_ref().and_then(|s| s.file_count());
-            Ok::<_, Status>((
-                outcome.matches.into_iter().zip(hops).collect::<Vec<_>>(),
-                outcome.info.limits_hit,
-                scope_files,
-            ))
-        })
-        .await
-        .map_err(|e| Status::internal(format!("Search task panicked: {}", e)))??;
+                let outcome = engine
+                    .run(&request, limits)
+                    .map_err(Status::invalid_argument)?;
+                probe.searched(&outcome.info, outcome.matches.len());
+                let hops: Vec<(Option<u32>, Option<String>)> = outcome
+                    .matches
+                    .iter()
+                    .map(|m| {
+                        (
+                            outcome.scope.as_ref().and_then(|s| s.hops(m.file_id)),
+                            engine.branch_of(m.file_id).map(|(b, _)| b.to_string()),
+                        )
+                    })
+                    .collect();
+                let scope_files = outcome.scope.as_ref().and_then(|s| s.file_count());
+                let scope_note = outcome.scope.as_ref().and_then(|s| s.note.clone());
+                Ok::<_, Status>((
+                    outcome.matches.into_iter().zip(hops).collect::<Vec<_>>(),
+                    outcome.info.limits_hit,
+                    scope_files,
+                    scope_note,
+                ))
+            })
+            .await
+            .map_err(|e| Status::internal(format!("Search task panicked: {}", e)))??;
 
         let (tx, rx) = tokio::sync::mpsc::channel(128);
 
         // Spawn a task to stream results
         tokio::spawn(async move {
-            for (m, hops) in matches {
+            for (m, (hops, branch)) in matches {
                 let match_type = if m.is_reference {
                     MatchType::SymbolReference
                 } else if m.is_symbol {
@@ -258,6 +271,7 @@ impl CodeSearch for CodeSearchService {
                     file_hits: m.file_hits,
                     file_hits_capped: m.file_hits_capped,
                     hops,
+                    branch,
                 };
 
                 if tx.send(Ok(result)).await.is_err() {
@@ -279,6 +293,12 @@ impl CodeSearch for CodeSearchService {
         if let Some(n) = scope_files {
             if let Ok(v) = n.to_string().parse() {
                 response.metadata_mut().insert(SCOPE_FILES_HEADER, v);
+            }
+        }
+        // And what the search left out by default (the branch folders).
+        if let Some(note) = scope_note {
+            if let Ok(v) = note.parse() {
+                response.metadata_mut().insert(SCOPE_NOTE_HEADER, v);
             }
         }
         Ok(response)
@@ -347,6 +367,7 @@ impl CodeSearch for CodeSearchService {
 
             let mut files_indexed = 0i32;
             let mut total_size = 0u64;
+            let branches = indexer_config.branch_layout();
             for chunk in files.chunks(indexer_config.batch_size.max(1)) {
                 // Phase 1 (parallel, no lock): read + trigrams + symbols.
                 let pre: Vec<PreIndexedFile> = chunk
@@ -357,10 +378,11 @@ impl CodeSearch for CodeSearchService {
                             indexer_config.transcode_non_utf8,
                             indexer_config.max_file_size,
                         )?;
-                        Some(PreIndexedFile::from_partial(
-                            partial,
-                            indexer_config.enable_symbols,
-                        ))
+                        let symbols = indexer_config.enable_symbols
+                            && !branches
+                                .as_ref()
+                                .is_some_and(|b| b.text_only(&partial.path));
+                        Some(PreIndexedFile::from_partial(partial, symbols))
                     })
                     .collect();
                 total_size += pre.iter().map(|p| p.size).sum::<u64>();

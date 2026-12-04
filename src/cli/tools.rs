@@ -311,6 +311,42 @@ pub fn graph(session: &Session, cmd: &GraphCommand) -> Result<(String, i32)> {
     }
 }
 
+/// `fcs branches`.
+#[derive(clap::Args, Debug, Clone, Default)]
+pub struct BranchesArgs {
+    /// A glob over branch names (`release-*`), or text a name contains
+    #[arg(value_name = "PATTERN")]
+    pub pattern: Option<String>,
+    /// Branches to list
+    #[arg(short = 'n', long = "limit", default_value_t = crate::web::DEFAULT_BRANCH_PAGE, value_name = "N")]
+    pub limit: usize,
+    /// Skip this many branches (the output says the next offset)
+    #[arg(long, default_value_t = 0, value_name = "N")]
+    pub offset: usize,
+}
+
+/// `fcs branches [PATTERN]`: the branches of a branch layout.
+pub fn branches(session: &Session, a: &BranchesArgs) -> Result<(String, i32)> {
+    let pattern = a.pattern.clone().unwrap_or_default();
+    let v: Value = session.get_json(
+        "/api/branches",
+        &[
+            ("q", pattern.clone()),
+            (
+                "limit",
+                a.limit.min(crate::web::MAX_BRANCH_PAGE).to_string(),
+            ),
+            ("offset", a.offset.to_string()),
+        ],
+    )?;
+    if session.json_out() {
+        return Ok((pretty(&v)?, 0));
+    }
+    let r: crate::web::BranchesResponse =
+        serde_json::from_value(v).context("unexpected /api/branches response")?;
+    Ok((tool_text::branches(&r, &pattern, CLI), 0))
+}
+
 /// `fcs status PATH…`: whether each file is indexed and current.
 pub fn path_status(session: &Session, paths: &[String]) -> Result<String> {
     if paths.len() > crate::web::MAX_STATUS_PATHS {

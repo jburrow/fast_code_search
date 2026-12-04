@@ -18,6 +18,7 @@
 - [Troubleshooting](guides/troubleshooting.md)
 - [Diagnostic captures](guides/diagnostic-captures.md)
 - [Checking a live index](guides/checking-the-index.md)
+- [Branch folders](guides/branches.md)
 - [Upgrading](guides/upgrading.md)
 - [Deployment](imported/deployment.md)
 

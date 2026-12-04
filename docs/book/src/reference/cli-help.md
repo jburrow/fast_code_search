@@ -24,6 +24,7 @@ Commands:
   read      Read an indexed file with line numbers (MCP read_file)
   graph     The import graph: deps, affected, path, overview
   status    Show whether the server is reachable and what it has indexed; with paths, whether each file is indexed and current (MCP index_status)
+  branches  With a branch layout: the branches, by name, and their file counts (MCP list_branches)
   mcp       Serve MCP over stdio by relaying to the server's /mcp endpoint (for agents that launch a command rather than connect to a URL)
   check     Check fcs against independent tools on your own code: generated queries against ripgrep, and the import graph against Python's and TypeScript's own resolvers when they are installed
   diagnose  Summarize the server's diagnostic captures (written when `[diagnostics] capture = true` and the server is slow or stuck)
@@ -141,19 +142,19 @@ Options:
       --exclude <GLOB>
           Skip files matching this glob (repeatable)
 
-      --server <URL>
-          Server base URL (default: $FCS_SERVER, then the config's web_address, then http://127.0.0.1:8080)
-
       --timeout-ms <MS>
           Stop scanning after this many milliseconds and return the best so far
           
           [default: 0]
 
-      --config <FILE>
-          Configuration file (default: $FCS_CONFIG, ./fast_code_search.toml, ~/.config/fast_code_search/config.toml)
-
       --max-files <N>
           Most candidate files to read, best first (default: the server's search.fast_rank_files, no limit)
+
+      --server <URL>
+          Server base URL (default: $FCS_SERVER, then the config's web_address, then http://127.0.0.1:8080)
+
+      --config <FILE>
+          Configuration file (default: $FCS_CONFIG, ./fast_code_search.toml, ~/.config/fast_code_search/config.toml)
 
       --deps <PATH[:N]>
           Only search this file and what it imports, N hops deep (1 by default; `*` for any distance). Repeatable; `-PATH` leaves them out
@@ -161,11 +162,17 @@ Options:
       --offline
           Search the on-disk index directly instead of asking the server
 
+      --rdeps <PATH[:N]>
+          Only search this file and the files that import it (as `--deps`)
+
+      --branch <NAME>
+          Branch layout: search the repository as this branch sees it (a branch name or a glob). Repeatable. The same as `branch:NAME`
+
       --no-offline
           Never fall back to the on-disk index when the server is unreachable
 
-      --rdeps <PATH[:N]>
-          Only search this file and the files that import it (as `--deps`)
+      --changed <NAME>
+          Branch layout: only this branch's own files; `-NAME` leaves them out. Repeatable. The same as `changed:NAME`
 
       --index-path <FILE>
           Index file for offline searches (default: the config's index_path)
@@ -243,19 +250,19 @@ Options:
       --exclude <GLOB>
           Skip files matching this glob (repeatable)
 
-      --server <URL>
-          Server base URL (default: $FCS_SERVER, then the config's web_address, then http://127.0.0.1:8080)
-
       --timeout-ms <MS>
           Stop scanning after this many milliseconds and return the best so far
           
           [default: 0]
 
-      --config <FILE>
-          Configuration file (default: $FCS_CONFIG, ./fast_code_search.toml, ~/.config/fast_code_search/config.toml)
-
       --max-files <N>
           Most candidate files to read, best first (default: the server's search.fast_rank_files, no limit)
+
+      --server <URL>
+          Server base URL (default: $FCS_SERVER, then the config's web_address, then http://127.0.0.1:8080)
+
+      --config <FILE>
+          Configuration file (default: $FCS_CONFIG, ./fast_code_search.toml, ~/.config/fast_code_search/config.toml)
 
       --deps <PATH[:N]>
           Only search this file and what it imports, N hops deep (1 by default; `*` for any distance). Repeatable; `-PATH` leaves them out
@@ -263,11 +270,17 @@ Options:
       --offline
           Search the on-disk index directly instead of asking the server
 
+      --rdeps <PATH[:N]>
+          Only search this file and the files that import it (as `--deps`)
+
+      --branch <NAME>
+          Branch layout: search the repository as this branch sees it (a branch name or a glob). Repeatable. The same as `branch:NAME`
+
       --no-offline
           Never fall back to the on-disk index when the server is unreachable
 
-      --rdeps <PATH[:N]>
-          Only search this file and the files that import it (as `--deps`)
+      --changed <NAME>
+          Branch layout: only this branch's own files; `-NAME` leaves them out. Repeatable. The same as `changed:NAME`
 
       --index-path <FILE>
           Index file for offline searches (default: the config's index_path)
@@ -345,19 +358,19 @@ Options:
       --exclude <GLOB>
           Skip files matching this glob (repeatable)
 
-      --server <URL>
-          Server base URL (default: $FCS_SERVER, then the config's web_address, then http://127.0.0.1:8080)
-
       --timeout-ms <MS>
           Stop scanning after this many milliseconds and return the best so far
           
           [default: 0]
 
-      --config <FILE>
-          Configuration file (default: $FCS_CONFIG, ./fast_code_search.toml, ~/.config/fast_code_search/config.toml)
-
       --max-files <N>
           Most candidate files to read, best first (default: the server's search.fast_rank_files, no limit)
+
+      --server <URL>
+          Server base URL (default: $FCS_SERVER, then the config's web_address, then http://127.0.0.1:8080)
+
+      --config <FILE>
+          Configuration file (default: $FCS_CONFIG, ./fast_code_search.toml, ~/.config/fast_code_search/config.toml)
 
       --deps <PATH[:N]>
           Only search this file and what it imports, N hops deep (1 by default; `*` for any distance). Repeatable; `-PATH` leaves them out
@@ -365,11 +378,17 @@ Options:
       --offline
           Search the on-disk index directly instead of asking the server
 
+      --rdeps <PATH[:N]>
+          Only search this file and the files that import it (as `--deps`)
+
+      --branch <NAME>
+          Branch layout: search the repository as this branch sees it (a branch name or a glob). Repeatable. The same as `branch:NAME`
+
       --no-offline
           Never fall back to the on-disk index when the server is unreachable
 
-      --rdeps <PATH[:N]>
-          Only search this file and the files that import it (as `--deps`)
+      --changed <NAME>
+          Branch layout: only this branch's own files; `-NAME` leaves them out. Repeatable. The same as `changed:NAME`
 
       --index-path <FILE>
           Index file for offline searches (default: the config's index_path)
@@ -817,6 +836,73 @@ Options:
           Folders and folder imports listed
           
           [default: 30]
+
+      --server <URL>
+          Server base URL (default: $FCS_SERVER, then the config's web_address, then http://127.0.0.1:8080)
+
+      --config <FILE>
+          Configuration file (default: $FCS_CONFIG, ./fast_code_search.toml, ~/.config/fast_code_search/config.toml)
+
+      --offline
+          Search the on-disk index directly instead of asking the server
+
+      --no-offline
+          Never fall back to the on-disk index when the server is unreachable
+
+      --index-path <FILE>
+          Index file for offline searches (default: the config's index_path)
+
+      --format <FORMAT>
+          Output layout (default: grouped on a terminal, vimgrep when piped)
+
+          Possible values:
+          - grouped: File headings with `line:col: text` underneath (default on a terminal)
+          - vimgrep: One `path:line:col:text` line per hit (default when piped)
+          - json:    The server's JSON response, one object
+
+      --json
+          Shorthand for --format json
+
+  -l, --files-with-matches
+          Print every file that matches, once, best first (pages through all hits)
+
+      --absolute
+          Print absolute paths (needs the roots from the configuration)
+
+      --color <COLOR>
+          Colour output: auto (terminal only, honours NO_COLOR), always, never
+          
+          [default: auto]
+          [possible values: auto, always, never]
+
+  -q, --quiet
+          No summary or fallback notes on stderr
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## `fcs branches --help`
+
+```text
+With a branch layout: the branches, by name, and their file counts (MCP list_branches)
+
+Usage: fcs branches [OPTIONS] [PATTERN]
+
+Arguments:
+  [PATTERN]
+          A glob over branch names (`release-*`), or text a name contains
+
+Options:
+  -n, --limit <N>
+          Branches to list
+          
+          [default: 100]
+
+      --offset <N>
+          Skip this many branches (the output says the next offset)
+          
+          [default: 0]
 
       --server <URL>
           Server base URL (default: $FCS_SERVER, then the config's web_address, then http://127.0.0.1:8080)

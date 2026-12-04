@@ -975,3 +975,73 @@ fn searches_report_changes_still_to_apply() {
     h.note(format!("rewrite all {FILES} files behind a long search"));
     h.assert_converges("burst applied after the long search");
 }
+
+// ---------------------------------------------------------------------------
+// Branch folders: rescanned on a timer, not watched.
+
+#[test]
+fn branch_folders_are_rescanned_on_a_timer() {
+    use fast_code_search::config::BranchesConfig;
+    let _gate = Gate::shared();
+    let temp = TempDir::new().unwrap();
+    let top = temp.path().canonicalize().unwrap();
+    let (main, branches) = (top.join("main"), top.join("branches"));
+    std::fs::create_dir_all(main.join("src")).unwrap();
+    std::fs::create_dir_all(branches.join("feature-1/src")).unwrap();
+    std::fs::write(main.join("src/tax.py"), "RATE = 1\n").unwrap();
+    std::fs::write(branches.join("feature-1/src/tax.py"), "RATE = 2\n").unwrap();
+    let mut config = IndexerConfig {
+        paths: vec![main.to_string_lossy().to_string()],
+        branches: Some(BranchesConfig {
+            root: branches.to_string_lossy().to_string(),
+            base: Some(main.to_string_lossy().to_string()),
+            symbols: false,
+            rescan_secs: 1,
+        }),
+        ..Default::default()
+    };
+    config.include_branch_roots();
+    let engine = Arc::new(RwLock::new(SearchEngine::new()));
+    build_index(&config, engine.clone());
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let watcher = watch_loop::start_watcher(&config).expect("watcher");
+    let cfg = WatchLoopConfig {
+        indexer: config.clone(),
+        engine: engine.clone(),
+        shutdown: shutdown.clone(),
+        batch_window: watch_loop::DEFAULT_BATCH_WINDOW,
+    };
+    let watch = std::thread::spawn(move || watch_loop::run(watcher, cfg));
+
+    // A new branch, an empty one and a removed file are all picked up by
+    // the timed rescan, though the branch root is not watched.
+    std::fs::create_dir_all(branches.join("feature-2/src")).unwrap();
+    let added = branches.join("feature-2/src/new_rates.py");
+    std::fs::write(&added, "NEW = 3\n").unwrap();
+    std::fs::remove_file(branches.join("feature-1/src/tax.py")).unwrap();
+    std::fs::create_dir_all(branches.join("feature-3")).unwrap();
+    let removed = branches.join("feature-1/src/tax.py");
+    let deadline = Instant::now() + CONVERGE_TIMEOUT;
+    loop {
+        let done = {
+            let e = engine.read().unwrap();
+            let table = e.branch_table().expect("branch layout");
+            e.find_file_id_exact(&added).is_some()
+                && e.find_file_id_exact(&removed).is_none()
+                && table.get("feature-2").is_some()
+                // Folders without files are still branches.
+                && table.get("feature-1").is_some_and(|b| b.files.is_empty())
+                && table.get("feature-3").is_some()
+        };
+        if done {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the branch rescan never picked up the changes"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    shutdown.store(true, Ordering::Release);
+    watch.join().unwrap();
+}

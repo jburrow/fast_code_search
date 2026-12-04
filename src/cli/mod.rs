@@ -38,8 +38,8 @@ pub const DEFAULT_SERVER: &str = "http://127.0.0.1:8080";
 /// Subcommands `fcs` understands; anything else on the command line is a
 /// search query (see [`normalize_args`]).
 pub const SUBCOMMANDS: &[&str] = &[
-    "search", "refs", "symbols", "impact", "read", "graph", "status", "mcp", "check", "diagnose",
-    "help",
+    "search", "refs", "symbols", "impact", "read", "graph", "status", "branches", "mcp", "check",
+    "diagnose", "help",
 ];
 
 #[derive(Parser, Debug)]
@@ -102,6 +102,9 @@ pub enum Command {
     /// Show whether the server is reachable and what it has indexed; with
     /// paths, whether each file is indexed and current (MCP index_status)
     Status(StatusArgs),
+    /// With a branch layout: the branches, by name, and their file counts
+    /// (MCP list_branches)
+    Branches(tools::BranchesArgs),
     /// Serve MCP over stdio by relaying to the server's /mcp endpoint (for
     /// agents that launch a command rather than connect to a URL)
     Mcp,
@@ -314,6 +317,14 @@ pub struct SearchArgs {
     /// Only search this file and the files that import it (as `--deps`).
     #[arg(long = "rdeps", value_name = "PATH[:N]", allow_hyphen_values = true)]
     pub rdeps: Vec<String>,
+    /// Branch layout: search the repository as this branch sees it (a
+    /// branch name or a glob). Repeatable. The same as `branch:NAME`.
+    #[arg(long = "branch", value_name = "NAME")]
+    pub branch: Vec<String>,
+    /// Branch layout: only this branch's own files; `-NAME` leaves them
+    /// out. Repeatable. The same as `changed:NAME`.
+    #[arg(long = "changed", value_name = "NAME", allow_hyphen_values = true)]
+    pub changed: Vec<String>,
 }
 
 /// Search mode, chosen by the subcommand.
@@ -346,6 +357,9 @@ pub struct SearchRequest {
     /// Graph filters, semicolon-separated `PATH[:N]` (`--deps` / `--rdeps`).
     pub deps: String,
     pub rdeps: String,
+    /// Branch filters, semicolon-separated (`--branch` / `--changed`).
+    pub branch: String,
+    pub changed: String,
 }
 
 impl SearchRequest {
@@ -373,6 +387,8 @@ impl SearchRequest {
             max_files: args.max_files,
             deps: args.deps.join(";"),
             rdeps: args.rdeps.join(";"),
+            branch: args.branch.join(";"),
+            changed: args.changed.join(";"),
         }
     }
 
@@ -422,6 +438,12 @@ impl SearchRequest {
         }
         if !self.rdeps.is_empty() {
             p.push(("rdeps", self.rdeps.clone()));
+        }
+        if !self.branch.is_empty() {
+            p.push(("branch", self.branch.clone()));
+        }
+        if !self.changed.is_empty() {
+            p.push(("changed", self.changed.clone()));
         }
         p
     }
@@ -891,6 +913,8 @@ impl Session {
             path_matches: req.files,
             deps: crate::web::split_graph_param(&req.deps),
             rdeps: crate::web::split_graph_param(&req.rdeps),
+            branch: crate::web::split_graph_param(&req.branch),
+            changed: crate::web::split_graph_param(&req.changed),
         };
         let settings = self
             .config
@@ -1236,6 +1260,7 @@ fn run(cli: Cli) -> Result<i32> {
         }
         Command::Status(a) => return emit(Ok((tools::path_status(&session, &a.paths)?, 0))),
         Command::Read(a) => return emit(tools::read(&session, &a)),
+        Command::Branches(a) => return emit(tools::branches(&session, &a)),
         Command::Graph(g) => return emit(tools::graph(&session, &g)),
         Command::Mcp => {
             mcp::run(&session.server)?;

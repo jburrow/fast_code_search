@@ -2852,6 +2852,7 @@ async fn test_real_watcher_events_end_to_end() -> Result<()> {
     let watcher = FileWatcher::new(WatcherConfig {
         paths: vec![root.clone()],
         exclude_patterns: Vec::new(),
+        skip: Vec::new(),
     })?;
 
     // Backends differ in how many events one disk operation produces and
@@ -3808,6 +3809,7 @@ fn test_watcher_skips_excluded_directories_and_follows_new_ones() -> Result<()> 
     let mut watcher = FileWatcher::new(WatcherConfig {
         paths: vec![root.clone()],
         exclude_patterns: vec!["**/node_modules/**".to_string()],
+        skip: Vec::new(),
     })?;
     std::thread::sleep(Duration::from_millis(200));
 
@@ -4263,6 +4265,7 @@ async fn test_mcp_handshake_and_tool_list() -> Result<()> {
             "diff_impact",
             "import_path",
             "dependency_overview",
+            "list_branches",
             "index_status"
         ]
     );

@@ -22,12 +22,15 @@ message SearchRequest {
   bool references = 12;               // Return the references (call sites, type mentions) of the identifier in query
   repeated string deps = 13;          // Only search these files and what they import: PATH[:N|:*], -PATH to leave out (as deps: in the query)
   repeated string rdeps = 14;         // Only search these files and what imports them (as rdeps: in the query)
+  repeated string branch = 15;        // Branch layout: the repository as these branches see it, names or globs (as branch: in the query)
+  repeated string changed = 16;       // Branch layout: only these branches' own files, -NAME to leave them out (as changed: in the query)
 }
 
 // A plain-text query is a literal, like `rg -F`: several words are one
 // phrase, and quotes and a leading - are part of the text. It understands the
 // operators file:PAT, -file:PAT, lang:NAME, -lang:NAME, deps:PATH[:N],
-// rdeps:PATH[:N] (and their - forms), case:yes and word:yes.
+// rdeps:PATH[:N] (and their - forms), branch:NAME, changed:NAME,
+// -changed:NAME, case:yes and word:yes.
 // Regex queries are passed through untouched.
 
 message SearchResult {
@@ -46,6 +49,7 @@ message SearchResult {
   optional uint32 hops = 13;    // Import hops from the deps/rdeps anchor (graph-scoped searches only)
   uint32 file_hits = 14;        // Hits the search found in this file across all pages
   bool file_hits_capped = 15;   // The file may hold more hits than file_hits
+  optional string branch = 16;  // Branch layout: the branch whose folder holds the file (absent elsewhere)
 }
 
 enum MatchType {
