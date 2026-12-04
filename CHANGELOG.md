@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-04
+
+Branch folders: one server can index a base tree plus a folder of branch
+folders, each holding only the whole files that branch changed, and search
+the code as any branch sees it (`branch:NAME`, `branch:*` for every
+branch). Searches cover the base only unless they name a branch, and say
+so. Measured on a public stand-in of 50,000 branch folders over a
+302,000-file base. Without `[indexer.branches]` nothing changes, and the
+same-machine A/B found no metric slower.
+
+**Upgrading:** no index rebuild and no config change unless you add
+`[indexer.branches]`. `branches` is now an `fcs` command word: to search for
+it, use `fcs search branches`.
+
 ### Added
 
 - Branch folders: `[indexer.branches]` indexes a folder whose child folders
@@ -32,10 +46,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   16 s of one core.
   A file a branch deletes cannot be represented: the branch view shows the
   base's copy. See the book's [Branch folders](docs/book/src/guides/branches.md).
-
-**Upgrading:** no index rebuild and no config change unless you add
-`[indexer.branches]`. `branches` is now an `fcs` command word: to search for
-it, use `fcs search branches`.
 
 ## [0.23.0] - 2026-12-04
 
@@ -2441,7 +2451,8 @@ brew install protobuf
 cargo build --release
 ```
 
-[Unreleased]: https://github.com/jburrow/fast_code_search/compare/v0.23.0...HEAD
+[Unreleased]: https://github.com/jburrow/fast_code_search/compare/v0.24.0...HEAD
+[0.24.0]: https://github.com/jburrow/fast_code_search/compare/v0.23.0...v0.24.0
 [0.23.0]: https://github.com/jburrow/fast_code_search/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/jburrow/fast_code_search/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/jburrow/fast_code_search/compare/v0.20.0...v0.21.0
