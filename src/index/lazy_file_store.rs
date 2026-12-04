@@ -354,6 +354,13 @@ impl LazyFileStore {
         self.dirs.files_in(dir).to_vec()
     }
 
+    /// The folders directly in `dir` that hold indexed files (at any depth
+    /// below them), in no particular order. A branch layout's branches are
+    /// its root's subfolders.
+    pub fn subdirs(&self, dir: &Path) -> Vec<Arc<Path>> {
+        self.dirs.subdirs_of(dir).to_vec()
+    }
+
     /// Point `path` at `id` in the path map and the directory index.
     fn link(&mut self, path: Arc<Path>, id: u32) {
         match self.path_to_id.insert(path.clone(), id) {
@@ -526,6 +533,10 @@ impl DirIndex {
             node.subdirs.retain(|d| **d != *dir);
             dir = Arc::from(up);
         }
+    }
+
+    fn subdirs_of(&self, dir: &Path) -> &[Arc<Path>] {
+        self.nodes.get(dir).map(|n| &n.subdirs[..]).unwrap_or(&[])
     }
 
     fn files_in(&self, dir: &Path) -> &[u32] {

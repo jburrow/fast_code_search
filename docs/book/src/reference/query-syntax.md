@@ -20,6 +20,8 @@ included, is part of the text.
 | `lang:rust`, `-lang:py` | Only / never files of that language (by extension: `rs`/`rust`, `py`/`python`, `ts`, `js`, `go`, `java`, …). |
 | `rdeps:src/search/ranking.rs` | Only that file and the files that import it. See [Search by imports](#search-by-imports-deps-and-rdeps). |
 | `deps:app/main.py` | Only that file and the files it imports. |
+| `branch:feature-1234` | Only the code as that branch folder sees it: its files plus the base's files it does not replace. Needs a [branch layout](../guides/branches.md). |
+| `changed:feature-1234`, `-changed:feature-1234` | Only / never the files that branch folder holds. |
 | `case:yes` | Match case exactly (the default is case-insensitive). |
 | `word:yes` | Whole words only. |
 | `kind:call`, `-kind:attribute` | References only: keep / drop references of that kind (`call`, `type`, `value`, `attribute`). See [Reference kinds](#reference-kinds-kind). |

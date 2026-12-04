@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Branch folders: `[indexer.branches]` indexes a folder whose child folders
+  are branches of a base tree, each holding only the whole files the branch
+  changed or added. `branch:NAME` searches the code as NAME sees it (its
+  files, plus the base's files it does not replace), `changed:NAME` only its
+  files and `-changed:NAME` everything else; names can be globs
+  (`release-*`), and one that names no branch is an error. Every result from
+  a branch folder names its branch. The same filters are `branch` /
+  `changed` parameters on `/api/search`, MCP `search_code` and gRPC, and
+  `--branch` / `--changed` on `fcs search`; `fcs branches`,
+  `/api/branches` and MCP `list_branches` find branches by name, and the
+  web UI shows BRANCH and CHANGED boxes when the server has a layout.
+  Branch files are text only by default (`symbols = true` to change that)
+  and never import targets. The branch root is not watched; while `watch`
+  is on it is checked for changes every `rescan_secs` (default 300 s). On a
+  public stand-in of 50,000 branch folders (513,000 files) over a
+  302,000-file base, the build took 111 s on 4 vCPUs at a 4.0 GB peak,
+  searches stayed under 140 ms, and one check of the branch folders took
+  16 s of one core.
+  A file a branch deletes cannot be represented: the branch view shows the
+  base's copy. See the book's [Branch folders](docs/book/src/guides/branches.md).
+
+**Upgrading:** no index rebuild and no config change unless you add
+`[indexer.branches]`. `branches` is now an `fcs` command word: to search for
+it, use `fcs search branches`.
+
 ## [0.23.0] - 2026-12-04
 
 Editor and agent APIs: new REST endpoints for workspace symbol search and

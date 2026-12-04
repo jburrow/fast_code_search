@@ -5077,3 +5077,252 @@ fn test_symbol_names_rebuilt_off_the_write_lock() {
     engine.rebuild_symbol_names();
     assert!(!engine.finish_symbol_names_rebuild(Some(built)));
 }
+
+// ------------------------------------------------------------ branch layout
+
+/// main/ is the base; branches/ holds one folder per branch with only the
+/// whole files it changed (the worked example of the branch layout guide).
+fn branch_engine() -> (TempDir, SearchEngine) {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let files = [
+        (
+            "main/src/billing/tax.py",
+            "def rate():\n    pass\nTAX_RATE = 0.20\n",
+        ),
+        ("main/src/billing/invoice.py", "total = 10 * TAX_RATE\n"),
+        ("main/src/web/app.py", "from src.billing import tax\n"),
+        (
+            "branches/feature-1234/src/billing/tax.py",
+            "def rate():\n    pass\nTAX_RATE = 0.25\n",
+        ),
+        (
+            "branches/release-2026.11/src/billing/tax.py",
+            "TAX_RATE = 0.20\n",
+        ),
+        (
+            "branches/release-2026.11/src/billing/invoice.py",
+            "total = 10 * 1.2\n",
+        ),
+        (
+            "branches/bugfix-987/src/web/app.py",
+            "from src.web import routes\n",
+        ),
+        ("branches/bugfix-987/src/web/routes.py", "ROUTES = []\n"),
+        ("branches/stray.txt", "TAX_RATE in no branch\n"),
+    ];
+    for (rel, body) in files {
+        let p = root.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, body).unwrap();
+    }
+    let mut engine = SearchEngine::new();
+    engine.branches = Some(BranchLayout {
+        root: root.join("branches").into(),
+        base: Some(root.join("main").into()),
+        symbols: false,
+    });
+    engine.add_root_path(root.join("main"));
+    engine.add_root_path(root.join("branches"));
+    for (rel, _) in files {
+        engine.index_file(root.join(rel)).unwrap();
+    }
+    engine.resolve_imports();
+    engine.finalize();
+    (dir, engine)
+}
+
+/// The files a search's hits are in, as displayed, sorted.
+fn shown(engine: &SearchEngine, req: crate::search::SearchRequest) -> Result<Vec<String>, String> {
+    let outcome = engine.run(&req, SearchLimits::new(50))?;
+    let mut files: Vec<String> = outcome
+        .matches
+        .iter()
+        .map(|m| m.file_path.replace('\\', "/"))
+        .collect();
+    files.sort();
+    files.dedup();
+    Ok(files)
+}
+
+#[test]
+fn test_branch_views_overlay_the_base() {
+    let (_dir, engine) = branch_engine();
+    let q = |q: &str| shown(&engine, text(q));
+    assert_eq!(
+        q("TAX_RATE").unwrap(),
+        vec![
+            "branches/feature-1234/src/billing/tax.py",
+            "branches/release-2026.11/src/billing/tax.py",
+            "branches/stray.txt",
+            "main/src/billing/invoice.py",
+            "main/src/billing/tax.py",
+        ]
+    );
+    // The branch's tax.py replaces main's; main's invoice.py shows through.
+    assert_eq!(
+        q("TAX_RATE branch:feature-1234").unwrap(),
+        vec![
+            "branches/feature-1234/src/billing/tax.py",
+            "main/src/billing/invoice.py",
+        ]
+    );
+    // Both of main's files are replaced; the branch's invoice.py has no hit.
+    assert_eq!(
+        q("TAX_RATE branch:release-2026.11").unwrap(),
+        vec!["branches/release-2026.11/src/billing/tax.py"]
+    );
+    // A branch that changed neither file sees main's.
+    assert_eq!(
+        q("TAX_RATE branch:bugfix-987").unwrap(),
+        vec!["main/src/billing/invoice.py", "main/src/billing/tax.py"]
+    );
+    // Two views: main's tax.py is replaced in both, invoice.py in one.
+    assert_eq!(
+        q("TAX_RATE branch:feature-1234 branch:release-2026.11").unwrap(),
+        vec![
+            "branches/feature-1234/src/billing/tax.py",
+            "branches/release-2026.11/src/billing/tax.py",
+            "main/src/billing/invoice.py",
+        ]
+    );
+    // A glob is the union of the views it names.
+    assert_eq!(
+        q("TAX_RATE branch:*-1234").unwrap(),
+        q("TAX_RATE branch:feature-1234").unwrap()
+    );
+}
+
+#[test]
+fn test_changed_selects_only_branch_files() {
+    let (_dir, engine) = branch_engine();
+    let q = |q: &str| shown(&engine, text(q));
+    assert_eq!(
+        q("TAX_RATE changed:*").unwrap(),
+        vec![
+            "branches/feature-1234/src/billing/tax.py",
+            "branches/release-2026.11/src/billing/tax.py",
+        ]
+    );
+    assert_eq!(
+        q("TAX_RATE changed:release-*").unwrap(),
+        vec!["branches/release-2026.11/src/billing/tax.py"]
+    );
+    assert_eq!(
+        q("TAX_RATE -changed:feature-1234").unwrap(),
+        vec![
+            "branches/release-2026.11/src/billing/tax.py",
+            "branches/stray.txt",
+            "main/src/billing/invoice.py",
+            "main/src/billing/tax.py",
+        ]
+    );
+    // A regex is all pattern: the request's own field scopes it.
+    let mut req = text("TAX_RATE = 0\\.2");
+    req.mode = crate::search::SearchMode::Regex;
+    req.changed = vec!["*".to_string()];
+    assert_eq!(
+        shown(&engine, req).unwrap(),
+        vec![
+            "branches/feature-1234/src/billing/tax.py",
+            "branches/release-2026.11/src/billing/tax.py",
+        ]
+    );
+}
+
+#[test]
+fn test_branch_filters_that_name_nothing_are_errors() {
+    let (_dir, engine) = branch_engine();
+    let err = shown(&engine, text("TAX_RATE branch:nope")).unwrap_err();
+    assert!(err.contains("no branch matches `nope`"), "{err}");
+    let err = shown(&engine, text("TAX_RATE changed:zzz-*")).unwrap_err();
+    assert!(err.contains("no branch matches"), "{err}");
+    // Without a branch layout the filter cannot mean anything.
+    let (_d, plain) = graph_scope_engine();
+    let err = shown(&plain, text("Weight branch:main")).unwrap_err();
+    assert!(err.contains("needs a branch layout"), "{err}");
+    let mut req = text("TAX_RATE");
+    req.branch = vec!["-feature-1234".to_string()];
+    assert!(shown(&engine, req).is_err());
+}
+
+#[test]
+fn test_branch_files_are_text_only_and_never_import_targets() {
+    let (_dir, engine) = branch_engine();
+    let id = |rel: &str| {
+        engine
+            .file_store
+            .ids_under(&engine.branches.as_ref().unwrap().root)
+            .into_iter()
+            .chain(engine.file_store.live_ids())
+            .find(|&i| {
+                engine
+                    .file_store
+                    .get_path(i)
+                    .is_some_and(|p| p.ends_with(rel))
+            })
+            .unwrap()
+    };
+    let branch_tax = id("feature-1234/src/billing/tax.py");
+    let main_tax = id("main/src/billing/tax.py");
+    assert_eq!(
+        engine.branch_of(branch_tax),
+        Some(("feature-1234", Path::new("src/billing/tax.py")))
+    );
+    assert_eq!(engine.branch_of(main_tax), None);
+    // Symbols: main's definition only.
+    let mut req = text("rate");
+    req.mode = crate::search::SearchMode::Symbols;
+    assert_eq!(
+        shown(&engine, req).unwrap(),
+        vec!["main/src/billing/tax.py"]
+    );
+    // Main's import resolves to main's file, which the branch copies never
+    // shadow, and the branch files are not in the graph at all.
+    assert!(engine.dependency_index.path_of(branch_tax).is_none());
+    assert!(engine.dependency_index.path_of(main_tax).is_some());
+    let report = engine.check_invariants();
+    assert!(report.is_clean(), "{report:?}");
+}
+
+#[test]
+fn test_branch_table_follows_the_index() {
+    let (dir, mut engine) = branch_engine();
+    let names = |e: &SearchEngine| -> Vec<String> {
+        e.branch_table()
+            .unwrap()
+            .branches
+            .iter()
+            .map(|b| b.name.clone())
+            .collect()
+    };
+    assert_eq!(
+        names(&engine),
+        vec!["bugfix-987", "feature-1234", "release-2026.11"]
+    );
+    let root = dir.path().canonicalize().unwrap();
+    engine.remove_files_under(&root.join("branches/bugfix-987"));
+    assert_eq!(names(&engine), vec!["feature-1234", "release-2026.11"]);
+    let added = root.join("branches/Feature-X/src/billing/tax.py");
+    fs::create_dir_all(added.parent().unwrap()).unwrap();
+    fs::write(&added, "TAX_RATE = 0.3\n").unwrap();
+    engine.index_file(&added).unwrap();
+    // Names are kept exactly as the folders are named.
+    assert_eq!(
+        names(&engine),
+        vec!["Feature-X", "feature-1234", "release-2026.11"]
+    );
+    let listed = crate::web::list_branches(
+        &engine,
+        &crate::web::BranchesQuery {
+            q: "feature".to_string(),
+            offset: 0,
+            limit: Some(1),
+        },
+    )
+    .unwrap();
+    assert_eq!(listed.total, 2);
+    assert_eq!(listed.branches.len(), 1);
+    assert!(listed.has_more);
+    assert_eq!(listed.branch_count, 3);
+}

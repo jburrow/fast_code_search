@@ -170,6 +170,7 @@ impl SearchEngine {
         // each about a fifth of a load at 302,000 files: build them at once.
         let symbols = std::mem::take(&mut persisted.symbols);
         let file_store = &self.file_store;
+        let branches = self.branches.as_ref();
         let dependency_index = &mut self.dependency_index;
         let (symbol_cache, ()) = rayon::join(
             || {
@@ -180,7 +181,8 @@ impl SearchEngine {
             || {
                 dependency_index.register_canonical_files(
                     ids.iter()
-                        .filter_map(|&id| Some((id, file_store.shared_path(id)?.clone()))),
+                        .filter_map(|&id| Some((id, file_store.shared_path(id)?.clone())))
+                        .filter(|(_, p)| !branches.is_some_and(|b| b.text_only(p))),
                 )
             },
         );
@@ -255,13 +257,15 @@ impl SearchEngine {
         // Re-register all files for import resolution
         for file_id in 0..total_files as u32 {
             if let Some(path) = self.file_store.shared_path(file_id) {
-                self.dependency_index
-                    .register_canonical_file(file_id, path.clone());
+                if self.in_import_graph(path) {
+                    self.dependency_index
+                        .register_canonical_file(file_id, path.clone());
+                }
             }
         }
 
         let file_store = &self.file_store;
-        let enable_symbols = self.enable_symbols;
+        let parser = self.file_parser();
 
         progress_callback(0, total_files);
 
@@ -280,7 +284,7 @@ impl SearchEngine {
                         had_content = true;
 
                         // Skip tree-sitter extraction when symbols are disabled
-                        if enable_symbols {
+                        if parser.symbols_for(&path) {
                             // Skip files that are unsafe for tree-sitter parsing
                             if let Some(reason) = crate::utils::content_safety_check(&content) {
                                 tracing::debug!(

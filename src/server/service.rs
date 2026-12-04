@@ -159,6 +159,8 @@ impl CodeSearch for CodeSearchService {
             path_matches: 0,
             deps: req.deps,
             rdeps: req.rdeps,
+            branch: req.branch,
+            changed: req.changed,
         };
         let max_results = request.page_size(&self.search_settings);
         let limits = request
@@ -214,10 +216,15 @@ impl CodeSearch for CodeSearchService {
                 .run(&request, limits)
                 .map_err(Status::invalid_argument)?;
             probe.searched(&outcome.info, outcome.matches.len());
-            let hops: Vec<Option<u32>> = outcome
+            let hops: Vec<(Option<u32>, Option<String>)> = outcome
                 .matches
                 .iter()
-                .map(|m| outcome.scope.as_ref().and_then(|s| s.hops(m.file_id)))
+                .map(|m| {
+                    (
+                        outcome.scope.as_ref().and_then(|s| s.hops(m.file_id)),
+                        engine.branch_of(m.file_id).map(|(b, _)| b.to_string()),
+                    )
+                })
                 .collect();
             let scope_files = outcome.scope.as_ref().and_then(|s| s.file_count());
             Ok::<_, Status>((
@@ -233,7 +240,7 @@ impl CodeSearch for CodeSearchService {
 
         // Spawn a task to stream results
         tokio::spawn(async move {
-            for (m, hops) in matches {
+            for (m, (hops, branch)) in matches {
                 let match_type = if m.is_reference {
                     MatchType::SymbolReference
                 } else if m.is_symbol {
@@ -258,6 +265,7 @@ impl CodeSearch for CodeSearchService {
                     file_hits: m.file_hits,
                     file_hits_capped: m.file_hits_capped,
                     hops,
+                    branch,
                 };
 
                 if tx.send(Ok(result)).await.is_err() {
@@ -347,6 +355,7 @@ impl CodeSearch for CodeSearchService {
 
             let mut files_indexed = 0i32;
             let mut total_size = 0u64;
+            let branches = indexer_config.branch_layout();
             for chunk in files.chunks(indexer_config.batch_size.max(1)) {
                 // Phase 1 (parallel, no lock): read + trigrams + symbols.
                 let pre: Vec<PreIndexedFile> = chunk
@@ -357,10 +366,11 @@ impl CodeSearch for CodeSearchService {
                             indexer_config.transcode_non_utf8,
                             indexer_config.max_file_size,
                         )?;
-                        Some(PreIndexedFile::from_partial(
-                            partial,
-                            indexer_config.enable_symbols,
-                        ))
+                        let symbols = indexer_config.enable_symbols
+                            && !branches
+                                .as_ref()
+                                .is_some_and(|b| b.text_only(&partial.path));
+                        Some(PreIndexedFile::from_partial(partial, symbols))
                     })
                     .collect();
                 total_size += pre.iter().map(|p| p.size).sum::<u64>();

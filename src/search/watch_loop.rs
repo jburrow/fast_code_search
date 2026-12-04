@@ -47,11 +47,73 @@ pub struct WatchLoopConfig {
 }
 
 /// Start watching the configured index paths with the configured excludes.
+/// The branch root, if any, is left out: it is rescanned on a timer (see
+/// [`BranchRescan`]).
 pub fn start_watcher(indexer: &IndexerConfig) -> Result<FileWatcher> {
     FileWatcher::new(WatcherConfig {
         paths: indexer.paths.iter().map(PathBuf::from).collect(),
         exclude_patterns: indexer.exclude_patterns.clone(),
+        skip: indexer
+            .branch_layout()
+            .map(|b| b.root.to_path_buf())
+            .into_iter()
+            .collect(),
     })
+}
+
+/// The timed rescan of the branch root, which is not watched: a watch per
+/// branch folder (hundreds of thousands of them) would exhaust the OS
+/// limit. Each rescan reconciles the whole branch root with the disk, as a
+/// lost-events rescan does: new and changed files (by size and mtime) are
+/// indexed and vanished ones dropped.
+///
+/// The first rescan is due one interval after the startup build or
+/// reconcile finishes: one during the build would find every file not
+/// indexed yet and index it a second time (measured: 401,000 of 540,000
+/// files on the stand-in).
+struct BranchRescan {
+    root: PathBuf,
+    every: Duration,
+    next: Instant,
+    /// Whether the startup build has finished and rescans are scheduled.
+    armed: bool,
+}
+
+impl BranchRescan {
+    fn new(indexer: &IndexerConfig) -> Option<Self> {
+        let secs = indexer.branches.as_ref()?.rescan_secs;
+        let root = indexer.branch_layout()?.root.to_path_buf();
+        (secs > 0).then(|| {
+            let every = Duration::from_secs(secs);
+            Self {
+                root,
+                every,
+                next: Instant::now(),
+                armed: false,
+            }
+        })
+    }
+
+    /// The branch root, when a rescan is due (and the next one scheduled).
+    /// `built` says whether the startup build has finished; it is asked
+    /// only while waiting for that.
+    fn take_due(&mut self, now: Instant, built: impl FnOnce() -> bool) -> Option<PathBuf> {
+        if now < self.next {
+            return None;
+        }
+        if !self.armed {
+            self.armed = built();
+            self.next = now
+                + if self.armed {
+                    self.every
+                } else {
+                    Duration::from_secs(1)
+                };
+            return None;
+        }
+        self.next = now + self.every;
+        Some(self.root.clone())
+    }
 }
 
 /// Run the watch loop on the calling thread until `shutdown` is set.
@@ -75,6 +137,7 @@ pub fn run(mut watcher: FileWatcher, cfg: WatchLoopConfig) {
     let mut updates_since_save: usize = 0;
     // A burst whose apply panicked, to try once more (see `PANIC_RETRY`).
     let mut after_panic: Option<(Vec<FileChange>, Instant)> = None;
+    let mut branch_rescan = BranchRescan::new(&cfg.indexer);
     loop {
         if cfg.shutdown.load(Ordering::Acquire) {
             info!("File watcher stopping for shutdown");
@@ -86,6 +149,7 @@ pub fn run(mut watcher: FileWatcher, cfg: WatchLoopConfig) {
         let wait = [
             read_failures.next_due(),
             after_panic.as_ref().map(|(_, at)| *at),
+            branch_rescan.as_ref().map(|b| b.next),
         ]
         .into_iter()
         .flatten()
@@ -108,6 +172,20 @@ pub fn run(mut watcher: FileWatcher, cfg: WatchLoopConfig) {
             applying.fetch_add(count_new(&mut seen, change), Ordering::AcqRel);
         }
         changes.extend(rescan);
+        // The branch folders, on their timer.
+        let mut branch_rescan_started = None;
+        if let Some(root) = branch_rescan.as_mut().and_then(|b| {
+            b.take_due(Instant::now(), || {
+                read_engine(&cfg.engine, |e| !e.building && e.synced_at_ms.is_some())
+                    .unwrap_or(false)
+            })
+        }) {
+            debug!(root = %root.display(), "Rescanning the branch folders");
+            branch_rescan_started = Some(Instant::now());
+            let change = FileChange::Modified(root);
+            applying.fetch_add(count_new(&mut seen, &change), Ordering::AcqRel);
+            changes.push(change);
+        }
         // Files the scrub found out of step with the disk.
         let requeued: Vec<PathBuf> = read_engine(&cfg.engine, |e| {
             std::mem::take(
@@ -172,6 +250,15 @@ pub fn run(mut watcher: FileWatcher, cfg: WatchLoopConfig) {
             }
         }
         let report = apply_burst(&cfg.engine, &changes, &cfg.indexer);
+        if let (Some(started), Some(r)) = (branch_rescan_started, &report) {
+            info!(
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                indexed = r.outcome.indexed,
+                removed = r.outcome.removed,
+                other_changes = changes.len() - 1,
+                "Branch folders rescanned"
+            );
+        }
         // Already cleared, unless planning panicked before it took over the
         // count of the gathered events.
         applying.store(0, Ordering::Release);

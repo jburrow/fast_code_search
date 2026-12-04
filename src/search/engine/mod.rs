@@ -15,6 +15,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::{Path, PathBuf};
 use tracing::warn;
 
+mod branches;
 mod freshness;
 mod impact;
 mod invariants;
@@ -29,6 +30,7 @@ mod symbol_find;
 mod symbol_names;
 mod text;
 
+pub use branches::{Branch, BranchLayout, BranchSelection, BranchTable};
 pub use freshness::{
     unix_now_ms, FolderProblems, IndexFreshness, PathFreshness, ReadFailures, WatchBacklog,
     MAX_READ_ATTEMPTS,
@@ -1000,11 +1002,12 @@ pub struct PreIndexedFile {
 /// How the engine reads and parses a file, copied out of the engine so
 /// files can be parsed without holding its lock (see
 /// [`SearchEngine::install_parsed`]).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct FileParser {
     transcode_non_utf8: bool,
     max_file_size: u64,
     enable_symbols: bool,
+    branches: Option<BranchLayout>,
 }
 
 impl FileParser {
@@ -1020,8 +1023,17 @@ impl FileParser {
     pub fn parse_checked(&self, path: &Path) -> std::io::Result<Option<PreIndexedFile>> {
         Ok(
             PartialIndexedFile::process_checked(path, self.transcode_non_utf8, self.max_file_size)?
-                .map(|(partial, _)| PreIndexedFile::from_partial(partial, self.enable_symbols)),
+                .map(|(partial, _)| {
+                    let symbols = self.symbols_for(&partial.path);
+                    PreIndexedFile::from_partial(partial, symbols)
+                }),
         )
+    }
+
+    /// Whether a file at `path` is parsed for symbols, references and
+    /// imports (see [`SearchEngine::symbols_for`]).
+    pub fn symbols_for(&self, path: &Path) -> bool {
+        self.enable_symbols && !self.branches.as_ref().is_some_and(|b| b.text_only(path))
     }
 }
 
@@ -1451,6 +1463,11 @@ pub struct SearchEngine {
     generation: u64,
     /// Whether tree-sitter symbol extraction is enabled (default: true)
     pub enable_symbols: bool,
+    /// The branch layout, if one is configured (see [`BranchLayout`]).
+    pub branches: Option<BranchLayout>,
+    /// The branch table of the current generation (see
+    /// [`Self::branch_table`]).
+    branch_table: std::sync::Mutex<Option<std::sync::Arc<BranchTable>>>,
     /// Whether non-UTF-8 files are transcoded during single-file indexing (default: true)
     pub transcode_non_utf8: bool,
     /// Maximum file size (bytes) accepted during single-file indexing (default 10MB)
@@ -1511,6 +1528,8 @@ impl SearchEngine {
             regex_cache: std::sync::Mutex::new(RegexCache::new(64)),
             generation: 0,
             enable_symbols: true,
+            branches: None,
+            branch_table: Default::default(),
             transcode_non_utf8: true,
             max_file_size: PartialIndexedFile::DEFAULT_MAX_FILE_SIZE,
             root_paths: Vec::new(),
@@ -1530,6 +1549,7 @@ impl SearchEngine {
     pub fn empty_with_settings(&self) -> Self {
         let mut fresh = Self::new();
         fresh.enable_symbols = self.enable_symbols;
+        fresh.branches = self.branches.clone();
         fresh.transcode_non_utf8 = self.transcode_non_utf8;
         fresh.max_file_size = self.max_file_size;
         fresh.show_root_name = self.show_root_name;
@@ -1679,7 +1699,8 @@ impl SearchEngine {
 
         // Phase 2: tree-sitter symbol/import extraction with panic protection
         // (from_partial wraps tree-sitter in catch_unwind).
-        let pre = PreIndexedFile::from_partial(partial, self.enable_symbols);
+        let symbols = self.symbols_for(path);
+        let pre = PreIndexedFile::from_partial(partial, symbols);
 
         // Merge into the engine: registers the file and adds trigrams/symbols/imports.
         self.index_batch(vec![pre]);
@@ -1708,14 +1729,9 @@ impl SearchEngine {
         if !reread.is_empty() {
             // Read under the lock, so nothing the watcher does can slip in
             // between; a file that changes yet again is merged as read.
-            let transcode = self.transcode_non_utf8;
-            let max_size = self.max_file_size;
-            let symbols = self.enable_symbols;
-            let fresh: Vec<PreIndexedFile> = reread
-                .par_iter()
-                .filter_map(|p| PartialIndexedFile::process(p, transcode, max_size))
-                .map(|(partial, _)| PreIndexedFile::from_partial(partial, symbols))
-                .collect();
+            let parser = self.file_parser();
+            let fresh: Vec<PreIndexedFile> =
+                reread.par_iter().filter_map(|p| parser.parse(p)).collect();
             count += self.merge_batch(fresh);
         }
         count
@@ -1761,8 +1777,10 @@ impl SearchEngine {
             // Register file in dependency index under the store's canonical
             // path (no realpath walk per file).
             if let Some(canonical) = self.file_store.shared_path(file_id).cloned() {
-                self.dependency_index
-                    .register_canonical_file(file_id, canonical);
+                if self.in_import_graph(&canonical) {
+                    self.dependency_index
+                        .register_canonical_file(file_id, canonical);
+                }
             }
             if !dependents.is_empty() {
                 self.dependency_index
@@ -1960,10 +1978,10 @@ impl SearchEngine {
 
     /// Parse `id`'s imports from its indexed content.
     fn extract_import_specs(&self, id: u32) -> Option<(std::sync::Arc<Path>, Vec<String>)> {
-        if !self.enable_symbols {
+        let path = self.file_store.shared_path(id)?.clone();
+        if !self.symbols_for(&path) {
             return None;
         }
-        let path = self.file_store.shared_path(id)?.clone();
         let file = self.file_store.get(id)?;
         let content = file.as_str().ok()?;
         let specs = crate::symbols::SymbolExtractor::new_for_source(&path, Some(&content))
@@ -2544,6 +2562,7 @@ impl SearchEngine {
             transcode_non_utf8: self.transcode_non_utf8,
             max_file_size: self.max_file_size,
             enable_symbols: self.enable_symbols,
+            branches: self.branches.clone(),
         }
     }
 
@@ -2677,7 +2696,8 @@ impl SearchEngine {
                     return Ok(());
                 }
             };
-        let mut pre = PreIndexedFile::from_partial(partial, self.enable_symbols);
+        let symbols = self.symbols_for(path);
+        let mut pre = PreIndexedFile::from_partial(partial, symbols);
 
         // Refresh the store entry so the stale mapping + caches are discarded,
         // then re-register and re-index under the same id.
@@ -2723,7 +2743,9 @@ impl SearchEngine {
         self.set_indexed_meta(id, pre.mtime, pre.size, pre.racy);
         self.note_added_file(path);
         if let Some(canonical) = self.file_store.shared_path(id).cloned() {
-            self.dependency_index.register_canonical_file(id, canonical);
+            if self.in_import_graph(&canonical) {
+                self.dependency_index.register_canonical_file(id, canonical);
+            }
         }
         if !dependents.is_empty() {
             self.dependency_index

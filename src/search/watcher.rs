@@ -53,6 +53,10 @@ pub struct WatcherConfig {
     pub paths: Vec<PathBuf>,
     /// Glob patterns to exclude
     pub exclude_patterns: Vec<String>,
+    /// Folders never watched, nor anything under them, even inside a
+    /// watched path: the branch root, which is rescanned on a timer
+    /// instead (a watch per branch folder would exhaust the OS limit).
+    pub skip: Vec<PathBuf>,
 }
 
 impl Default for WatcherConfig {
@@ -64,6 +68,7 @@ impl Default for WatcherConfig {
                 "**/target/**".to_string(),
                 "**/.git/**".to_string(),
             ],
+            skip: Vec::new(),
         }
     }
 }
@@ -92,6 +97,13 @@ pub struct FileWatcher {
     in_queue: Arc<Mutex<QueuedPaths>>,
     /// Folders that could not be watched; see [`Self::unwatched_folders`].
     unwatched: Arc<FolderProblems>,
+    /// Folders never watched; see [`WatcherConfig::skip`].
+    skip: Arc<[PathBuf]>,
+}
+
+/// Is `path` in (or is it) one of the `skip` folders?
+fn is_skipped(skip: &[PathBuf], path: &Path) -> bool {
+    skip.iter().any(|s| path.starts_with(s))
 }
 
 /// The paths named by queued events, with how many events name each.
@@ -126,6 +138,7 @@ fn watch_tree(
     watcher: &mut RecommendedWatcher,
     root: &Path,
     filter: &PathFilter,
+    skip: &[PathBuf],
     unwatched: &FolderProblems,
 ) -> (usize, usize) {
     unwatched.forget_under(root);
@@ -135,7 +148,9 @@ fn watch_tree(
         .follow_links(false)
         .into_iter()
         .filter_entry(|e| {
-            e.depth() == 0 || !e.file_type().is_dir() || !dir_is_excluded(filter, e.path())
+            e.depth() == 0
+                || !e.file_type().is_dir()
+                || !(dir_is_excluded(filter, e.path()) || skip.iter().any(|s| s == e.path()))
         });
     for entry in walker {
         let entry = match entry {
@@ -205,6 +220,8 @@ impl FileWatcher {
         let in_queue = Arc::new(Mutex::new(QueuedPaths::new()));
         let handler_in_queue = Arc::clone(&in_queue);
         let unwatched = Arc::new(FolderProblems::default());
+        let skip: Arc<[PathBuf]> = config.skip.clone().into();
+        let handler_skip = Arc::clone(&skip);
         let mut last_error_rescan: Option<Instant> = None;
         let mut watcher = notify::recommended_watcher(move |result: notify::Result<Event>| {
             match result {
@@ -224,7 +241,10 @@ impl FileWatcher {
                         warn!("File watcher lost events; the watched paths will be rescanned");
                         handler_rescan.store(true, Ordering::Release);
                     }
-                    for change in hints_for(&event, &handler_exclude) {
+                    for change in hints_for(&event, &handler_exclude)
+                        .into_iter()
+                        .filter(|c| !c.paths().iter().all(|p| is_skipped(&handler_skip, p)))
+                    {
                         let paths: Vec<PathBuf> = change.paths().into_iter().cloned().collect();
                         // Sent and counted under the lock, so the receiver
                         // never takes it off the count before it is on it.
@@ -282,9 +302,14 @@ impl FileWatcher {
         let mut watch_errors = 0usize;
         let mut roots = Vec::new();
         for path in &config.paths {
+            if is_skipped(&skip, path) {
+                info!(path = %path.display(), "Not watching (rescanned on a timer instead)");
+                continue;
+            }
             if path.exists() {
                 if per_directory {
-                    let (ok, failed) = watch_tree(&mut watcher, path, &exclude_filter, &unwatched);
+                    let (ok, failed) =
+                        watch_tree(&mut watcher, path, &exclude_filter, &skip, &unwatched);
                     if ok > 0 {
                         info!(
                             path = %path.display(),
@@ -352,6 +377,7 @@ impl FileWatcher {
             queued,
             in_queue,
             unwatched,
+            skip,
         })
     }
 
@@ -366,13 +392,18 @@ impl FileWatcher {
     /// watched tree) and everything under it is watched. A no-op where roots
     /// are watched recursively, or when `dir` is excluded.
     pub fn ensure_watched(&mut self, dir: &Path) {
-        if !self.per_directory || !dir.is_dir() || dir_is_excluded(&self.exclude_filter, dir) {
+        if !self.per_directory
+            || !dir.is_dir()
+            || dir_is_excluded(&self.exclude_filter, dir)
+            || is_skipped(&self.skip, dir)
+        {
             return;
         }
         let (watched, failed) = watch_tree(
             &mut self.watcher,
             dir,
             &self.exclude_filter,
+            &self.skip,
             &self.unwatched,
         );
         debug!(path = %dir.display(), watched, failed, "Added watches for new directory");
@@ -539,6 +570,7 @@ mod tests {
         let watcher = FileWatcher::new(WatcherConfig {
             paths: vec![root.clone()],
             exclude_patterns: Vec::new(),
+            skip: Vec::new(),
         })
         .unwrap();
         let queued = watcher.queued_counter();
@@ -606,6 +638,7 @@ mod unwatched_folder_tests {
         let watcher = FileWatcher::new(WatcherConfig {
             paths: vec![root.clone()],
             exclude_patterns: vec![],
+            skip: Vec::new(),
         });
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
         let watcher = watcher.unwrap();

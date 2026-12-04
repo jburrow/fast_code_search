@@ -25,6 +25,8 @@ pub struct Vocab {
     pub start_line: &'static str,
     /// The way to read a file.
     pub read_file: &'static str,
+    /// How to ask for the next page of a list, before its offset.
+    pub offset: &'static str,
 }
 
 /// Spelling for MCP tool results.
@@ -32,6 +34,7 @@ pub const MCP: Vocab = Vocab {
     limit: "limit",
     start_line: "start_line=",
     read_file: "read_file",
+    offset: "call again with offset=",
 };
 
 /// Spelling for `fcs` output.
@@ -39,6 +42,7 @@ pub const CLI: Vocab = Vocab {
     limit: "--limit",
     start_line: "--start ",
     read_file: "fcs read",
+    offset: "run again with --offset",
 };
 
 // ------------------------------------------------------------------ read
@@ -550,6 +554,55 @@ pub fn index_status(st: &super::api::StatusResponse, now_ms: u64, v: Vocab) -> S
     }
     for p in &st.paths {
         let _ = writeln!(out, "{}: {}", p.path, p.state.describe());
+    }
+    out
+}
+
+/// The branches of a branch layout (MCP list_branches, `fcs branches`).
+pub fn branches(r: &super::api::BranchesResponse, query: &str, v: Vocab) -> String {
+    let mut out = String::new();
+    let Some(layout) = &r.layout else {
+        let _ = writeln!(
+            out,
+            "No branch layout is configured ([indexer.branches] in the server's config)."
+        );
+        return out;
+    };
+    let _ = writeln!(
+        out,
+        "{} branches in {} ({} files{}){}.",
+        r.branch_count,
+        layout.root,
+        r.branch_files,
+        if layout.symbols { "" } else { ", text only" },
+        layout
+            .base
+            .as_ref()
+            .map(|b| format!(", branching from {b}"))
+            .unwrap_or_default()
+    );
+    if !query.trim().is_empty() {
+        let _ = writeln!(out, "{} match {:?}.", r.total, query.trim());
+    }
+    for b in &r.branches {
+        let _ = writeln!(
+            out,
+            "{}  ({} file{})",
+            b.name,
+            b.files,
+            if b.files == 1 { "" } else { "s" }
+        );
+    }
+    if r.has_more {
+        let next = r.offset + r.branches.len();
+        let _ = writeln!(
+            out,
+            "Showing {}-{} of {}; more exist: {}{next}.",
+            r.offset + 1,
+            next,
+            r.total,
+            v.offset
+        );
     }
     out
 }

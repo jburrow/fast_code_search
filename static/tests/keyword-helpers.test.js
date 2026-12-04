@@ -769,3 +769,12 @@ test('historyWith: a settled query that keeps being edited is replaced, not stac
     // An Enter-recorded query (replace = null) is never replaced.
     assert.deepStrictEqual(H.historyWith(['Trigr'], 'TrigramIndex', null, 50), ['TrigramIndex', 'Trigr']);
 });
+
+test('scopeLabel: branch filters read as branches', () => {
+    const l = H.scopeLabel({ scope: { filters: ['branch:feature-1234'], files: null, unresolved_local: 0 } });
+    assert.equal(l.text, 'Scoped by branch');
+    assert.match(l.title, /as branch feature-1234 sees it/);
+    const c = H.scopeLabel({ scope: { filters: ['changed:release-* (3 branches)'], files: 7, unresolved_local: 0 } });
+    assert.equal(c.text, 'In 7 files by branch');
+    assert.match(c.title, /files changed on release-\* \(3 branches\)/);
+});

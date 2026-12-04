@@ -8,7 +8,7 @@
 use super::SearchEngine;
 use crate::dependencies::graph::Direction;
 use crate::dependencies::scope::has_import_graph;
-use crate::search::query_syntax::{GraphDirection, GraphFilter};
+use crate::search::query_syntax::{BranchFilter, GraphDirection, GraphFilter};
 use roaring::RoaringBitmap;
 use rustc_hash::FxHashMap;
 use std::path::Path;
@@ -61,6 +61,20 @@ impl GraphScope {
             .map_or(1.0, |h| 1.0 / (1.0 + 0.15 * f64::from(h)))
     }
 
+    /// Narrow the scope to a branch selection (see
+    /// [`SearchEngine::branch_selection`]): its `changed:` files intersect
+    /// the graph's, and what it leaves out is left out.
+    pub fn add_branches(&mut self, branches: super::BranchSelection) {
+        if let Some(b) = branches.include {
+            self.include = Some(match self.include.take() {
+                Some(g) => g & b,
+                None => b,
+            });
+        }
+        self.exclude |= branches.exclude;
+        self.filters.extend(branches.shown);
+    }
+
     /// Files in the scope, when it has a positive filter.
     pub fn file_count(&self) -> Option<usize> {
         self.include
@@ -78,14 +92,31 @@ impl SearchEngine {
         parsed: &crate::search::query_syntax::ParsedQuery,
         limits: super::SearchLimits,
     ) -> anyhow::Result<super::SearchLimits> {
-        if parsed.graph.is_empty() || limits.scope.is_some() {
+        if (parsed.graph.is_empty() && parsed.branches.is_empty()) || limits.scope.is_some() {
             return Ok(limits);
         }
         let scope = self
-            .graph_scope(&parsed.graph)
+            .search_scope(&parsed.graph, &parsed.branches)
             .map_err(anyhow::Error::msg)?
             .map(std::sync::Arc::new);
         Ok(limits.with_scope(scope))
+    }
+
+    /// The scope of a search's graph and branch filters together, or
+    /// `None` when it has neither.
+    pub fn search_scope(
+        &self,
+        graph: &[GraphFilter],
+        branches: &[BranchFilter],
+    ) -> Result<Option<GraphScope>, String> {
+        let mut scope = self.graph_scope(graph)?;
+        if !branches.is_empty() {
+            let selection = self.branch_selection(branches)?;
+            scope
+                .get_or_insert_with(GraphScope::default)
+                .add_branches(selection);
+        }
+        Ok(scope)
     }
 
     /// The scope for `filters`, or `None` when there are none. An anchor

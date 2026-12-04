@@ -239,7 +239,9 @@ fn tool_definitions(m: &crate::config::McpConfig) -> Value {
              quotes and a leading - are part of the text. Operators: file:PATTERN, -file:PATTERN, \
              lang:rust, case:yes, word:yes. deps / rdeps limit the search to a file and what it \
              imports / what imports it (Rust, Python, JS/TS), e.g. rdeps=src/a.rs:2 finds uses \
-             among the code that could break when a.rs changes. mode: text (default), regex (a Rust regex matched \
+             among the code that could break when a.rs changes. With a branch layout, \
+             branch=NAME searches the repository as that branch sees it and changed=NAME only \
+             the files the branch changed (list_branches names them). mode: text (default), regex (a Rust regex matched \
              per line), symbols (definitions only) or references (call sites and type mentions \
              of an identifier; kind:call, kind:type, kind:value or kind:attribute keeps one \
              kind, -kind:attribute drops one, and each hit says its kind). Text ignores case and regex does not, unless case_sensitive is \
@@ -262,7 +264,9 @@ fn tool_definitions(m: &crate::config::McpConfig) -> Value {
                     "context": {"type": "integer", "minimum": 0, "maximum": m.max_context_lines, "default": 0, "description": "Lines of context around each match."},
                     "case_sensitive": {"type": "boolean", "description": "Match case exactly (true) or ignore it (false). Default: text ignores case, regex matches it."},
                     "deps": {"type": "string", "description": "Only search these files and what they import: semicolon-separated PATH[:N] (N import hops, default 1; * for any distance). A leading - leaves those files out."},
-                    "rdeps": {"type": "string", "description": "Only search these files and the files that import them (change impact): same form as deps."}
+                    "rdeps": {"type": "string", "description": "Only search these files and the files that import them (change impact): same form as deps."},
+                    "branch": {"type": "string", "description": "Branch layout only (see list_branches): search the repository as these branches see it, semicolon-separated names or globs: each branch's own files plus the base's files at paths it does not hold. Same as branch:NAME in the query."},
+                    "changed": {"type": "string", "description": "Branch layout only: search only these branches' own files (semicolon-separated names or globs; a leading - leaves them out). Same as changed:NAME in the query."}
                 },
                 "required": ["query"]
             }),
@@ -382,6 +386,24 @@ fn tool_definitions(m: &crate::config::McpConfig) -> Value {
             }),
         ),
         tool(
+            "list_branches",
+            "List branches",
+            "With a branch layout (a folder whose child folders are branches of a base \
+             tree, each holding only the files it changed): the branches, by name, with how \
+             many files each holds. `query` is a glob over names (release-*) or text a name \
+             contains. Paged: the result says the offset for the next page. Pass the names \
+             to search_code's branch or changed."
+                .to_string(),
+            json!({
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "A glob over branch names, or text a name contains (ignoring case). Empty: all."},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": api::MAX_BRANCH_PAGE, "default": api::DEFAULT_BRANCH_PAGE, "description": "Branches to return."},
+                    "offset": {"type": "integer", "minimum": 0, "default": 0, "description": "Skip this many branches (the result says the next offset)."}
+                }
+            }),
+        ),
+        tool(
             "index_status",
             "Index status",
             "How current the index is: when it last synced with the files on disk and \
@@ -410,6 +432,7 @@ async fn call_tool(state: &WebState, name: &str, args: Value) -> ToolResult {
         "import_path" => import_path(state, parse(args)?).await,
         "dependency_overview" => dependency_overview(state, parse(args)?).await,
         "index_status" => index_status(state, parse(args)?).await,
+        "list_branches" => list_branches(state, parse(args)?).await,
         _ => Err(ToolError::Unknown),
     }
 }
@@ -458,6 +481,10 @@ struct SearchArgs {
     deps: String,
     #[serde(default)]
     rdeps: String,
+    #[serde(default)]
+    branch: String,
+    #[serde(default)]
+    changed: String,
 }
 
 async fn search_code(state: &WebState, a: SearchArgs) -> ToolResult {
@@ -492,6 +519,8 @@ async fn search_code(state: &WebState, a: SearchArgs) -> ToolResult {
         "files": m.file_matches,
         "deps": a.deps,
         "rdeps": a.rdeps,
+        "branch": a.branch,
+        "changed": a.changed,
     });
     if let Some(c) = a.case_sensitive {
         params["case"] = json!(c);
@@ -663,6 +692,26 @@ async fn index_status(state: &WebState, a: StatusArgs) -> ToolResult {
         crate::search::unix_now_ms(),
         tool_text::MCP,
     ))
+}
+
+// ----------------------------------------------------------- list_branches
+
+#[derive(serde::Deserialize)]
+struct BranchArgs {
+    #[serde(default)]
+    query: String,
+    limit: Option<usize>,
+    #[serde(default)]
+    offset: usize,
+}
+
+async fn list_branches(state: &WebState, a: BranchArgs) -> ToolResult {
+    let mut q = json!({ "q": a.query, "offset": a.offset });
+    if let Some(n) = a.limit {
+        q["limit"] = json!(n);
+    }
+    let Json(r) = api::branches_handler(State(state.clone()), query(q)?).await?;
+    Ok(tool_text::branches(&r, &a.query, tool_text::MCP))
 }
 
 // --------------------------------------------------------------- read_file

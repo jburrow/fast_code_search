@@ -317,6 +317,7 @@ mod tests {
             context_lines: None,
             context_start_line: None,
             hops: None,
+            branch: None,
         }
     }
 

@@ -8,6 +8,7 @@
 //! [`SearchRequest`] and call [`SearchEngine::run`]; only the transport
 //! (JSON, protobuf, terminal) differs.
 
+use crate::search::query_syntax::{BranchFilter, BranchView};
 use crate::search::{
     parse_query, regex_pattern_with_case, GraphDirection, GraphFilter, GraphScope, PathQuery,
     PathSearch, RankMode, SearchEngine, SearchLimit, SearchLimits, SearchMatch, SearchRankingInfo,
@@ -88,6 +89,11 @@ pub struct SearchRequest {
     /// scope a regex search (whose query is all pattern).
     pub deps: Vec<String>,
     pub rdeps: Vec<String>,
+    /// Branch filters as names or globs: the same as `branch:` /
+    /// `changed:` in the query (a leading `-` on a `changed` entry leaves
+    /// those files out), and the only way to scope a regex search.
+    pub branch: Vec<String>,
+    pub changed: Vec<String>,
 }
 
 /// What a search found.
@@ -160,7 +166,7 @@ impl SearchEngine {
             && !req.query.trim().is_empty()
         {
             return Err(format!(
-                "{:?} holds only filters (file:, lang:, case:, word:, deps:…) and no text to find; \
+                "{:?} holds only filters (file:, lang:, case:, word:, deps:, branch:…) and no text to find; \
                  add the text, or search with a regex to find the filter text itself",
                 req.query.trim()
             ));
@@ -178,7 +184,14 @@ impl SearchEngine {
         };
         graph.extend(request_graph_filters(&req.deps, GraphDirection::Deps));
         graph.extend(request_graph_filters(&req.rdeps, GraphDirection::Rdeps));
-        let scope = self.graph_scope(&graph)?.map(Arc::new);
+        let mut branches = if req.mode == SearchMode::Regex {
+            Vec::new()
+        } else {
+            std::mem::take(&mut parsed.branches)
+        };
+        branches.extend(request_branch_filters(&req.branch, BranchView::Overlay)?);
+        branches.extend(request_branch_filters(&req.changed, BranchView::Changed)?);
+        let scope = self.search_scope(&graph, &branches)?.map(Arc::new);
         let limits = limits.with_scope(scope.clone());
         let filter_error = |e: anyhow::Error| format!("Invalid filter pattern: {e}");
         // The path pass gets the same time allowance as the content scan.
@@ -240,6 +253,32 @@ impl SearchEngine {
             scope,
         })
     }
+}
+
+/// A request's `branch` / `changed` list as branch filters. Only a
+/// `changed` entry may start with `-`.
+fn request_branch_filters(args: &[String], view: BranchView) -> Result<Vec<BranchFilter>, String> {
+    let mut out = Vec::new();
+    for a in args.iter().map(|a| a.trim()).filter(|a| !a.is_empty()) {
+        let (negate, pattern) = match a.strip_prefix('-') {
+            Some(rest) if view == BranchView::Changed => (true, rest),
+            Some(_) => {
+                return Err(format!(
+                    "branch filter {a:?}: a branch view cannot be negated; use -changed:NAME to leave a branch's files out"
+                ))
+            }
+            None => (false, a),
+        };
+        if pattern.is_empty() {
+            continue;
+        }
+        out.push(BranchFilter {
+            view,
+            negate,
+            pattern: pattern.to_string(),
+        });
+    }
+    Ok(out)
 }
 
 /// A request's `deps` / `rdeps` list as graph filters.

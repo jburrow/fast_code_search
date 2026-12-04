@@ -217,6 +217,18 @@ show_root_name = true
 # machines, raise it on large ones to reduce lock contention.
 batch_size = 500
 
+# A branch layout (off by default): a folder whose child folders are branches
+# of another root. Each branch folder holds only the whole files the branch
+# changed or added, at the same paths as in the base. Search with
+# branch:NAME (the repository as NAME sees it) or changed:NAME (only NAME's
+# files). Both folders are indexed; they are added to paths if missing.
+# [indexer.branches]
+# root = "/data/branches"
+# base = "/data/main"
+# symbols = false   # branch files are text only (default)
+# rescan_secs = 300   # check the branch folders for changes this often while
+#                     # watch is on (0 = never); the branch root is not watched
+
 [telemetry]
 # Enable OpenTelemetry trace export (default: false)
 # Set to true to enable OTLP export (console logging is always active)

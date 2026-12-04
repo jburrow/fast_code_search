@@ -158,6 +158,15 @@ pub struct SearchQuery {
     /// As `deps`, for the files that import them (`rdeps:`).
     #[serde(default)]
     rdeps: String,
+    /// Branch layout: semicolon-separated branch names or globs. The same
+    /// as `branch:` in the query (the repository as the branch sees it);
+    /// for a regex, the only way.
+    #[serde(default)]
+    branch: String,
+    /// As `branch`, for `changed:` (only the branches' own files); `-NAME`
+    /// leaves a branch's files out.
+    #[serde(default)]
+    changed: String,
 }
 
 /// Split a semicolon-separated `deps` / `rdeps` parameter.
@@ -232,6 +241,10 @@ pub struct SearchResultJson {
     /// package entry file); only on a graph-scoped search.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hops: Option<u32>,
+    /// With a branch layout: the branch whose folder holds the file. Absent
+    /// for every other file (the base, other roots).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
 }
 
 /// A file whose path matched the query (the `files` parameter of `/api/search`).
@@ -593,6 +606,8 @@ pub async fn search_handler(
         path_matches: params.files.min(state.search_settings.max_path_matches),
         deps: split_graph_param(&params.deps),
         rdeps: split_graph_param(&params.rdeps),
+        branch: split_graph_param(&params.branch),
+        changed: split_graph_param(&params.changed),
     };
     let settings = state.search_settings;
     let limits = request
@@ -784,6 +799,7 @@ pub fn results_to_json(
                 context_lines: ctx_lines,
                 context_start_line: ctx_start,
                 hops: scope.and_then(|s| s.hops(m.file_id)),
+                branch: engine.branch_of(m.file_id).map(|(b, _)| b.to_string()),
             }
         })
         .collect()
@@ -1875,4 +1891,132 @@ pub async fn check_handler(
         )
     })?;
     Ok(Json(report))
+}
+
+/// Most branches `/api/branches` returns per page (a page, not a cap:
+/// `has_more` and `offset` reach the rest).
+pub const MAX_BRANCH_PAGE: usize = 1000;
+/// Branches per page when `limit` is not given.
+pub const DEFAULT_BRANCH_PAGE: usize = 100;
+
+/// `/api/branches` parameters.
+#[derive(Debug, Default, Deserialize)]
+pub struct BranchesQuery {
+    /// A glob over branch names (`release-*`), or text a name must contain
+    /// (ignoring case). Empty: every branch.
+    #[serde(default)]
+    pub q: String,
+    #[serde(default)]
+    pub offset: usize,
+    pub limit: Option<usize>,
+}
+
+/// The branch layout as configured.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BranchLayoutJson {
+    pub root: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    /// Branch files have symbols (false: text only).
+    pub symbols: bool,
+}
+
+/// One branch: its name, as its folder is named, and its indexed files.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BranchJson {
+    pub name: String,
+    pub files: u64,
+}
+
+/// `/api/branches`: the branches of a branch layout, by name.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BranchesResponse {
+    /// `None` when no branch layout is configured.
+    pub layout: Option<BranchLayoutJson>,
+    /// Branches in the index (all of them).
+    pub branch_count: usize,
+    /// Files in all branches.
+    pub branch_files: u64,
+    /// Branches that match `q`.
+    pub total: usize,
+    pub offset: usize,
+    pub branches: Vec<BranchJson>,
+    pub has_more: bool,
+}
+
+/// The branches of the branch layout, filtered by `q` and paged.
+pub fn list_branches(engine: &SearchEngine, q: &BranchesQuery) -> Result<BranchesResponse, String> {
+    let limit = q
+        .limit
+        .unwrap_or(DEFAULT_BRANCH_PAGE)
+        .clamp(1, MAX_BRANCH_PAGE);
+    let (Some(layout), Some(table)) = (engine.branches.as_ref(), engine.branch_table()) else {
+        return Ok(BranchesResponse {
+            layout: None,
+            branch_count: 0,
+            branch_files: 0,
+            total: 0,
+            offset: q.offset,
+            branches: Vec::new(),
+            has_more: false,
+        });
+    };
+    let pattern = q.q.trim();
+    let matched: Vec<&crate::search::engine::Branch> = if pattern.is_empty() {
+        table.branches.iter().collect()
+    } else if pattern.contains(['*', '?', '[']) {
+        table.matching(pattern)?
+    } else {
+        let needle = pattern.to_lowercase();
+        table
+            .branches
+            .iter()
+            .filter(|b| b.name.to_lowercase().contains(&needle))
+            .collect()
+    };
+    let total = matched.len();
+    let branches: Vec<BranchJson> = matched
+        .iter()
+        .skip(q.offset)
+        .take(limit)
+        .map(|b| BranchJson {
+            name: b.name.clone(),
+            files: b.files.len(),
+        })
+        .collect();
+    Ok(BranchesResponse {
+        layout: Some(BranchLayoutJson {
+            root: layout.root.display().to_string(),
+            base: layout.base.as_ref().map(|b| b.display().to_string()),
+            symbols: layout.symbols,
+        }),
+        branch_count: table.branches.len(),
+        branch_files: table.all.len(),
+        total,
+        offset: q.offset,
+        has_more: q.offset + branches.len() < total,
+        branches,
+    })
+}
+
+/// Handle `/api/branches`.
+pub async fn branches_handler(
+    State(state): State<WebState>,
+    ApiQuery(params): ApiQuery<BranchesQuery>,
+) -> Result<Json<BranchesResponse>, ApiError> {
+    let engine = state.engine.clone();
+    tokio::task::spawn_blocking(move || -> Result<_, (StatusCode, String)> {
+        let engine = try_read_engine(&engine)?;
+        list_branches(&engine, &params)
+            .map(Json)
+            .map_err(|e| (StatusCode::BAD_REQUEST, e))
+    })
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Task join error: {}", e),
+        )
+    })?
+    .map_err(ApiError::from)
 }

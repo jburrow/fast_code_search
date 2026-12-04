@@ -65,8 +65,8 @@ These follow from fcs being a code search server rather than a line filter.
 - **Operators.** Plain text is a literal, like `rg -F`: several words are
   one phrase, and quotes and a leading `-` are part of the text. The only
   exceptions are whole words with an argument: `file:`, `-file:`,
-  `lang:`, `-lang:`, `deps:`, `rdeps:` (and their `-` forms), `case:`
-  and `word:`. To search for one of those
+  `lang:`, `-lang:`, `deps:`, `rdeps:` (and their `-` forms), `case:`,
+  `word:`, `kind:`, `branch:`, `changed:` and `-changed:`. To search for one of those
   literally, use a regex. The query is trimmed at both ends (`rg ' x'`
   keeps its leading space). See [Query syntax](query-syntax.md).
 - **File names match too.** A text search also lists files whose *name*
@@ -159,6 +159,13 @@ These follow from fcs being a code search server rather than a line filter.
   search ("1 file could not be read and is left out of the index"); the
   server log names it, and it is indexed again when it next changes and
   can be read.
+- **Branch views.** With a [branch layout](../guides/branches.md),
+  `branch:X` searches X's folder plus the base's files at paths X does not
+  hold: no single `rg` run gives that set. Inside the files nothing
+  changes: `changed:X foo` finds what `rg -F foo ROOT/X` finds, and
+  `branch:X foo` finds what `rg -F foo` finds over X's files and the base
+  files it does not replace. A file a branch deleted cannot be told from
+  one it did not change, so the view shows the base's copy.
 - **Folders that can't be read.** ripgrep prints an error for a folder it
   cannot list and searches the rest; fcs does the same, and also counts
   the folder with every search ("1 folder could not be read, so the files

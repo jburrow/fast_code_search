@@ -194,7 +194,11 @@ impl SearchEngine {
             report.push(kind, detail);
         }
         for id in live.iter() {
-            if self.dependency_index.path_of(id).is_none() {
+            let tracked = self
+                .file_store
+                .get_path(id)
+                .is_some_and(|p| self.in_import_graph(p));
+            if tracked && self.dependency_index.path_of(id).is_none() {
                 report.push(
                     "graph",
                     format!("{} is not registered for import resolution", name(id)),
