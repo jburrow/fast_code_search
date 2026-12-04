@@ -36,10 +36,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-d7e67593.js";
+            window.path_to_searchindex_js = "../searchindex-16cdd2d9.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-e1b44905.js"></script>
+        <script src="../toc-cd9d5929.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -251,8 +251,8 @@ backtest passes <code>-i</code> to ripgrep whenever fcs ignores case.</li>
 <li><strong>Operators.</strong> Plain text is a literal, like <code>rg -F</code>: several words are
 one phrase, and quotes and a leading <code>-</code> are part of the text. The only
 exceptions are whole words with an argument: <code>file:</code>, <code>-file:</code>,
-<code>lang:</code>, <code>-lang:</code>, <code>deps:</code>, <code>rdeps:</code> (and their <code>-</code> forms), <code>case:</code>
-and <code>word:</code>. To search for one of those
+<code>lang:</code>, <code>-lang:</code>, <code>deps:</code>, <code>rdeps:</code> (and their <code>-</code> forms), <code>case:</code>,
+<code>word:</code>, <code>kind:</code>, <code>branch:</code>, <code>changed:</code> and <code>-changed:</code>. To search for one of those
 literally, use a regex. The query is trimmed at both ends (<code>rg ' x'</code>
 keeps its leading space). See <a href="query-syntax.html">Query syntax</a>.</li>
 <li><strong>File names match too.</strong> A text search also lists files whose <em>name</em>
@@ -344,6 +344,14 @@ a virus scanner), then leaves it out of the index and says so with every
 search (“1 file could not be read and is left out of the index”); the
 server log names it, and it is indexed again when it next changes and
 can be read.</li>
+<li><strong>Branch views.</strong> With a <a href="../guides/branches.html">branch layout</a>, a
+search without a branch filter covers the base only (<code>rg</code> over both
+folders would also search every branch copy), and says so. <code>branch:X</code> searches X’s folder plus the base’s files at paths X does not
+hold: no single <code>rg</code> run gives that set. Inside the files nothing
+changes: <code>changed:X foo</code> finds what <code>rg -F foo ROOT/X</code> finds, and
+<code>branch:X foo</code> finds what <code>rg -F foo</code> finds over X’s files and the base
+files it does not replace. A file a branch deleted cannot be told from
+one it did not change, so the view shows the base’s copy.</li>
 <li><strong>Folders that can’t be read.</strong> ripgrep prints an error for a folder it
 cannot list and searches the rest; fcs does the same, and also counts
 the folder with every search (“1 folder could not be read, so the files

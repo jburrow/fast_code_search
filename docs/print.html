@@ -37,10 +37,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "searchindex-d7e67593.js";
+            window.path_to_searchindex_js = "searchindex-16cdd2d9.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-e1b44905.js"></script>
+        <script src="toc-cd9d5929.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -552,13 +552,14 @@ prints the REST answer instead.</p>
 <tr><th>Command</th><th>MCP tool</th><th>REST</th></tr>
 </thead>
 <tbody>
-<tr><td><code>fcs QUERY</code>, <code>fcs refs</code>, <code>fcs symbols</code> (<code>-n</code>, <code>--offset</code>, <code>--max-files</code>, <code>-C</code>, <code>-g</code>, <code>--exclude</code>, <code>-s</code>/<code>-i</code>, <code>-w</code>, <code>-e</code>, <code>--deps</code>, <code>--rdeps</code>)</td><td><code>search_code</code></td><td><code>GET /api/search</code></td></tr>
+<tr><td><code>fcs QUERY</code>, <code>fcs refs</code>, <code>fcs symbols</code> (<code>-n</code>, <code>--offset</code>, <code>--max-files</code>, <code>-C</code>, <code>-g</code>, <code>--exclude</code>, <code>-s</code>/<code>-i</code>, <code>-w</code>, <code>-e</code>, <code>--deps</code>, <code>--rdeps</code>, <code>--branch</code>, <code>--changed</code>)</td><td><code>search_code</code></td><td><code>GET /api/search</code></td></tr>
 <tr><td><code>fcs read PATH[:N[-M]]</code> (<code>--start</code>, <code>--end</code>, <code>-n LINES</code>)</td><td><code>read_file</code></td><td><code>GET /api/file</code></td></tr>
 <tr><td><code>fcs graph deps PATH</code> (<code>--direction in|out|both</code>, <code>--depth 1-4</code>, <code>--limit</code>)</td><td><code>file_dependencies</code></td><td><code>GET /api/graph/neighborhood</code> + <code>/api/graph/imports</code></td></tr>
 <tr><td><code>fcs graph affected PATH…</code> (<code>--limit</code>)</td><td><code>change_impact</code></td><td><code>GET /api/graph/change-impact</code></td></tr>
 <tr><td><code>fcs impact</code></td><td><code>diff_impact</code></td><td><code>POST /api/impact</code></td></tr>
 <tr><td><code>fcs graph path FROM TO</code></td><td><code>import_path</code></td><td><code>GET /api/graph/path</code></td></tr>
 <tr><td><code>fcs graph overview [DIR]</code> (<code>--limit</code>)</td><td><code>dependency_overview</code></td><td><code>GET /api/graph/modules</code> + <code>/api/graph/files</code></td></tr>
+<tr><td><code>fcs branches [PATTERN]</code> (<code>-n</code>, <code>--offset</code>)</td><td><code>list_branches</code></td><td><code>GET /api/branches</code></td></tr>
 <tr><td><code>fcs status [PATH…]</code></td><td><code>index_status</code></td><td><code>GET /api/status?paths=</code></td></tr>
 </tbody>
 </table>
@@ -569,7 +570,7 @@ MCP tool reads 200 lines by default), and <code>PATH:N</code>, <code>PATH:N-M</c
 files per hop or group by default, <code>[mcp] graph_default_limit</code>), and a
 capped list says how many more there are. <code>fcs graph affected</code> and <code>fcs graph path</code> exit 1 when nothing is affected or no chain exists.</p>
 <p>These commands need the server: unlike a search, they have no offline
-fallback, and <code>--offline</code> is an error. The words <code>read</code> and <code>graph</code> are
+fallback, and <code>--offline</code> is an error. The words <code>read</code>, <code>graph</code> and <code>branches</code> are
 commands, like <code>status</code>; to search for one of them write <code>fcs search read</code>.</p>
 <p>An agent skill that teaches a coding agent to use these commands is in
 <a href="https://github.com/jburrow/fast_code_search/blob/main/skills/fcs/SKILL.md"><code>skills/fcs/SKILL.md</code></a>.</p>
@@ -1434,6 +1435,131 @@ and fixes a change the watcher never heard about.</li>
 they build before comparing results.</li>
 </ul>
 <div style="break-before: page; page-break-before: always;"></div>
+<h1 id="branch-folders"><a class="header" href="#branch-folders">Branch folders</a></h1>
+<p>Some teams keep many variants of one code base as plain folders: a base
+tree (main), and next to it a folder per branch that holds only the files
+the branch changed or added, each as the whole file. fcs can index that
+layout and search it the way each branch sees the code. Nothing here
+depends on git or any other version control: a branch is a folder.</p>
+<pre><code class="language-text">/data/main/                    the base: an ordinary indexed root
+  src/billing/tax.py
+  src/billing/invoice.py
+/data/branches/                the branch root
+  feature-1234/                a branch: only the files it changed or added
+    src/billing/tax.py         feature-1234's whole copy of src/billing/tax.py
+  release-2026-11/
+    src/billing/invoice.py
+    src/billing/new_rates.py   a file the branch added
+</code></pre>
+<h2 id="configure-it"><a class="header" href="#configure-it">Configure it</a></h2>
+<pre><code class="language-toml">[indexer]
+paths = ["/data/main"]
+
+[indexer.branches]
+root = "/data/branches"   # every folder directly in it is a branch
+base = "/data/main"       # what the branches change
+symbols = false           # branch files are text only (the default)
+rescan_secs = 300         # how often the branch folders are checked for changes
+</code></pre>
+<p><code>root</code> and <code>base</code> are indexed like any path in <code>paths</code> (they are added to
+it when missing). Paths inside a branch folder must be the same as in the
+base: <code>feature-1234/src/billing/tax.py</code> replaces <code>src/billing/tax.py</code>.</p>
+<h2 id="search-a-branch"><a class="header" href="#search-a-branch">Search a branch</a></h2>
+<p>A search without a branch filter covers the base only: the branch folders
+are left out, and the reply says so (the web UI’s <strong>Branch folders not
+searched</strong> label, <code>scope.note</code> in the API’s JSON, a note in MCP and <code>fcs</code>, the
+<code>fcs-scope-note</code> header on gRPC).
+Name a branch, or all of them, to search the branch folders:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Write</th><th>To search</th></tr>
+</thead>
+<tbody>
+<tr><td><code>rate</code></td><td>the base only</td></tr>
+<tr><td><code>rate branch:*</code></td><td>the base and every branch: every branch’s view together</td></tr>
+<tr><td><code>rate changed:*</code></td><td>every file in every branch folder, without the base</td></tr>
+<tr><td><code>rate branch:feature-1234</code></td><td>the code as <code>feature-1234</code> sees it: its own files, plus the base’s files at every path it does not hold. Other branches are left out.</td></tr>
+<tr><td><code>rate changed:feature-1234</code></td><td>only the files <code>feature-1234</code> holds</td></tr>
+<tr><td><code>rate -changed:feature-1234</code></td><td>the base and every other branch’s files</td></tr>
+<tr><td><code>rate branch:release-*</code></td><td>the union of every matching branch’s view: a base file is left out only when every one of them holds its path</td></tr>
+<tr><td><code>rate changed:release-*</code></td><td>every file any matching branch holds</td></tr>
+</tbody>
+</table>
+</div>
+<p>A name is a folder name, or a glob over folder names (<code>*</code>, <code>?</code>, <code>[...]</code>;
+write <code>[*]</code> for a literal <code>*</code>). Names are matched exactly as written. A
+filter that names no branch is an error that says so, never an empty
+result, and so is a branch filter on a server without <code>[indexer.branches]</code>.
+Several <code>branch:</code> filters give the union of their views; <code>branch:</code> and
+<code>changed:</code> narrow each other.</p>
+<p>Each result from a branch folder names its branch (the web UI’s
+<strong>branch</strong> tag, <code>branch</code> in the API’s JSON and gRPC result).</p>
+<p>A branch folder with no files yet is a branch that looks exactly like the
+base: <code>branch:NAME</code> shows the base, <code>changed:NAME</code> finds nothing. Folders
+are read from the branch root after the startup build and after each
+check of the branch folders (below), so a new empty folder becomes a
+branch at the next check.</p>
+<p>The same filters are parameters wherever a query is: <code>branch</code> and
+<code>changed</code> on <code>/api/search</code> (semicolon-separated), <code>--branch</code> and
+<code>--changed</code> on <code>fcs search</code>, <code>branch</code> and <code>changed</code> on MCP <code>search_code</code>
+and on the gRPC <code>SearchRequest</code>. Use them in regex mode, where the query
+is not read for operators, and for a branch name that holds a space.</p>
+<p>To find a branch: <code>fcs branches PATTERN</code>, <code>GET /api/branches?q=PATTERN</code>,
+or MCP <code>list_branches</code>, each with the number of files the branch holds.
+A pattern without glob characters matches any name that contains it,
+ignoring case. The web UI shows <strong>BRANCH</strong> and <strong>CHANGED</strong> boxes, which
+suggest names as you type (<code>*</code>, every branch, first), when the server has
+a branch layout.</p>
+<h2 id="how-the-branch-folders-stay-current"><a class="header" href="#how-the-branch-folders-stay-current">How the branch folders stay current</a></h2>
+<p>The base is watched like any root (when <code>watch = true</code>). The branch root
+is not: a watch on every one of hundreds of thousands of folders would
+exhaust the operating system’s watch limit. Instead, while <code>watch</code> is on,
+the server checks the branch folders every <code>rescan_secs</code> (0 turns this off) and indexes the
+files that were added, changed or removed since the last check, by size
+and modification time, the way a restart does. A change in a branch folder
+is searchable within <code>rescan_secs</code> plus the time a check takes.</p>
+<p>A check sees each branch folder as it is at that moment. A branch written
+file by file can be caught half written, and a file caught while it is
+being written is indexed as far as it got; the next check picks up the
+rest (it has a new size or modification time). The first
+check is one interval after the startup build or load finishes.</p>
+<p>Measured on the stand-in below (50,000 branch folders, 513,000 files,
+391,000 folders, 4 vCPUs): a check took 16 s of one core whether or not
+anything had changed, and picked up a changed file in that time. At the
+default of 300 s that is about 5% of one core. A check costs about 31 µs
+per branch file, so with millions of branch files raise <code>rescan_secs</code>
+(3.3 million files would take about 100 s a check, a third of a core at
+300 s). Searches are answered while a check runs.</p>
+<h2 id="cost"><a class="header" href="#cost">Cost</a></h2>
+<p>Branch files are indexed as text only unless <code>symbols = true</code>: no
+definitions, references or imports, and no branch file is ever an import
+target, so the base’s import graph never points into a branch. Text
+search, <code>file:</code>, <code>lang:</code> and the branch filters work on branch files as
+on any other.</p>
+<p>Measured on a public stand-in (a base of 302,000 files from Linux, LLVM,
+Rust and Kubernetes, and 50,000 branch folders holding 513,000 whole
+files): building both as text only took 111 s on 4 vCPUs at a peak of
+4.0 GB, the index was 1.39 GB, and searches took under 140 ms where <code>rg</code>
+over the same folders took 28 s.</p>
+<h2 id="known-limitations"><a class="header" href="#known-limitations">Known limitations</a></h2>
+<ul>
+<li><strong>A branch cannot delete a file.</strong> A file missing from a branch folder
+is a file the branch did not change, so <code>branch:X</code> shows the base’s
+copy of a file X deleted.</li>
+<li><strong>Files directly in the branch root</strong> belong to no branch. Only
+<code>-changed:NAME</code> alone (every file but NAME’s) finds them; the default and
+<code>branch:</code> leave them out.</li>
+<li><strong><code>-branch:</code> is text</strong>, not an operator; use <code>-changed:</code>.</li>
+<li><strong>Symbols on branch files</strong> need <code>symbols = true</code>. Without it, a
+symbol or reference search under <code>branch:X</code> does not find definitions
+in the files X changed (the base’s copies are left out of X’s view).</li>
+<li><strong><code>deps:</code> and <code>rdeps:</code></strong> follow the base’s import graph and never
+reach branch files that are text only.</li>
+<li><strong>A half-written branch</strong> is searched as it was at the last check
+(see above).</li>
+</ul>
+<div style="break-before: page; page-break-before: always;"></div>
 <h1 id="upgrading"><a class="header" href="#upgrading">Upgrading</a></h1>
 <p>Replace the two binaries and restart the server. The saved index is
 versioned; what happens on the first start after an upgrade depends on the
@@ -1878,6 +2004,7 @@ when the request timeout is hit.</p>
 <tr><td><code>POST /api/impact</code></td><td>The files that use each symbol a diff changes. See <a href="#post-apiimpact">Diff impact</a></td></tr>
 <tr><td><code>POST /mcp</code></td><td>Model Context Protocol for coding agents. See <a href="#mcp-coding-agents">MCP</a></td></tr>
 <tr><td><code>GET /api/graph/…</code></td><td>The import graph: neighbourhoods, impact, import chains, the folder map. See <a href="#import-graph">Import graph</a></td></tr>
+<tr><td><code>GET /api/branches?q=…</code></td><td>Branch folders by name, with their file counts (<code>q</code>: a glob, or text a name contains; <code>offset</code>, <code>limit</code> up to 1,000). Empty without a <a href="https://github.com/jburrow/fast_code_search/blob/main/docs/book/src/guides/branches.md">branch layout</a></td></tr>
 <tr><td><code>GET /api/stats</code></td><td>Index statistics (files, trigrams, dependency edges, content bytes)</td></tr>
 <tr><td><code>GET /api/status</code></td><td>Indexing progress, and how current the index is (see <a href="#index-freshness">Index freshness</a>)</td></tr>
 <tr><td><code>GET /api/health</code></td><td>Liveness (<code>{"status":"healthy","version":…,"problems":N}</code>); <code>problems</code> counts startup and storage problems</td></tr>
@@ -1905,6 +2032,7 @@ when the request timeout is hit.</p>
 <tr><td><code>case</code></td><td>—</td><td><code>true</code> / <code>false</code> overrides <code>case:</code> in the query. Plain text ignores case by default; a regex is case-sensitive by default and <code>case=false</code> adds <code>(?i)</code>.</td></tr>
 <tr><td><code>word</code></td><td>—</td><td><code>true</code> for whole-word matching.</td></tr>
 <tr><td><code>include</code> / <code>exclude</code></td><td>—</td><td>Semicolon-separated path globs (<code>src/**/*.rs;lib/**</code>).</td></tr>
+<tr><td><code>branch</code> / <code>changed</code></td><td>—</td><td>Semicolon-separated branch names or globs, as <code>branch:</code> / <code>changed:</code> in the query; they apply in regex mode too. See <a href="https://github.com/jburrow/fast_code_search/blob/main/docs/book/src/guides/branches.md">Branch folders</a>.</td></tr>
 <tr><td><code>rank</code></td><td>auto</td><td>Deprecated: every search is ranked the same way, reading candidate files best first (by a per-file score that needs no reads) until the match budget is spent. The only difference left is that <code>full</code> ignores <code>max_files</code>; with the default (no file limit) all three values give the same results. The web UI and MCP no longer offer it.</td></tr>
 <tr><td><code>max_files</code></td><td><code>search.fast_rank_files</code> (no limit)</td><td>Most candidate files a search reads. Capped by <code>search.max_fast_rank_files</code>, reported in <code>max_files_allowed</code> when the server sets one. When <code>candidates_searched</code> &lt; <code>total_candidates</code>, ask again with <code>max_files=total_candidates</code> to search the rest.</td></tr>
 <tr><td><code>context</code></td><td>0</td><td>Context lines before and after each hit, 0 to <code>search.max_context_lines</code> (10).</td></tr>
@@ -1941,7 +2069,9 @@ truncated window of a long line, see <code>content_truncated</code>);
 <code>line_match_start</code>/<code>line_match_end</code> are byte offsets into the full line and
 <code>match_column</code> the 0-based character column, for placing an editor cursor.
 <code>line_number</code> is 0 for a filename match. <code>match_type</code> is <code>TEXT</code>,
-<code>SYMBOL_DEFINITION</code> or <code>SYMBOL_REFERENCE</code>. <code>file_hits</code> is how many hits
+<code>SYMBOL_DEFINITION</code> or <code>SYMBOL_REFERENCE</code>. A result from a branch folder
+has <code>branch</code>, the branch’s name; with a branch layout, a search without a
+branch filter covers the base only and says so in <code>scope.note</code>. <code>file_hits</code> is how many hits
 the search found in the result’s file across all pages (a file cut at a
 page boundary shows only some of them on this page);
 <code>file_hits_capped: true</code> means the file reached the per-file cap and may
@@ -2022,6 +2152,7 @@ query minus its operators is searched for as written.</p>
 <tr><td><code>lang:rust</code> / <code>-lang:py</code></td><td>Only / never files of that language.</td></tr>
 <tr><td><code>case:yes</code></td><td>Case-sensitive.</td></tr>
 <tr><td><code>word:yes</code></td><td>Whole words only.</td></tr>
+<tr><td><code>branch:NAME</code> / <code>changed:NAME</code> / <code>-changed:NAME</code></td><td>With a branch layout: the code as that branch sees it / only / never its own files; <code>branch:*</code> is every branch. Without any of them, a search covers the base only and <code>scope.note</code> says so. See <a href="https://github.com/jburrow/fast_code_search/blob/main/docs/book/src/guides/branches.md">Branch folders</a>.</td></tr>
 </tbody>
 </table>
 </div>
@@ -2219,13 +2350,14 @@ to the same endpoint (it finds the server like every <code>fcs</code> command:
 <tr><th>Tool</th><th>Arguments</th><th>What it returns</th></tr>
 </thead>
 <tbody>
-<tr><td><code>search_code</code></td><td><code>query</code> (the <a href="#query-syntax">query syntax</a>), <code>mode</code> (<code>text</code>, <code>regex</code>, <code>symbols</code>, <code>references</code>), <code>include</code> / <code>exclude</code> globs, <code>limit</code> (default 50, max 1,000: <code>mcp.default_limit</code> / <code>mcp.max_limit</code>), <code>offset</code> (page on from there), <code>max_files</code>, <code>context</code> (0–5); an old client’s <code>rank</code> is accepted and ignored</td><td><code>path:line:column: line</code> per hit, with the match count and, when more exist, the <code>offset</code> of the next page; in text and regex mode up to 20 files whose path matches are listed first (<code>mcp.file_matches</code>)</td></tr>
+<tr><td><code>search_code</code></td><td><code>query</code> (the <a href="#query-syntax">query syntax</a>), <code>mode</code> (<code>text</code>, <code>regex</code>, <code>symbols</code>, <code>references</code>), <code>include</code> / <code>exclude</code> globs, <code>limit</code> (default 50, max 1,000: <code>mcp.default_limit</code> / <code>mcp.max_limit</code>), <code>offset</code> (page on from there), <code>max_files</code>, <code>context</code> (0–5), <code>branch</code> / <code>changed</code> (branch layout only); an old client’s <code>rank</code> is accepted and ignored</td><td><code>path:line:column: line</code> per hit, with the match count and, when more exist, the <code>offset</code> of the next page; in text and regex mode up to 20 files whose path matches are listed first (<code>mcp.file_matches</code>)</td></tr>
 <tr><td><code>read_file</code></td><td><code>path</code>, <code>start_line</code>, <code>end_line</code></td><td>Numbered lines, 200 by default and at most 1,000 (<code>mcp.read_file_lines</code> / <code>mcp.max_read_file_lines</code>), with how to continue</td></tr>
 <tr><td><code>file_dependencies</code></td><td><code>path</code>, <code>direction</code> (<code>in</code>, <code>out</code>, <code>both</code>), <code>depth</code> (1–4), <code>limit</code></td><td>Files it imports and files importing it, by distance, with the line of each direct import</td></tr>
 <tr><td><code>change_impact</code></td><td><code>paths</code> (one or more), <code>limit</code></td><td>Every file that transitively imports any of them, nearest first, split into tests and other code</td></tr>
 <tr><td><code>diff_impact</code></td><td><code>diff</code> (unified diff), <code>root</code> (optional), <code>max_files</code> (default 50, 0 = all), <code>max_lines</code> (default 2)</td><td>For each symbol the diff changes, the files that use it, best first, with use lines and tiers. See <a href="#post-apiimpact"><code>POST /api/impact</code></a></td></tr>
 <tr><td><code>import_path</code></td><td><code>from</code>, <code>to</code></td><td>The shortest chain of imports between two files, either way round</td></tr>
 <tr><td><code>dependency_overview</code></td><td><code>directory</code> (optional), <code>limit</code></td><td>The most connected folders, the heaviest folder-to-folder imports, folder cycles and hub files</td></tr>
+<tr><td><code>list_branches</code></td><td><code>query</code> (a glob, or text a name contains), <code>limit</code>, <code>offset</code></td><td>Branch folders by name with their file counts, when the server has a <a href="https://github.com/jburrow/fast_code_search/blob/main/docs/book/src/guides/branches.md">branch layout</a></td></tr>
 <tr><td><code>index_status</code></td><td><code>paths</code> (optional, at most 100)</td><td>When the index last synced with disk and whether file watching is on, plus, for each path, whether it is current, stale, not indexed yet or deleted. See <a href="#index-freshness">Index freshness</a></td></tr>
 </tbody>
 </table>
@@ -2328,6 +2460,15 @@ it is slow (a search over <code>slow_search_secs</code>, a lock wait over
 <code>lock_wait_secs</code>) or stuck (no progress for <code>stall_secs</code>), saying what it
 was doing; <code>fcs diagnose</code> summarizes them. Off by default; see the book’s
 <a href="https://github.com/jburrow/fast_code_search/blob/main/docs/book/src/guides/diagnostic-captures.md">Diagnostic captures</a>.</p>
+<p><code>[indexer.branches]</code> indexes a folder whose child folders are branches of
+a base tree, each holding only the whole files the branch changed:</p>
+<pre><code class="language-toml">[indexer.branches]
+root = "/data/branches"   # every folder directly in it is a branch
+base = "/data/main"       # what they change; branch:NAME overlays NAME on it
+symbols = false           # branch files are text only (default)
+rescan_secs = 300         # how often the branch folders are checked (0 = never)
+</code></pre>
+<p>See <a href="https://github.com/jburrow/fast_code_search/blob/main/docs/book/src/guides/branches.md">Branch folders</a>.</p>
 <p>Changing exclude patterns, extensions, the size cap or a <code>.gitignore</code> takes
 effect on the next start: files that are no longer eligible are dropped
 when the persisted index is reconciled.</p>
@@ -2359,6 +2500,8 @@ included, is part of the text.</p>
 <tr><td><code>lang:rust</code>, <code>-lang:py</code></td><td>Only / never files of that language (by extension: <code>rs</code>/<code>rust</code>, <code>py</code>/<code>python</code>, <code>ts</code>, <code>js</code>, <code>go</code>, <code>java</code>, …).</td></tr>
 <tr><td><code>rdeps:src/search/ranking.rs</code></td><td>Only that file and the files that import it. See <a href="#search-by-imports-deps-and-rdeps">Search by imports</a>.</td></tr>
 <tr><td><code>deps:app/main.py</code></td><td>Only that file and the files it imports.</td></tr>
+<tr><td><code>branch:feature-1234</code></td><td>Only the code as that branch folder sees it: its files plus the base’s files it does not replace; <code>branch:*</code> for every branch. With a <a href="#branch-folders">branch layout</a>, a search without <code>branch:</code> or <code>changed:</code> covers the base only.</td></tr>
+<tr><td><code>changed:feature-1234</code>, <code>-changed:feature-1234</code></td><td>Only / never the files that branch folder holds.</td></tr>
 <tr><td><code>case:yes</code></td><td>Match case exactly (the default is case-insensitive).</td></tr>
 <tr><td><code>word:yes</code></td><td>Whole words only.</td></tr>
 <tr><td><code>kind:call</code>, <code>-kind:attribute</code></td><td>References only: keep / drop references of that kind (<code>call</code>, <code>type</code>, <code>value</code>, <code>attribute</code>). See <a href="#reference-kinds-kind">Reference kinds</a>.</td></tr>
@@ -2579,8 +2722,8 @@ backtest passes <code>-i</code> to ripgrep whenever fcs ignores case.</li>
 <li><strong>Operators.</strong> Plain text is a literal, like <code>rg -F</code>: several words are
 one phrase, and quotes and a leading <code>-</code> are part of the text. The only
 exceptions are whole words with an argument: <code>file:</code>, <code>-file:</code>,
-<code>lang:</code>, <code>-lang:</code>, <code>deps:</code>, <code>rdeps:</code> (and their <code>-</code> forms), <code>case:</code>
-and <code>word:</code>. To search for one of those
+<code>lang:</code>, <code>-lang:</code>, <code>deps:</code>, <code>rdeps:</code> (and their <code>-</code> forms), <code>case:</code>,
+<code>word:</code>, <code>kind:</code>, <code>branch:</code>, <code>changed:</code> and <code>-changed:</code>. To search for one of those
 literally, use a regex. The query is trimmed at both ends (<code>rg ' x'</code>
 keeps its leading space). See <a href="#query-syntax-1">Query syntax</a>.</li>
 <li><strong>File names match too.</strong> A text search also lists files whose <em>name</em>
@@ -2672,6 +2815,14 @@ a virus scanner), then leaves it out of the index and says so with every
 search (“1 file could not be read and is left out of the index”); the
 server log names it, and it is indexed again when it next changes and
 can be read.</li>
+<li><strong>Branch views.</strong> With a <a href="#branch-folders">branch layout</a>, a
+search without a branch filter covers the base only (<code>rg</code> over both
+folders would also search every branch copy), and says so. <code>branch:X</code> searches X’s folder plus the base’s files at paths X does not
+hold: no single <code>rg</code> run gives that set. Inside the files nothing
+changes: <code>changed:X foo</code> finds what <code>rg -F foo ROOT/X</code> finds, and
+<code>branch:X foo</code> finds what <code>rg -F foo</code> finds over X’s files and the base
+files it does not replace. A file a branch deleted cannot be told from
+one it did not change, so the view shows the base’s copy.</li>
 <li><strong>Folders that can’t be read.</strong> ripgrep prints an error for a folder it
 cannot list and searches the rest; fcs does the same, and also counts
 the folder with every search (“1 folder could not be read, so the files
@@ -3269,6 +3420,7 @@ Commands:
   read      Read an indexed file with line numbers (MCP read_file)
   graph     The import graph: deps, affected, path, overview
   status    Show whether the server is reachable and what it has indexed; with paths, whether each file is indexed and current (MCP index_status)
+  branches  With a branch layout: the branches, by name, and their file counts (MCP list_branches)
   mcp       Serve MCP over stdio by relaying to the server's /mcp endpoint (for agents that launch a command rather than connect to a URL)
   check     Check fcs against independent tools on your own code: generated queries against ripgrep, and the import graph against Python's and TypeScript's own resolvers when they are installed
   diagnose  Summarize the server's diagnostic captures (written when `[diagnostics] capture = true` and the server is slow or stuck)
@@ -3383,19 +3535,19 @@ Options:
       --exclude &lt;GLOB&gt;
           Skip files matching this glob (repeatable)
 
-      --server &lt;URL&gt;
-          Server base URL (default: $FCS_SERVER, then the config's web_address, then http://127.0.0.1:8080)
-
       --timeout-ms &lt;MS&gt;
           Stop scanning after this many milliseconds and return the best so far
           
           [default: 0]
 
-      --config &lt;FILE&gt;
-          Configuration file (default: $FCS_CONFIG, ./fast_code_search.toml, ~/.config/fast_code_search/config.toml)
-
       --max-files &lt;N&gt;
           Most candidate files to read, best first (default: the server's search.fast_rank_files, no limit)
+
+      --server &lt;URL&gt;
+          Server base URL (default: $FCS_SERVER, then the config's web_address, then http://127.0.0.1:8080)
+
+      --config &lt;FILE&gt;
+          Configuration file (default: $FCS_CONFIG, ./fast_code_search.toml, ~/.config/fast_code_search/config.toml)
 
       --deps &lt;PATH[:N]&gt;
           Only search this file and what it imports, N hops deep (1 by default; `*` for any distance). Repeatable; `-PATH` leaves them out
@@ -3403,11 +3555,17 @@ Options:
       --offline
           Search the on-disk index directly instead of asking the server
 
+      --rdeps &lt;PATH[:N]&gt;
+          Only search this file and the files that import it (as `--deps`)
+
+      --branch &lt;NAME&gt;
+          Branch layout: search the repository as this branch sees it (a branch name or a glob). Repeatable. The same as `branch:NAME`
+
       --no-offline
           Never fall back to the on-disk index when the server is unreachable
 
-      --rdeps &lt;PATH[:N]&gt;
-          Only search this file and the files that import it (as `--deps`)
+      --changed &lt;NAME&gt;
+          Branch layout: only this branch's own files; `-NAME` leaves them out. Repeatable. The same as `changed:NAME`
 
       --index-path &lt;FILE&gt;
           Index file for offline searches (default: the config's index_path)
@@ -3482,19 +3640,19 @@ Options:
       --exclude &lt;GLOB&gt;
           Skip files matching this glob (repeatable)
 
-      --server &lt;URL&gt;
-          Server base URL (default: $FCS_SERVER, then the config's web_address, then http://127.0.0.1:8080)
-
       --timeout-ms &lt;MS&gt;
           Stop scanning after this many milliseconds and return the best so far
           
           [default: 0]
 
-      --config &lt;FILE&gt;
-          Configuration file (default: $FCS_CONFIG, ./fast_code_search.toml, ~/.config/fast_code_search/config.toml)
-
       --max-files &lt;N&gt;
           Most candidate files to read, best first (default: the server's search.fast_rank_files, no limit)
+
+      --server &lt;URL&gt;
+          Server base URL (default: $FCS_SERVER, then the config's web_address, then http://127.0.0.1:8080)
+
+      --config &lt;FILE&gt;
+          Configuration file (default: $FCS_CONFIG, ./fast_code_search.toml, ~/.config/fast_code_search/config.toml)
 
       --deps &lt;PATH[:N]&gt;
           Only search this file and what it imports, N hops deep (1 by default; `*` for any distance). Repeatable; `-PATH` leaves them out
@@ -3502,11 +3660,17 @@ Options:
       --offline
           Search the on-disk index directly instead of asking the server
 
+      --rdeps &lt;PATH[:N]&gt;
+          Only search this file and the files that import it (as `--deps`)
+
+      --branch &lt;NAME&gt;
+          Branch layout: search the repository as this branch sees it (a branch name or a glob). Repeatable. The same as `branch:NAME`
+
       --no-offline
           Never fall back to the on-disk index when the server is unreachable
 
-      --rdeps &lt;PATH[:N]&gt;
-          Only search this file and the files that import it (as `--deps`)
+      --changed &lt;NAME&gt;
+          Branch layout: only this branch's own files; `-NAME` leaves them out. Repeatable. The same as `changed:NAME`
 
       --index-path &lt;FILE&gt;
           Index file for offline searches (default: the config's index_path)
@@ -3581,19 +3745,19 @@ Options:
       --exclude &lt;GLOB&gt;
           Skip files matching this glob (repeatable)
 
-      --server &lt;URL&gt;
-          Server base URL (default: $FCS_SERVER, then the config's web_address, then http://127.0.0.1:8080)
-
       --timeout-ms &lt;MS&gt;
           Stop scanning after this many milliseconds and return the best so far
           
           [default: 0]
 
-      --config &lt;FILE&gt;
-          Configuration file (default: $FCS_CONFIG, ./fast_code_search.toml, ~/.config/fast_code_search/config.toml)
-
       --max-files &lt;N&gt;
           Most candidate files to read, best first (default: the server's search.fast_rank_files, no limit)
+
+      --server &lt;URL&gt;
+          Server base URL (default: $FCS_SERVER, then the config's web_address, then http://127.0.0.1:8080)
+
+      --config &lt;FILE&gt;
+          Configuration file (default: $FCS_CONFIG, ./fast_code_search.toml, ~/.config/fast_code_search/config.toml)
 
       --deps &lt;PATH[:N]&gt;
           Only search this file and what it imports, N hops deep (1 by default; `*` for any distance). Repeatable; `-PATH` leaves them out
@@ -3601,11 +3765,17 @@ Options:
       --offline
           Search the on-disk index directly instead of asking the server
 
+      --rdeps &lt;PATH[:N]&gt;
+          Only search this file and the files that import it (as `--deps`)
+
+      --branch &lt;NAME&gt;
+          Branch layout: search the repository as this branch sees it (a branch name or a glob). Repeatable. The same as `branch:NAME`
+
       --no-offline
           Never fall back to the on-disk index when the server is unreachable
 
-      --rdeps &lt;PATH[:N]&gt;
-          Only search this file and the files that import it (as `--deps`)
+      --changed &lt;NAME&gt;
+          Branch layout: only this branch's own files; `-NAME` leaves them out. Repeatable. The same as `changed:NAME`
 
       --index-path &lt;FILE&gt;
           Index file for offline searches (default: the config's index_path)
@@ -4032,6 +4202,70 @@ Options:
           Folders and folder imports listed
           
           [default: 30]
+
+      --server &lt;URL&gt;
+          Server base URL (default: $FCS_SERVER, then the config's web_address, then http://127.0.0.1:8080)
+
+      --config &lt;FILE&gt;
+          Configuration file (default: $FCS_CONFIG, ./fast_code_search.toml, ~/.config/fast_code_search/config.toml)
+
+      --offline
+          Search the on-disk index directly instead of asking the server
+
+      --no-offline
+          Never fall back to the on-disk index when the server is unreachable
+
+      --index-path &lt;FILE&gt;
+          Index file for offline searches (default: the config's index_path)
+
+      --format &lt;FORMAT&gt;
+          Output layout (default: grouped on a terminal, vimgrep when piped)
+
+          Possible values:
+          - grouped: File headings with `line:col: text` underneath (default on a terminal)
+          - vimgrep: One `path:line:col:text` line per hit (default when piped)
+          - json:    The server's JSON response, one object
+
+      --json
+          Shorthand for --format json
+
+  -l, --files-with-matches
+          Print every file that matches, once, best first (pages through all hits)
+
+      --absolute
+          Print absolute paths (needs the roots from the configuration)
+
+      --color &lt;COLOR&gt;
+          Colour output: auto (terminal only, honours NO_COLOR), always, never
+          
+          [default: auto]
+          [possible values: auto, always, never]
+
+  -q, --quiet
+          No summary or fallback notes on stderr
+
+  -h, --help
+          Print help (see a summary with '-h')
+</code></pre>
+<h2 id="fcs-branches---help"><a class="header" href="#fcs-branches---help"><code>fcs branches --help</code></a></h2>
+<pre><code class="language-text">With a branch layout: the branches, by name, and their file counts (MCP list_branches)
+
+Usage: fcs branches [OPTIONS] [PATTERN]
+
+Arguments:
+  [PATTERN]
+          A glob over branch names (`release-*`), or text a name contains
+
+Options:
+  -n, --limit &lt;N&gt;
+          Branches to list
+          
+          [default: 100]
+
+      --offset &lt;N&gt;
+          Skip this many branches (the output says the next offset)
+          
+          [default: 0]
 
       --server &lt;URL&gt;
           Server base URL (default: $FCS_SERVER, then the config's web_address, then http://127.0.0.1:8080)
@@ -4561,6 +4795,19 @@ show_root_name = true
 # Peak RAM scales with batch_size x average file size x ~4: lower it on small
 # machines, raise it on large ones to reduce lock contention.
 batch_size = 500
+
+# A branch layout (off by default): a folder whose child folders are branches
+# of another root. Each branch folder holds only the whole files the branch
+# changed or added, at the same paths as in the base. Search with
+# branch:NAME (the repository as NAME sees it; branch:* for every branch) or
+# changed:NAME (only NAME's files); without either, a search covers the base
+# only. Both folders are indexed; they are added to paths if missing.
+# [indexer.branches]
+# root = "/data/branches"
+# base = "/data/main"
+# symbols = false   # branch files are text only (default)
+# rescan_secs = 300   # check the branch folders for changes this often while
+#                     # watch is on (0 = never); the branch root is not watched
 
 [telemetry]
 # Enable OpenTelemetry trace export (default: false)
@@ -7112,6 +7359,35 @@ targets and records its numbers for comparison with the previous release.</li>
 <p>The format is based on <a href="https://keepachangelog.com/en/1.1.0/">Keep a Changelog</a>,
 and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semantic Versioning</a>.</p>
 <h2 id="unreleased"><a class="header" href="#unreleased"><a href="https://github.com/jburrow/fast_code_search/compare/v0.23.0...HEAD">Unreleased</a></a></h2>
+<h3 id="added"><a class="header" href="#added">Added</a></h3>
+<ul>
+<li>Branch folders: <code>[indexer.branches]</code> indexes a folder whose child folders
+are branches of a base tree, each holding only the whole files the branch
+changed or added. A search covers the base only unless it names a
+branch, and says so; <code>branch:*</code> searches every branch. <code>branch:NAME</code>
+searches the code as NAME sees it (its files, plus the base’s files it
+does not replace), <code>changed:NAME</code> only its
+files and <code>-changed:NAME</code> everything else; names can be globs
+(<code>release-*</code>), and one that names no branch is an error. An empty branch
+folder is a branch that looks like the base. Every result from
+a branch folder names its branch. The same filters are <code>branch</code> /
+<code>changed</code> parameters on <code>/api/search</code>, MCP <code>search_code</code> and gRPC, and
+<code>--branch</code> / <code>--changed</code> on <code>fcs search</code>; <code>fcs branches</code>,
+<code>/api/branches</code> and MCP <code>list_branches</code> find branches by name, and the
+web UI shows BRANCH and CHANGED boxes when the server has a layout.
+Branch files are text only by default (<code>symbols = true</code> to change that)
+and never import targets. The branch root is not watched; while <code>watch</code>
+is on it is checked for changes every <code>rescan_secs</code> (default 300 s). On a
+public stand-in of 50,000 branch folders (513,000 files) over a
+302,000-file base, the build took 111 s on 4 vCPUs at a 4.0 GB peak,
+searches stayed under 140 ms, and one check of the branch folders took
+16 s of one core.
+A file a branch deletes cannot be represented: the branch view shows the
+base’s copy. See the book’s <a href="https://github.com/jburrow/fast_code_search/blob/main/docs/book/src/guides/branches.md">Branch folders</a>.</li>
+</ul>
+<p><strong>Upgrading:</strong> no index rebuild and no config change unless you add
+<code>[indexer.branches]</code>. <code>branches</code> is now an <code>fcs</code> command word: to search for
+it, use <code>fcs search branches</code>.</p>
 <h2 id="0230---2026-12-04"><a class="header" href="#0230---2026-12-04"><a href="https://github.com/jburrow/fast_code_search/compare/v0.22.0...v0.23.0">0.23.0</a> - 2026-12-04</a></h2>
 <p>Editor and agent APIs: new REST endpoints for workspace symbol search and
 file outlines (<code>/api/symbols</code>, <code>/api/outline</code>), so an editor extension can
@@ -7124,7 +7400,7 @@ ranking are unchanged, and the same-machine A/B found no metric slower
 <p><strong>Upgrading:</strong> the index format is now v14, so the first start after
 upgrading rebuilds the index once. No config change. <code>read</code> and <code>graph</code> are
 now <code>fcs</code> command words: to search for those words, use <code>fcs search read</code>.</p>
-<h3 id="added"><a class="header" href="#added">Added</a></h3>
+<h3 id="added-1"><a class="header" href="#added-1">Added</a></h3>
 <ul>
 <li>
 <p>REST endpoints for editor symbol features, so an extension can build a
@@ -7247,7 +7523,7 @@ still v13). Single-port mode is off unless you set <code>single_port = true</cod
 under <code>[server]</code> or pass <code>--single-port</code>. Diagnostics captures now write
 <code>captured_at</code> ending in <code>Z</code> instead of <code>+00:00</code>; <code>fcs diagnose</code> reads both,
 but your own scripts that parse the field may need to accept <code>Z</code>.</p>
-<h3 id="added-1"><a class="header" href="#added-1">Added</a></h3>
+<h3 id="added-2"><a class="header" href="#added-2">Added</a></h3>
 <ul>
 <li>Single-port mode: <code>single_port = true</code> under <code>[server]</code> (or
 <code>--single-port</code>) serves the gRPC API on <code>web_address</code>, next to the web
@@ -7450,7 +7726,7 @@ to 107 MB resident, the Linux kernel tree from 793 MB to 709 MB, in 8 and
 36 ms, outside the write lock. glibc only; macOS, Windows and the musl
 build are unchanged.</li>
 </ul>
-<h3 id="added-2"><a class="header" href="#added-2">Added</a></h3>
+<h3 id="added-3"><a class="header" href="#added-3">Added</a></h3>
 <ul>
 <li><strong>Where the memory goes.</strong> <code>/api/diagnostics</code> now reports the index’s
 estimated heap per structure (<code>index.memory</code>: posting lists, the file
@@ -7794,7 +8070,7 @@ searches turned away fell from 3% to none and the slowest search from
 same time. Measurements are in the book (How it works &gt; Incremental
 indexing).</li>
 </ul>
-<h3 id="added-3"><a class="header" href="#added-3">Added</a></h3>
+<h3 id="added-4"><a class="header" href="#added-4">Added</a></h3>
 <ul>
 <li><strong>More ways the tests look for wrong answers.</strong> A model-based test
 (<code>tests/lifecycle_model.rs</code>) drives the index through random sequences of
@@ -8026,7 +8302,7 @@ cap; <code>auto</code> and <code>fast</code> honour one.</li>
 files whose path matches (was 5). When more hits exist it says the
 offset of the next page.</li>
 </ul>
-<h3 id="added-4"><a class="header" href="#added-4">Added</a></h3>
+<h3 id="added-5"><a class="header" href="#added-5">Added</a></h3>
 <ul>
 <li><code>[search]</code> configuration section for every search limit, read by the
 web UI, REST, gRPC, <code>fcs</code> and MCP: <code>fast_rank_files</code>,
@@ -8102,7 +8378,7 @@ Python references; the rebuild also picks up the dependency-graph fixes
 for TypeScript, Python and Rust. Results are
 now in rank order with each file’s hits together. The v0.16.1 binaries
 report their version as 0.16.0.</p>
-<h3 id="added-5"><a class="header" href="#added-5">Added</a></h3>
+<h3 id="added-6"><a class="header" href="#added-6">Added</a></h3>
 <ul>
 <li>Reference kinds: each reference is a <code>call</code>, <code>type</code>, <code>value</code> or
 <code>attribute</code>, shown on the result (web UI tag, <code>fcs refs</code> <code>[call]</code>, API
@@ -8351,7 +8627,7 @@ literal, like <code>rg -F</code>: several words are one phrase, quotes and a lea
 <code>-</code> are part of the text, and the <code>-term</code> exclusion and quoted phrases are
 gone. In the web UI, a regex ignores case unless MATCH CASE is on. See
 <em>Changed</em> below before upgrading scripts or saved queries.</p>
-<h3 id="added-6"><a class="header" href="#added-6">Added</a></h3>
+<h3 id="added-7"><a class="header" href="#added-7">Added</a></h3>
 <ul>
 <li>Search finds files by path. Typing or pasting a path (<code>src/web/api.rs</code>,
 <code>api.rs</code>, an absolute path, Windows <code>\</code> separators) lists the matching
@@ -8394,7 +8670,7 @@ API and <code>fcs -e</code> keep matching a regex’s case by default, as ripgre
 <p>Same changes as 0.15.0, with the version number set correctly. The v0.15.0
 tag was pushed before the version bump, so its binaries report 0.14.0 and
 its release has no changelog notes. Use 0.15.1.</p>
-<h3 id="added-7"><a class="header" href="#added-7">Added</a></h3>
+<h3 id="added-8"><a class="header" href="#added-8">Added</a></h3>
 <ul>
 <li>Web UI: go to definition. Ctrl+click (⌘+click on a Mac) a name in the
 file viewer or a result snippet to open where it is defined (a list when
@@ -8437,7 +8713,7 @@ are recognised by name and highlighted, instead of shown as plain text.</li>
 appear as typed rather than as <code>≠</code> and arrows.</li>
 </ul>
 <h2 id="0140---2026-10-08"><a class="header" href="#0140---2026-10-08"><a href="https://github.com/jburrow/fast_code_search/compare/v0.13.0...v0.14.0">0.14.0</a> - 2026-10-08</a></h2>
-<h3 id="added-8"><a class="header" href="#added-8">Added</a></h3>
+<h3 id="added-9"><a class="header" href="#added-9">Added</a></h3>
 <ul>
 <li>A ripgrep backtest: <code>examples/rg_backtest.rs</code> runs every query in
 <code>benches/rg_backtest.toml</code> (124 queries, including cases adapted from
@@ -8595,7 +8871,7 @@ the term became <code>success:</code>. A quote now opens a phrase only when it
 wraps a whole token; any other quote is searched for as written.</li>
 </ul>
 <h2 id="0130---2026-09-08"><a class="header" href="#0130---2026-09-08"><a href="https://github.com/jburrow/fast_code_search/compare/v0.12.1...v0.13.0">0.13.0</a> - 2026-09-08</a></h2>
-<h3 id="added-9"><a class="header" href="#added-9">Added</a></h3>
+<h3 id="added-10"><a class="header" href="#added-10">Added</a></h3>
 <ul>
 <li>A ranking-quality suite: <code>examples/ranking_quality.rs</code> runs the labelled
 queries in <code>benches/ranking_quality.toml</code> (tokio 1.45.0 + Django 5.2)
@@ -8644,7 +8920,7 @@ indexed rather than the bytes currently memory-mapped.</li>
 <code>softprops/action-gh-release</code> 3; the Pages deploy has its own concurrency
 group and pushes without force.</li>
 </ul>
-<h3 id="added-10"><a class="header" href="#added-10">Added</a></h3>
+<h3 id="added-11"><a class="header" href="#added-11">Added</a></h3>
 <ul>
 <li>A documentation site built with mdBook (<code>docs/book</code>, published under
 <code>/docs/</code> on GitHub Pages): Start here, Guides, Reference, How it works,
@@ -8670,7 +8946,7 @@ ranked; benchmark figures are from the latest CI run and link to it.</li>
 moved under <code>docs/internal/</code>.</li>
 </ul>
 <h2 id="0120---2026-09-07"><a class="header" href="#0120---2026-09-07"><a href="https://github.com/jburrow/fast_code_search/compare/v0.11.0...v0.12.0">0.12.0</a> - 2026-09-07</a></h2>
-<h3 id="added-11"><a class="header" href="#added-11">Added</a></h3>
+<h3 id="added-12"><a class="header" href="#added-12">Added</a></h3>
 <ul>
 <li>A Web UI job in CI runs the JavaScript helper tests (<code>npm test</code>, Node’s
 built-in runner over <code>static/tests</code>) and fails if the committed
@@ -8696,7 +8972,7 @@ fallback) with a visible Copied/Copy failed state; the hover-preview
 cache is cleared when the index changes, so previews cannot go stale.</li>
 </ul>
 <h2 id="0110---2026-09-07"><a class="header" href="#0110---2026-09-07"><a href="https://github.com/jburrow/fast_code_search/compare/v0.10.1...v0.11.0">0.11.0</a> - 2026-09-07</a></h2>
-<h3 id="added-12"><a class="header" href="#added-12">Added</a></h3>
+<h3 id="added-13"><a class="header" href="#added-13">Added</a></h3>
 <ul>
 <li><code>fcs</code>, a command-line client (<code>docs/CLI.md</code>): sends queries to the running
 server over the REST API with the web UI’s syntax and modes (<code>refs</code>,
@@ -8871,7 +9147,7 @@ into a 500 until restart; the watcher path is now panic-guarded, runs on an
 <li><code>DependencyIndex::remove_file</code> never pruned the filename index and every
 watcher update pushed a duplicate path entry.</li>
 </ul>
-<h3 id="added-13"><a class="header" href="#added-13">Added</a></h3>
+<h3 id="added-14"><a class="header" href="#added-14">Added</a></h3>
 <ul>
 <li>A real-corpus benchmark (<code>examples/corpus_bench.rs</code>, run in CI over pinned
 tokio and Django checkouts, nightly over the Rust compiler tree) reporting
@@ -8884,7 +9160,7 @@ searches report ranking info too.</li>
 <li>Every result carries <code>line_match_start</code> / <code>line_match_end</code> (byte offsets into
 the full line) and <code>match_column</code> (0-based character column) on REST and gRPC.</li>
 </ul>
-<h3 id="added-14"><a class="header" href="#added-14">Added</a></h3>
+<h3 id="added-15"><a class="header" href="#added-15">Added</a></h3>
 <ul>
 <li>Symbol references: <code>/api/search?references=true</code> (gRPC
 <code>SearchRequest.references</code>) returns the call sites, type mentions and
@@ -9002,7 +9278,7 @@ platform); release binaries are built with thin LTO and stripped.</li>
 repaired; <code>onnxruntime/</code> and the <code>test_corpus</code> gitlinks are no longer tracked.</li>
 </ul>
 <h2 id="090---2026-06-10"><a class="header" href="#090---2026-06-10"><a href="https://github.com/jburrow/fast_code_search/compare/v0.8.0...v0.9.0">0.9.0</a> - 2026-06-10</a></h2>
-<h3 id="added-15"><a class="header" href="#added-15">Added</a></h3>
+<h3 id="added-16"><a class="header" href="#added-16">Added</a></h3>
 <ul>
 <li>Real incremental index updates: file modifications, deletions, and renames now
 update the index in place (<code>TrigramIndex::remove_document</code>, file-store tombstone /
@@ -9047,7 +9323,7 @@ requests abort in-flight so stale results can’t overwrite newer ones; offline 
 tracks server recovery; <code>wss://</code> under HTTPS; rebuilt CSS; removed dead styles.</li>
 </ul>
 <h2 id="080---2026-03-27"><a class="header" href="#080---2026-03-27"><a href="https://github.com/jburrow/fast_code_search/compare/v0.7.5...v0.8.0">0.8.0</a> - 2026-03-27</a></h2>
-<h3 id="added-16"><a class="header" href="#added-16">Added</a></h3>
+<h3 id="added-17"><a class="header" href="#added-17">Added</a></h3>
 <ul>
 <li>Dependency popover and tooltip interactions in the web UI to improve code navigation context.</li>
 <li>Shared search history utilities used by both keyword and semantic UIs for more consistent query history behavior.</li>
@@ -9072,7 +9348,7 @@ tracks server recovery; <code>wss://</code> under HTTPS; rebuilt CSS; removed de
 <li>New UI theme for the keyword search interface with improved layout and styling.</li>
 </ul>
 <h2 id="073---2026-03-20"><a class="header" href="#073---2026-03-20"><a href="https://github.com/jburrow/fast_code_search/compare/v0.7.2...v0.7.3">0.7.3</a> - 2026-03-20</a></h2>
-<h3 id="added-17"><a class="header" href="#added-17">Added</a></h3>
+<h3 id="added-18"><a class="header" href="#added-18">Added</a></h3>
 <ul>
 <li>New agent skills: normalize, onboard, optimize, overdrive, quieter, and teach-impeccable for design context.</li>
 </ul>
@@ -9086,7 +9362,7 @@ tracks server recovery; <code>wss://</code> under HTTPS; rebuilt CSS; removed de
 <li>Benchmark CI failure: reset local changes before gh-pages branch switch to prevent dirty <code>Cargo.lock</code> blocking the workflow (#97).</li>
 </ul>
 <h2 id="072---2026-03-18"><a class="header" href="#072---2026-03-18"><a href="https://github.com/jburrow/fast_code_search/compare/v0.7.1...v0.7.2">0.7.2</a> - 2026-03-18</a></h2>
-<h3 id="added-18"><a class="header" href="#added-18">Added</a></h3>
+<h3 id="added-19"><a class="header" href="#added-19">Added</a></h3>
 <ul>
 <li>Workspace-relative display paths in results (VSCode-style folder name prefix) (#95).</li>
 <li>New agent skills: arrange, audit, bolder, colorize, critique, delight, polish, typeset.</li>
@@ -9107,7 +9383,7 @@ tracks server recovery; <code>wss://</code> under HTTPS; rebuilt CSS; removed de
 <li>Fix semantic web API handlers panicking on a poisoned <code>RwLock</code> (#85).</li>
 <li>Preserve <code>dev/bench/</code> across GitHub Pages deployments (#83).</li>
 </ul>
-<h3 id="added-19"><a class="header" href="#added-19">Added</a></h3>
+<h3 id="added-20"><a class="header" href="#added-20">Added</a></h3>
 <ul>
 <li>URL state encoding for semantic search UI; refactored shared helpers into <code>common.js</code> (#93).</li>
 <li>VS Code configuration and tasks for Rust development.</li>
@@ -9117,7 +9393,7 @@ tracks server recovery; <code>wss://</code> under HTTPS; rebuilt CSS; removed de
 <li>Refactor code structure for improved readability and maintainability.</li>
 </ul>
 <h2 id="070---2026-03-03"><a class="header" href="#070---2026-03-03"><a href="https://github.com/jburrow/fast_code_search/compare/v0.6.9...v0.7.0">0.7.0</a> - 2026-03-03</a></h2>
-<h3 id="added-20"><a class="header" href="#added-20">Added</a></h3>
+<h3 id="added-21"><a class="header" href="#added-21">Added</a></h3>
 <ul>
 <li><strong>GitHub Pages site</strong> (<code>docs/site/</code>): A static project site deployed to <code>gh-pages</code> on every push to <code>main</code> via a new <code>pages.yml</code> workflow. The site includes a features overview, live CI badge matrix, embedded benchmark trend charts (from <code>dev/bench/</code> pushed by <code>github-action-benchmark</code>), Codecov coverage badge, dynamically-rendered changelog (from <code>changelog.json</code> generated at deploy time), and a Getting Started guide. Theme toggle (dark/light) with OS preference detection. The deploy action uses <code>clean-exclude: dev/</code> to preserve benchmark data, and both <code>pages.yml</code> and <code>benchmark.yml</code> share a <code>gh-pages-deploy</code> concurrency group to prevent simultaneous pushes.</li>
 </ul>
@@ -9127,13 +9403,13 @@ tracks server recovery; <code>wss://</code> under HTTPS; rebuilt CSS; removed de
 <li>Version bump and release.</li>
 </ul>
 <h2 id="068---2026-02-28"><a class="header" href="#068---2026-02-28"><a href="https://github.com/jburrow/fast_code_search/compare/v0.6.7...v0.6.8">0.6.8</a> - 2026-02-28</a></h2>
-<h3 id="added-21"><a class="header" href="#added-21">Added</a></h3>
+<h3 id="added-22"><a class="header" href="#added-22">Added</a></h3>
 <ul>
 <li><strong>Automated performance benchmarks in CI</strong>: A new <code>benchmark</code> workflow runs on every push to <code>main</code>. It executes <code>cargo bench</code> for both <code>search_benchmark</code> and <code>persistence_benchmark</code> suites using the Criterion bencher output format, runs the validator binary in JSON mode for functional performance validation, and uploads results as a <code>benchmark-results</code> artifact. Historical trends are tracked in the <code>gh-pages</code> branch via <code>benchmark-action/github-action-benchmark</code>, with automatic alerts on &gt;200% regressions.</li>
 <li><strong>Registered <code>persistence_benchmark</code> in <code>Cargo.toml</code></strong>: The <code>benches/persistence_benchmark.rs</code> suite (save/load index, trigram deserialization, file staleness checks) was already present but not declared as a <code>[[bench]]</code> target. It is now runnable via <code>cargo bench --bench persistence_benchmark</code>.</li>
 </ul>
 <h2 id="067---2026-02-27"><a class="header" href="#067---2026-02-27"><a href="https://github.com/jburrow/fast_code_search/compare/v0.6.6...v0.6.7">0.6.7</a> - 2026-02-27</a></h2>
-<h3 id="added-22"><a class="header" href="#added-22">Added</a></h3>
+<h3 id="added-23"><a class="header" href="#added-23">Added</a></h3>
 <ul>
 <li><strong>Code coverage reports in CI</strong>: A new <code>coverage</code> job runs on every push and pull request using <code>cargo-llvm-cov</code>. The HTML coverage report is uploaded as a <code>coverage-report</code> GitHub Actions artifact and LCOV data is uploaded to Codecov. See the <a href="#code-coverage">Code Coverage</a> section in the copilot instructions for how to generate reports locally.</li>
 </ul>
@@ -9192,12 +9468,12 @@ batch_size = 1000   # raise on high-RAM machines; lower if still OOM
 <li><strong>File count in UI showed mmap-capped number instead of true indexed count</strong>: Because the above fix ensures all files are registered, <code>file_store.len()</code> — which drives the FILES counter in the web UI and <code>/api/status</code> — now reflects the true number of indexed files rather than the OS mmap limit.</li>
 </ul>
 <h2 id="061---2026-02-27"><a class="header" href="#061---2026-02-27"><a href="https://github.com/jburrow/fast_code_search/compare/v0.6.0...v0.6.1">0.6.1</a> - 2026-02-27</a></h2>
-<h3 id="added-23"><a class="header" href="#added-23">Added</a></h3>
+<h3 id="added-24"><a class="header" href="#added-24">Added</a></h3>
 <ul>
 <li><strong>Checkpoint saves during initial indexing</strong>: New <code>checkpoint_interval_files</code> config option under <code>[indexer]</code> (default: <code>0</code> = disabled). When set (e.g. <code>20000</code>), the index is written to <code>index_path</code> every N files during the initial build. If the process is killed before completion, the next run loads the checkpoint and re-indexes only the missing files — no compute is lost. Has no effect if <code>index_path</code> is not configured.</li>
 </ul>
 <h2 id="060---2026-02-27"><a class="header" href="#060---2026-02-27"><a href="https://github.com/jburrow/fast_code_search/compare/v0.5.8...v0.6.0">0.6.0</a> - 2026-02-27</a></h2>
-<h3 id="added-24"><a class="header" href="#added-24">Added</a></h3>
+<h3 id="added-25"><a class="header" href="#added-25">Added</a></h3>
 <ul>
 <li><strong>Non-UTF-8 encoding support</strong>: Files in legacy encodings (Latin-1/ISO-8859-1, Windows-1252, Shift-JIS, UTF-16 LE/BE, etc.) are now automatically detected and transcoded to UTF-8 during indexing, making them fully searchable. Zero performance impact on UTF-8 files (fast path via <code>std::str::from_utf8</code>).
 <ul>
@@ -9229,7 +9505,7 @@ batch_size = 1000   # raise on high-RAM machines; lower if still OOM
 <li><strong>Fix panic in <code>content_safety_check</code> on multi-byte UTF-8 content</strong>: <code>is_binary_content()</code> sliced a <code>&amp;str</code> at a raw byte offset (8192) which panics when that position falls inside a multi-byte UTF-8 character (e.g. CJK text, emoji). The function now operates on <code>as_bytes()</code> directly, avoiding the invalid slice.</li>
 </ul>
 <h2 id="057---2026-02-26"><a class="header" href="#057---2026-02-26"><a href="https://github.com/jburrow/fast_code_search/compare/v0.5.6...v0.5.7">0.5.7</a> - 2026-02-26</a></h2>
-<h3 id="added-25"><a class="header" href="#added-25">Added</a></h3>
+<h3 id="added-26"><a class="header" href="#added-26">Added</a></h3>
 <ul>
 <li><strong>Automatic mmap limit detection</strong>: On Linux the server now reads <code>vm.max_map_count</code> at startup, computes a safe 85 % ceiling, and refuses to map additional files once that ceiling is reached — preventing “cannot allocate memory” crashes on RHEL 7 / CentOS 7 and similar systems with low default limits.</li>
 <li><strong>Startup system-limits logging</strong>: <code>SystemLimits::collect()</code> gathers <code>max_map_count</code>, current map count, open file descriptors, and <code>file-max</code>, then logs them at <code>INFO</code> level on every launch.</li>
@@ -9258,7 +9534,7 @@ batch_size = 1000   # raise on high-RAM machines; lower if still OOM
 <li>Maintenance release: version/changelog update only; no functional code changes.</li>
 </ul>
 <h2 id="054---2026-02-25"><a class="header" href="#054---2026-02-25"><a href="https://github.com/jburrow/fast_code_search/compare/v0.5.3...v0.5.4">0.5.4</a> - 2026-02-25</a></h2>
-<h3 id="added-26"><a class="header" href="#added-26">Added</a></h3>
+<h3 id="added-27"><a class="header" href="#added-27">Added</a></h3>
 <ul>
 <li><strong><code>exclude_files</code> config option</strong>: Explicitly exclude specific file paths from indexing.
 Use this when a file causes a crash — identify it via <code>fcs_last_processed.txt</code> then add it:
@@ -9274,7 +9550,7 @@ Run with <code>RUST_LOG=fast_code_search=debug</code> to see a rolling log of fi
 making the crashing file identifiable from the last log entry.</li>
 </ul>
 <h2 id="053---2026-02-25"><a class="header" href="#053---2026-02-25"><a href="https://github.com/jburrow/fast_code_search/compare/v0.5.2...v0.5.3">0.5.3</a> - 2026-02-25</a></h2>
-<h3 id="added-27"><a class="header" href="#added-27">Added</a></h3>
+<h3 id="added-28"><a class="header" href="#added-28">Added</a></h3>
 <ul>
 <li><strong>Version logged on startup</strong>: The binary version is now emitted as a structured log field
 (<code>version=X.Y.Z</code>) alongside the startup address line, making it easy to confirm which build
@@ -9305,7 +9581,7 @@ are serialised.</li>
 <li><strong>OOM crash during background indexing</strong>: <code>PreIndexedFile</code> was retaining a full copy of each file’s content (<code>String</code>, up to 10 MB each) in memory while rayon processed batches in parallel. With a 500-file batch size this could accumulate up to 5 GB of redundant heap on top of the trigram index, causing an allocation failure on large codebases (~60K files). The <code>content</code> field has been removed from <code>PreIndexedFile</code> — it was only needed transiently inside <code>process()</code> to compute trigrams, symbols, and imports, all of which are now the only data carried into <code>index_batch</code>.</li>
 </ul>
 <h2 id="050---2026-02-25"><a class="header" href="#050---2026-02-25"><a href="https://github.com/jburrow/fast_code_search/compare/v0.4.0...v0.5.0">0.5.0</a> - 2026-02-25</a></h2>
-<h3 id="added-28"><a class="header" href="#added-28">Added</a></h3>
+<h3 id="added-29"><a class="header" href="#added-29">Added</a></h3>
 <ul>
 <li><strong>HNSW vector index for semantic search</strong>: Replaced linear O(n) search with HNSW O(log n) algorithm
 <ul>
@@ -9324,7 +9600,7 @@ are serialised.</li>
 <li>Memory overhead increased to ~3x indexed code size (from ~2x) due to HNSW graph structure</li>
 </ul>
 <h2 id="040---2026-02-09"><a class="header" href="#040---2026-02-09"><a href="https://github.com/jburrow/fast_code_search/compare/v0.3.0...v0.4.0">0.4.0</a> - 2026-02-09</a></h2>
-<h3 id="added-29"><a class="header" href="#added-29">Added</a></h3>
+<h3 id="added-30"><a class="header" href="#added-30">Added</a></h3>
 <ul>
 <li>
 <p><strong>OpenTelemetry distributed tracing</strong>: Both server binaries now export traces via OTLP/gRPC</p>
@@ -9368,7 +9644,7 @@ are serialised.</li>
 <li>Added <code>opentelemetry</code> 0.27, <code>opentelemetry_sdk</code> 0.27 (rt-tokio), <code>opentelemetry-otlp</code> 0.27 (tonic), <code>tracing-opentelemetry</code> 0.28</li>
 </ul>
 <h2 id="030---2026-02-06"><a class="header" href="#030---2026-02-06"><a href="https://github.com/jburrow/fast_code_search/compare/v0.2.4...v0.3.0">0.3.0</a> - 2026-02-06</a></h2>
-<h3 id="added-30"><a class="header" href="#added-30">Added</a></h3>
+<h3 id="added-31"><a class="header" href="#added-31">Added</a></h3>
 <ul>
 <li>
 <p><strong>Expanded language support</strong>: Tree-sitter symbol extraction now supports 18 languages (up from 4)</p>
@@ -9396,7 +9672,7 @@ are serialised.</li>
 <li>Symbol extractor now handles C/C++ function declarators correctly (name is in <code>declarator</code> field, not <code>name</code>)</li>
 </ul>
 <h2 id="024---2026-02-05"><a class="header" href="#024---2026-02-05"><a href="https://github.com/jburrow/fast_code_search/compare/v0.2.3...v0.2.4">0.2.4</a> - 2026-02-05</a></h2>
-<h3 id="added-31"><a class="header" href="#added-31">Added</a></h3>
+<h3 id="added-32"><a class="header" href="#added-32">Added</a></h3>
 <ul>
 <li>
 <p><strong>Two-phase ranking system for large-scale search</strong>: Dramatically improves search performance on codebases with 100k+ files</p>
@@ -9432,7 +9708,7 @@ are serialised.</li>
 <li><code>search_regex()</code> and <code>search_symbols()</code> also use fast ranking for consistency</li>
 </ul>
 <h2 id="023---2026-02-04"><a class="header" href="#023---2026-02-04"><a href="https://github.com/jburrow/fast_code_search/compare/v0.2.2...v0.2.3">0.2.3</a> - 2026-02-04</a></h2>
-<h3 id="added-32"><a class="header" href="#added-32">Added</a></h3>
+<h3 id="added-33"><a class="header" href="#added-33">Added</a></h3>
 <ul>
 <li>
 <p><strong>Terminal progress bars for index loading</strong>: Added animated progress bars when loading a persisted index from disk</p>
@@ -9512,7 +9788,7 @@ are serialised.</li>
 <li><strong>Improved indexing log readability</strong>: The background indexing completion message now formats large numbers with underscore separators (e.g., <code>89_210</code>), rounds <code>files_per_sec</code> to whole numbers, and removes redundant raw byte values.</li>
 </ul>
 <h2 id="021---2026-02-01"><a class="header" href="#021---2026-02-01"><a href="https://github.com/jburrow/fast_code_search/compare/v0.2.0...v0.2.1">0.2.1</a> - 2026-02-01</a></h2>
-<h3 id="added-33"><a class="header" href="#added-33">Added</a></h3>
+<h3 id="added-34"><a class="header" href="#added-34">Added</a></h3>
 <ul>
 <li><strong>Indexing completion stats</strong>: When background indexing completes, the log now reports the total size of indexed text and the current process memory usage in human-readable format (e.g., “150.00 MB”). Uses the <code>sysinfo</code> crate for cross-platform memory reporting.</li>
 </ul>
@@ -9521,7 +9797,7 @@ are serialised.</li>
 <ul>
 <li><strong>Duplicate search results</strong>: Fixed issue where the same file could appear multiple times in search results when discovered via symlinks or different path representations. The <code>FileStore</code> now deduplicates files by canonical path.</li>
 </ul>
-<h3 id="added-34"><a class="header" href="#added-34">Added</a></h3>
+<h3 id="added-35"><a class="header" href="#added-35">Added</a></h3>
 <ul>
 <li><strong>Server-side search timing</strong>: Search API response now includes <code>elapsed_ms</code> field showing the actual server-side query time in milliseconds. The Web UI displays this instead of client-side round-trip time.</li>
 </ul>

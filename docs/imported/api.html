@@ -36,10 +36,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-d7e67593.js";
+            window.path_to_searchindex_js = "../searchindex-16cdd2d9.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-e1b44905.js"></script>
+        <script src="../toc-cd9d5929.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -208,6 +208,7 @@ when the request timeout is hit.</p>
 <tr><td><code>POST /api/impact</code></td><td>The files that use each symbol a diff changes. See <a href="#post-apiimpact">Diff impact</a></td></tr>
 <tr><td><code>POST /mcp</code></td><td>Model Context Protocol for coding agents. See <a href="#mcp-coding-agents">MCP</a></td></tr>
 <tr><td><code>GET /api/graph/…</code></td><td>The import graph: neighbourhoods, impact, import chains, the folder map. See <a href="#import-graph">Import graph</a></td></tr>
+<tr><td><code>GET /api/branches?q=…</code></td><td>Branch folders by name, with their file counts (<code>q</code>: a glob, or text a name contains; <code>offset</code>, <code>limit</code> up to 1,000). Empty without a <a href="https://github.com/jburrow/fast_code_search/blob/main/docs/book/src/guides/branches.md">branch layout</a></td></tr>
 <tr><td><code>GET /api/stats</code></td><td>Index statistics (files, trigrams, dependency edges, content bytes)</td></tr>
 <tr><td><code>GET /api/status</code></td><td>Indexing progress, and how current the index is (see <a href="#index-freshness">Index freshness</a>)</td></tr>
 <tr><td><code>GET /api/health</code></td><td>Liveness (<code>{"status":"healthy","version":…,"problems":N}</code>); <code>problems</code> counts startup and storage problems</td></tr>
@@ -235,6 +236,7 @@ when the request timeout is hit.</p>
 <tr><td><code>case</code></td><td>—</td><td><code>true</code> / <code>false</code> overrides <code>case:</code> in the query. Plain text ignores case by default; a regex is case-sensitive by default and <code>case=false</code> adds <code>(?i)</code>.</td></tr>
 <tr><td><code>word</code></td><td>—</td><td><code>true</code> for whole-word matching.</td></tr>
 <tr><td><code>include</code> / <code>exclude</code></td><td>—</td><td>Semicolon-separated path globs (<code>src/**/*.rs;lib/**</code>).</td></tr>
+<tr><td><code>branch</code> / <code>changed</code></td><td>—</td><td>Semicolon-separated branch names or globs, as <code>branch:</code> / <code>changed:</code> in the query; they apply in regex mode too. See <a href="https://github.com/jburrow/fast_code_search/blob/main/docs/book/src/guides/branches.md">Branch folders</a>.</td></tr>
 <tr><td><code>rank</code></td><td>auto</td><td>Deprecated: every search is ranked the same way, reading candidate files best first (by a per-file score that needs no reads) until the match budget is spent. The only difference left is that <code>full</code> ignores <code>max_files</code>; with the default (no file limit) all three values give the same results. The web UI and MCP no longer offer it.</td></tr>
 <tr><td><code>max_files</code></td><td><code>search.fast_rank_files</code> (no limit)</td><td>Most candidate files a search reads. Capped by <code>search.max_fast_rank_files</code>, reported in <code>max_files_allowed</code> when the server sets one. When <code>candidates_searched</code> &lt; <code>total_candidates</code>, ask again with <code>max_files=total_candidates</code> to search the rest.</td></tr>
 <tr><td><code>context</code></td><td>0</td><td>Context lines before and after each hit, 0 to <code>search.max_context_lines</code> (10).</td></tr>
@@ -271,7 +273,9 @@ truncated window of a long line, see <code>content_truncated</code>);
 <code>line_match_start</code>/<code>line_match_end</code> are byte offsets into the full line and
 <code>match_column</code> the 0-based character column, for placing an editor cursor.
 <code>line_number</code> is 0 for a filename match. <code>match_type</code> is <code>TEXT</code>,
-<code>SYMBOL_DEFINITION</code> or <code>SYMBOL_REFERENCE</code>. <code>file_hits</code> is how many hits
+<code>SYMBOL_DEFINITION</code> or <code>SYMBOL_REFERENCE</code>. A result from a branch folder
+has <code>branch</code>, the branch’s name; with a branch layout, a search without a
+branch filter covers the base only and says so in <code>scope.note</code>. <code>file_hits</code> is how many hits
 the search found in the result’s file across all pages (a file cut at a
 page boundary shows only some of them on this page);
 <code>file_hits_capped: true</code> means the file reached the per-file cap and may
@@ -352,6 +356,7 @@ query minus its operators is searched for as written.</p>
 <tr><td><code>lang:rust</code> / <code>-lang:py</code></td><td>Only / never files of that language.</td></tr>
 <tr><td><code>case:yes</code></td><td>Case-sensitive.</td></tr>
 <tr><td><code>word:yes</code></td><td>Whole words only.</td></tr>
+<tr><td><code>branch:NAME</code> / <code>changed:NAME</code> / <code>-changed:NAME</code></td><td>With a branch layout: the code as that branch sees it / only / never its own files; <code>branch:*</code> is every branch. Without any of them, a search covers the base only and <code>scope.note</code> says so. See <a href="https://github.com/jburrow/fast_code_search/blob/main/docs/book/src/guides/branches.md">Branch folders</a>.</td></tr>
 </tbody>
 </table>
 </div>
@@ -549,13 +554,14 @@ to the same endpoint (it finds the server like every <code>fcs</code> command:
 <tr><th>Tool</th><th>Arguments</th><th>What it returns</th></tr>
 </thead>
 <tbody>
-<tr><td><code>search_code</code></td><td><code>query</code> (the <a href="#query-syntax">query syntax</a>), <code>mode</code> (<code>text</code>, <code>regex</code>, <code>symbols</code>, <code>references</code>), <code>include</code> / <code>exclude</code> globs, <code>limit</code> (default 50, max 1,000: <code>mcp.default_limit</code> / <code>mcp.max_limit</code>), <code>offset</code> (page on from there), <code>max_files</code>, <code>context</code> (0–5); an old client’s <code>rank</code> is accepted and ignored</td><td><code>path:line:column: line</code> per hit, with the match count and, when more exist, the <code>offset</code> of the next page; in text and regex mode up to 20 files whose path matches are listed first (<code>mcp.file_matches</code>)</td></tr>
+<tr><td><code>search_code</code></td><td><code>query</code> (the <a href="#query-syntax">query syntax</a>), <code>mode</code> (<code>text</code>, <code>regex</code>, <code>symbols</code>, <code>references</code>), <code>include</code> / <code>exclude</code> globs, <code>limit</code> (default 50, max 1,000: <code>mcp.default_limit</code> / <code>mcp.max_limit</code>), <code>offset</code> (page on from there), <code>max_files</code>, <code>context</code> (0–5), <code>branch</code> / <code>changed</code> (branch layout only); an old client’s <code>rank</code> is accepted and ignored</td><td><code>path:line:column: line</code> per hit, with the match count and, when more exist, the <code>offset</code> of the next page; in text and regex mode up to 20 files whose path matches are listed first (<code>mcp.file_matches</code>)</td></tr>
 <tr><td><code>read_file</code></td><td><code>path</code>, <code>start_line</code>, <code>end_line</code></td><td>Numbered lines, 200 by default and at most 1,000 (<code>mcp.read_file_lines</code> / <code>mcp.max_read_file_lines</code>), with how to continue</td></tr>
 <tr><td><code>file_dependencies</code></td><td><code>path</code>, <code>direction</code> (<code>in</code>, <code>out</code>, <code>both</code>), <code>depth</code> (1–4), <code>limit</code></td><td>Files it imports and files importing it, by distance, with the line of each direct import</td></tr>
 <tr><td><code>change_impact</code></td><td><code>paths</code> (one or more), <code>limit</code></td><td>Every file that transitively imports any of them, nearest first, split into tests and other code</td></tr>
 <tr><td><code>diff_impact</code></td><td><code>diff</code> (unified diff), <code>root</code> (optional), <code>max_files</code> (default 50, 0 = all), <code>max_lines</code> (default 2)</td><td>For each symbol the diff changes, the files that use it, best first, with use lines and tiers. See <a href="#post-apiimpact"><code>POST /api/impact</code></a></td></tr>
 <tr><td><code>import_path</code></td><td><code>from</code>, <code>to</code></td><td>The shortest chain of imports between two files, either way round</td></tr>
 <tr><td><code>dependency_overview</code></td><td><code>directory</code> (optional), <code>limit</code></td><td>The most connected folders, the heaviest folder-to-folder imports, folder cycles and hub files</td></tr>
+<tr><td><code>list_branches</code></td><td><code>query</code> (a glob, or text a name contains), <code>limit</code>, <code>offset</code></td><td>Branch folders by name with their file counts, when the server has a <a href="https://github.com/jburrow/fast_code_search/blob/main/docs/book/src/guides/branches.md">branch layout</a></td></tr>
 <tr><td><code>index_status</code></td><td><code>paths</code> (optional, at most 100)</td><td>When the index last synced with disk and whether file watching is on, plus, for each path, whether it is current, stale, not indexed yet or deleted. See <a href="#index-freshness">Index freshness</a></td></tr>
 </tbody>
 </table>
@@ -658,6 +664,15 @@ it is slow (a search over <code>slow_search_secs</code>, a lock wait over
 <code>lock_wait_secs</code>) or stuck (no progress for <code>stall_secs</code>), saying what it
 was doing; <code>fcs diagnose</code> summarizes them. Off by default; see the book’s
 <a href="https://github.com/jburrow/fast_code_search/blob/main/docs/book/src/guides/diagnostic-captures.md">Diagnostic captures</a>.</p>
+<p><code>[indexer.branches]</code> indexes a folder whose child folders are branches of
+a base tree, each holding only the whole files the branch changed:</p>
+<pre><code class="language-toml">[indexer.branches]
+root = "/data/branches"   # every folder directly in it is a branch
+base = "/data/main"       # what they change; branch:NAME overlays NAME on it
+symbols = false           # branch files are text only (default)
+rescan_secs = 300         # how often the branch folders are checked (0 = never)
+</code></pre>
+<p>See <a href="https://github.com/jburrow/fast_code_search/blob/main/docs/book/src/guides/branches.md">Branch folders</a>.</p>
 <p>Changing exclude patterns, extensions, the size cap or a <code>.gitignore</code> takes
 effect on the next start: files that are no longer eligible are dropped
 when the persisted index is reconciled.</p>

@@ -36,10 +36,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-d7e67593.js";
+            window.path_to_searchindex_js = "../searchindex-16cdd2d9.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-e1b44905.js"></script>
+        <script src="../toc-cd9d5929.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -395,6 +395,19 @@ show_root_name = true
 # Peak RAM scales with batch_size x average file size x ~4: lower it on small
 # machines, raise it on large ones to reduce lock contention.
 batch_size = 500
+
+# A branch layout (off by default): a folder whose child folders are branches
+# of another root. Each branch folder holds only the whole files the branch
+# changed or added, at the same paths as in the base. Search with
+# branch:NAME (the repository as NAME sees it; branch:* for every branch) or
+# changed:NAME (only NAME's files); without either, a search covers the base
+# only. Both folders are indexed; they are added to paths if missing.
+# [indexer.branches]
+# root = "/data/branches"
+# base = "/data/main"
+# symbols = false   # branch files are text only (default)
+# rescan_secs = 300   # check the branch folders for changes this often while
+#                     # watch is on (0 = never); the branch root is not watched
 
 [telemetry]
 # Enable OpenTelemetry trace export (default: false)

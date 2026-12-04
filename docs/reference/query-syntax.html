@@ -36,10 +36,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-d7e67593.js";
+            window.path_to_searchindex_js = "../searchindex-16cdd2d9.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-e1b44905.js"></script>
+        <script src="../toc-cd9d5929.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -204,6 +204,8 @@ included, is part of the text.</p>
 <tr><td><code>lang:rust</code>, <code>-lang:py</code></td><td>Only / never files of that language (by extension: <code>rs</code>/<code>rust</code>, <code>py</code>/<code>python</code>, <code>ts</code>, <code>js</code>, <code>go</code>, <code>java</code>, …).</td></tr>
 <tr><td><code>rdeps:src/search/ranking.rs</code></td><td>Only that file and the files that import it. See <a href="#search-by-imports-deps-and-rdeps">Search by imports</a>.</td></tr>
 <tr><td><code>deps:app/main.py</code></td><td>Only that file and the files it imports.</td></tr>
+<tr><td><code>branch:feature-1234</code></td><td>Only the code as that branch folder sees it: its files plus the base’s files it does not replace; <code>branch:*</code> for every branch. With a <a href="../guides/branches.html">branch layout</a>, a search without <code>branch:</code> or <code>changed:</code> covers the base only.</td></tr>
+<tr><td><code>changed:feature-1234</code>, <code>-changed:feature-1234</code></td><td>Only / never the files that branch folder holds.</td></tr>
 <tr><td><code>case:yes</code></td><td>Match case exactly (the default is case-insensitive).</td></tr>
 <tr><td><code>word:yes</code></td><td>Whole words only.</td></tr>
 <tr><td><code>kind:call</code>, <code>-kind:attribute</code></td><td>References only: keep / drop references of that kind (<code>call</code>, <code>type</code>, <code>value</code>, <code>attribute</code>). See <a href="#reference-kinds-kind">Reference kinds</a>.</td></tr>

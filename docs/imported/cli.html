@@ -36,10 +36,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-d7e67593.js";
+            window.path_to_searchindex_js = "../searchindex-16cdd2d9.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-e1b44905.js"></script>
+        <script src="../toc-cd9d5929.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -329,13 +329,14 @@ prints the REST answer instead.</p>
 <tr><th>Command</th><th>MCP tool</th><th>REST</th></tr>
 </thead>
 <tbody>
-<tr><td><code>fcs QUERY</code>, <code>fcs refs</code>, <code>fcs symbols</code> (<code>-n</code>, <code>--offset</code>, <code>--max-files</code>, <code>-C</code>, <code>-g</code>, <code>--exclude</code>, <code>-s</code>/<code>-i</code>, <code>-w</code>, <code>-e</code>, <code>--deps</code>, <code>--rdeps</code>)</td><td><code>search_code</code></td><td><code>GET /api/search</code></td></tr>
+<tr><td><code>fcs QUERY</code>, <code>fcs refs</code>, <code>fcs symbols</code> (<code>-n</code>, <code>--offset</code>, <code>--max-files</code>, <code>-C</code>, <code>-g</code>, <code>--exclude</code>, <code>-s</code>/<code>-i</code>, <code>-w</code>, <code>-e</code>, <code>--deps</code>, <code>--rdeps</code>, <code>--branch</code>, <code>--changed</code>)</td><td><code>search_code</code></td><td><code>GET /api/search</code></td></tr>
 <tr><td><code>fcs read PATH[:N[-M]]</code> (<code>--start</code>, <code>--end</code>, <code>-n LINES</code>)</td><td><code>read_file</code></td><td><code>GET /api/file</code></td></tr>
 <tr><td><code>fcs graph deps PATH</code> (<code>--direction in|out|both</code>, <code>--depth 1-4</code>, <code>--limit</code>)</td><td><code>file_dependencies</code></td><td><code>GET /api/graph/neighborhood</code> + <code>/api/graph/imports</code></td></tr>
 <tr><td><code>fcs graph affected PATH…</code> (<code>--limit</code>)</td><td><code>change_impact</code></td><td><code>GET /api/graph/change-impact</code></td></tr>
 <tr><td><code>fcs impact</code></td><td><code>diff_impact</code></td><td><code>POST /api/impact</code></td></tr>
 <tr><td><code>fcs graph path FROM TO</code></td><td><code>import_path</code></td><td><code>GET /api/graph/path</code></td></tr>
 <tr><td><code>fcs graph overview [DIR]</code> (<code>--limit</code>)</td><td><code>dependency_overview</code></td><td><code>GET /api/graph/modules</code> + <code>/api/graph/files</code></td></tr>
+<tr><td><code>fcs branches [PATTERN]</code> (<code>-n</code>, <code>--offset</code>)</td><td><code>list_branches</code></td><td><code>GET /api/branches</code></td></tr>
 <tr><td><code>fcs status [PATH…]</code></td><td><code>index_status</code></td><td><code>GET /api/status?paths=</code></td></tr>
 </tbody>
 </table>
@@ -346,7 +347,7 @@ MCP tool reads 200 lines by default), and <code>PATH:N</code>, <code>PATH:N-M</c
 files per hop or group by default, <code>[mcp] graph_default_limit</code>), and a
 capped list says how many more there are. <code>fcs graph affected</code> and <code>fcs graph path</code> exit 1 when nothing is affected or no chain exists.</p>
 <p>These commands need the server: unlike a search, they have no offline
-fallback, and <code>--offline</code> is an error. The words <code>read</code> and <code>graph</code> are
+fallback, and <code>--offline</code> is an error. The words <code>read</code>, <code>graph</code> and <code>branches</code> are
 commands, like <code>status</code>; to search for one of them write <code>fcs search read</code>.</p>
 <p>An agent skill that teaches a coding agent to use these commands is in
 <a href="https://github.com/jburrow/fast_code_search/blob/main/skills/fcs/SKILL.md"><code>skills/fcs/SKILL.md</code></a>.</p>
