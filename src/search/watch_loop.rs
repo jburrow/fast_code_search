@@ -48,7 +48,7 @@ pub struct WatchLoopConfig {
 
 /// Start watching the configured index paths with the configured excludes.
 /// The branch root, if any, is left out: it is rescanned on a timer (see
-/// [`BranchRescan`]).
+/// `BranchRescan`).
 pub fn start_watcher(indexer: &IndexerConfig) -> Result<FileWatcher> {
     FileWatcher::new(WatcherConfig {
         paths: indexer.paths.iter().map(PathBuf::from).collect(),
