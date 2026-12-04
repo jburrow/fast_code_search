@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-864f3ddd.js";
+            window.path_to_searchindex_js = "../searchindex-6db782d8.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-e1b44905.js"></script>
@@ -188,26 +188,58 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <h2 id="unreleased"><a class="header" href="#unreleased"><a href="https://github.com/jburrow/fast_code_search/compare/v0.22.0...HEAD">Unreleased</a></a></h2>
 <h3 id="added"><a class="header" href="#added">Added</a></h3>
 <ul>
-<li>Every MCP tool now has an <code>fcs</code> command that prints the same text, from
+<li>
+<p>REST endpoints for editor symbol features, so an extension can build a
+workspace symbol search and an outline on fcs (VS Code’s
+<code>WorkspaceSymbolProvider</code> and <code>DocumentSymbolProvider</code>, LSP
+<code>workspace/symbol</code> and <code>textDocument/documentSymbol</code>).
+<code>GET /api/symbols?q=…</code> lists definitions by name, one row each, best
+first, with <code>kind</code>, <code>lsp_kind</code>, <code>container</code> (<code>Model.save</code>), the name’s
+LSP range (UTF-16 columns) and an exact <code>total</code>; <code>fuzzy=true</code> also
+matches names holding the query’s letters in order. <code>GET /api/outline</code>
+and <code>POST /api/outline</code> (for unsaved text) give a file’s definitions as
+a tree with each declaration’s whole range and its name’s. See “Symbols
+for editors” in the API reference, with the limitations.</p>
+</li>
+<li>
+<p>Every MCP tool now has an <code>fcs</code> command that prints the same text, from
 the same code: <code>fcs read PATH[:N[-M]]</code> (read_file), <code>fcs graph deps</code>
 (file_dependencies), <code>fcs graph affected PATH…</code> (change_impact),
 <code>fcs graph path FROM TO</code> (import_path), <code>fcs graph overview [DIR]</code>
 (dependency_overview) and <code>fcs status PATH…</code> (index_status). <code>--json</code>
 prints the REST answer. They need the server (no offline fallback), and
 <code>read</code> and <code>graph</code> are now command words: search for them with
-<code>fcs search read</code>.</li>
-<li><code>GET /api/graph/change-impact?files=a;b</code>: every file that imports any of
+<code>fcs search read</code>.</p>
+</li>
+<li>
+<p><code>GET /api/graph/change-impact?files=a;b</code>: every file that imports any of
 several files, flat and nearest first, tests apart, with totals. MCP
 <code>change_impact</code> now answers from it, so the REST API covers every MCP
-tool.</li>
-<li><code>FCS_TOKEN</code>: when set, <code>fcs</code> (and <code>fcs mcp</code>) send
+tool.</p>
+</li>
+<li>
+<p><code>FCS_TOKEN</code>: when set, <code>fcs</code> (and <code>fcs mcp</code>) send
 <code>Authorization: Bearer $FCS_TOKEN</code> with every request, for a server behind
-an authenticating proxy. The server itself still checks no credentials.</li>
-<li><code>skills/fcs/SKILL.md</code>: a Claude Code agent skill that drives the <code>fcs</code>
-command (search, read, the import graph, index freshness).</li>
+an authenticating proxy. The server itself still checks no credentials.</p>
+</li>
+<li>
+<p><code>skills/fcs/SKILL.md</code>: a Claude Code agent skill that drives the <code>fcs</code>
+command (search, read, the import graph, index freshness).</p>
+</li>
 </ul>
 <h3 id="changed"><a class="header" href="#changed">Changed</a></h3>
 <ul>
+<li>
+<p>Each symbol in the index now records its container (the class, <code>impl</code>,
+module or function it is defined in). Index format v14: the first start
+after upgrading rebuilds the index. Symbols stay 16 bytes in memory and
+take 16 bytes on disk instead of 14.</p>
+</li>
+<li>
+<p>Kinds follow the syntax more closely: a Python or PHP function defined
+in a class is a <code>method</code>, and a TypeScript <code>namespace</code> is a <code>module</code>
+rather than a <code>class</code>.</p>
+</li>
 <li>
 <p>MCP <code>dependency_overview</code> now says how many folder imports its <code>limit</code>
 left out.</p>

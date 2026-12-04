@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-864f3ddd.js";
+            window.path_to_searchindex_js = "../searchindex-6db782d8.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-e1b44905.js"></script>
@@ -201,6 +201,11 @@ With <code>--absolute</code> the links resolve regardless of the folder you open
 The repository also contains a
 <a href="https://github.com/jburrow/fast_code_search/tree/main/vscode-extension">VS Code extension</a>
 that talks to the server directly.</p>
+<p>To build symbol search or an outline on fcs in your own extension, use
+<code>/api/symbols</code> and <code>/api/outline</code>: they return names, kinds, containers and
+LSP ranges that map onto VS Code’s <code>SymbolInformation</code> and
+<code>DocumentSymbol</code> (see
+<a href="../imported/api.html#symbols-for-editors">Symbols for editors</a>).</p>
 <h2 id="emacs"><a class="header" href="#emacs">Emacs</a></h2>
 <p><code>M-x grep</code> with <code>fcs --format vimgrep --absolute QUERY</code> produces a
 compilation buffer whose entries jump to the file and line.</p>

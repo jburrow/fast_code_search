@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-864f3ddd.js";
+            window.path_to_searchindex_js = "../searchindex-6db782d8.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-e1b44905.js"></script>
@@ -202,6 +202,8 @@ when the request timeout is hit.</p>
 <tr><td><code>GET /api/search</code></td><td>Search (text, regex, symbols, references)</td></tr>
 <tr><td><code>GET /api/file?file=…</code></td><td>Full content of an indexed file</td></tr>
 <tr><td><code>GET /api/context?file=…&amp;line=N&amp;context=K</code></td><td>Lines around a match (K ≤ 200)</td></tr>
+<tr><td><code>GET /api/symbols?q=…</code></td><td>Definitions by name, one row each, with kind, container and the name’s LSP range: for an editor’s workspace symbol search. See <a href="#symbols-for-editors">Symbols for editors</a></td></tr>
+<tr><td><code>GET /api/outline?file=…</code> / <code>POST /api/outline</code></td><td>A file’s definitions as a tree, each with its whole declaration’s range and its name’s: for an editor’s outline</td></tr>
 <tr><td><code>GET /api/dependents?file=…</code> / <code>GET /api/dependencies?file=…</code></td><td>Files that import this file / files it imports</td></tr>
 <tr><td><code>POST /api/impact</code></td><td>The files that use each symbol a diff changes. See <a href="#post-apiimpact">Diff impact</a></td></tr>
 <tr><td><code>POST /mcp</code></td><td>Model Context Protocol for coding agents. See <a href="#mcp-coding-agents">MCP</a></td></tr>
@@ -402,6 +404,94 @@ edge, so it is left out too.</p>
 </div>
 <p>Imports are resolved for Rust (<code>crate::</code>, <code>self::</code>, <code>super::</code>, sibling
 modules and the crate’s own name), Python and JavaScript/TypeScript.</p>
+<h3 id="symbols-for-editors"><a class="header" href="#symbols-for-editors">Symbols for editors</a></h3>
+<p>Two endpoints give an editor what its symbol features need, so an
+extension can implement them over fcs: VS Code’s <code>WorkspaceSymbolProvider</code>
+(Ctrl+T) from <code>/api/symbols</code> and <code>DocumentSymbolProvider</code> (outline,
+breadcrumbs) from <code>/api/outline</code>, or LSP <code>workspace/symbol</code> and
+<code>textDocument/documentSymbol</code>.</p>
+<p>Positions come both ways. <code>line</code> is 1-based, as in search results.
+<code>range</code> and <code>selection_range</code> are LSP ranges: 0-based <code>line</code>, <code>character</code>
+in UTF-16 code units, end exclusive, ready for <code>new vscode.Range(...)</code>.
+<code>kind</code> is a name and <code>lsp_kind</code> the LSP <code>SymbolKind</code> number (VS Code’s
+<code>SymbolKind</code> is one less). <code>container</code> is the definitions a symbol sits
+inside, outermost first, joined with <code>.</code> (<code>Model.save</code>, <code>net.Server</code> for a
+method in <code>impl Server</code> inside <code>mod net</code>).</p>
+<h4 id="get-apisymbols"><a class="header" href="#get-apisymbols"><code>GET /api/symbols</code></a></h4>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Parameter</th><th>Default</th><th>Description</th></tr>
+</thead>
+<tbody>
+<tr><td><code>q</code></td><td>required</td><td>The name or part of it. Empty returns nothing. No query syntax: <code>file:</code> and the like are part of the name.</td></tr>
+<tr><td><code>max</code></td><td>50</td><td>Page size, as <code>/api/search</code> (<code>search.default_page_size</code>, at most <code>search.max_page_size</code>).</td></tr>
+<tr><td><code>offset</code></td><td>0</td><td>Definitions to skip (at most <code>search.max_page_offset</code>).</td></tr>
+<tr><td><code>case</code></td><td>false</td><td>Compare case exactly.</td></tr>
+<tr><td><code>fuzzy</code></td><td>false</td><td>Also match names that hold the query’s letters in order (<code>srchEng</code> finds <code>SearchEngine</code>); case is ignored. They rank after every name that holds the query whole. It checks every distinct name in the index, so it costs more as the index grows: 1.5 to 2.6 ms more per query on tokio + Django (same run as the outline timings below). VS Code asks providers for exactly this relaxed matching (it re-scores what they return but cannot show what they leave out), so a <code>WorkspaceSymbolProvider</code> should turn it on.</td></tr>
+<tr><td><code>kind</code></td><td>all</td><td>Comma-separated kinds to keep: <code>function</code>, <code>method</code>, <code>class</code>, <code>struct</code>, <code>enum</code>, <code>interface</code>, <code>trait</code>, <code>type</code>, <code>module</code>, <code>macro</code>, <code>field</code>, <code>property</code>, <code>constant</code>, <code>variable</code>.</td></tr>
+<tr><td><code>include</code> / <code>exclude</code></td><td>none</td><td>Semicolon-separated path globs, as <code>/api/search</code>.</td></tr>
+</tbody>
+</table>
+</div>
+<p>The answer: <code>symbols</code>, best first, each with <code>name</code>, <code>kind</code>, <code>lsp_kind</code>,
+<code>container</code> (absent at the top level), <code>file_path</code> (as search results
+show it; what <code>/api/file</code> and <code>/api/outline</code> take), <code>line</code>, <code>column</code>
+(0-based characters, as <code>match_column</code>), <code>selection_range</code> (the name),
+<code>score</code>, and <code>stale: true</code> when the file changed since it was indexed and
+the name is no longer on its line (the indexed position is given; the
+definition is still listed). Then <code>total</code> (every matching definition, on
+every page), <code>offset</code>, <code>next_offset</code> when more exist, <code>indexing: true</code>
+while the index is still being built (files not indexed yet cannot
+match), and <code>elapsed_ms</code>.</p>
+<p>Ranking is symbol search’s: an exact name (ignoring case) first, then
+names that start with the query, then names that contain it, then fuzzy
+matches; within each, types and functions above variables and constants,
+a Rust <code>impl</code> block below its type, and files by the same file score as
+every search. Ties go by path, then line. Unlike symbol mode of
+<code>/api/search</code>, which lists matching lines, every definition is its own
+row, and file names are not symbols here.</p>
+<p>To turn a result into a VS Code <code>SymbolInformation</code>, use <code>selection_range</code>
+as the location’s range. Its whole declaration is in <code>/api/outline</code> for the
+file, if the editor wants it (<code>resolveWorkspaceSymbol</code>).</p>
+<h4 id="get-apioutline-post-apioutline"><a class="header" href="#get-apioutline-post-apioutline"><code>GET /api/outline</code>, <code>POST /api/outline</code></a></h4>
+<p><code>GET /api/outline?file=PATH</code> outlines an indexed file as it is on disk
+(<code>file</code> as search results show it; a unique suffix works; 404 when it is
+not indexed). <code>POST /api/outline</code> with <code>{"file": PATH, "content": TEXT}</code>
+outlines the text sent, such as an editor’s unsaved buffer; <code>file</code> picks
+the language and need not be indexed.</p>
+<p>The answer: <code>file</code>, <code>supported</code> (false when fcs does not parse that
+language, so an empty outline means “unsupported”, not “no definitions”),
+<code>total</code> (definitions at every depth) and <code>symbols</code>, the top-level
+definitions in source order. Each has <code>name</code>, <code>kind</code>, <code>lsp_kind</code>,
+<code>container</code>, <code>line</code>, <code>range</code> (the whole declaration: Python decorators and
+a JavaScript <code>export</code> included, Rust attributes not), <code>selection_range</code>
+(the name) and <code>children</code>, nested the same way. These map one to one onto
+VS Code’s <code>DocumentSymbol</code>.</p>
+<p>The file is parsed on each request (the index keeps where a definition
+starts, not where it ends). Measured on tokio 1.45.0 and Django 5.2 (the
+3,527 Rust and Python files, one 4-core cloud VM, 2026-12-03): median
+0.4 ms, 95th percentile 5 ms, and 76 ms for the largest file (375 KB).</p>
+<h4 id="limitations"><a class="header" href="#limitations">Limitations</a></h4>
+<p>Containers and kinds come from the syntax tree, file by file, not from a
+compiler:</p>
+<ul>
+<li>A C++ method defined outside its class (<code>void Widget::draw() {}</code>) is
+named <code>Widget::draw</code> and has no container.</li>
+<li>PHP <code>namespace App;</code> (the statement form, without braces) is not a
+container; <code>namespace App { ... }</code> is.</li>
+<li>A Rust <code>impl Foo&lt;T&gt;</code> block is a symbol of kind <code>class</code> named <code>Foo&lt;T&gt;</code>;
+the methods in it have container <code>Foo</code>. A Go method’s container is its
+receiver type.</li>
+<li>Rust items inside a macro call (<code>cfg_if! { ... }</code>) are found, but on
+the macro’s first line their column can be off.</li>
+<li>Struct fields, enum variants and local variables are symbols only
+where the language’s tags query reports them (for example C# properties
+and PHP properties are, Rust struct fields and Python class attributes
+with a type annotation are not).</li>
+<li><code>/api/symbols</code> searches the index, so it sees files as they were last
+indexed; only <code>POST /api/outline</code> sees unsaved text.</li>
+</ul>
 <h3 id="post-apiimpact"><a class="header" href="#post-apiimpact"><code>POST /api/impact</code></a></h3>
 <p>For each function, class, method, type or constant a unified diff changes,
 the files that use it. The body is JSON:</p>

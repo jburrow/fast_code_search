@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "searchindex-864f3ddd.js";
+            window.path_to_searchindex_js = "searchindex-6db782d8.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-e1b44905.js"></script>
@@ -802,6 +802,11 @@ With <code>--absolute</code> the links resolve regardless of the folder you open
 The repository also contains a
 <a href="https://github.com/jburrow/fast_code_search/tree/main/vscode-extension">VS Code extension</a>
 that talks to the server directly.</p>
+<p>To build symbol search or an outline on fcs in your own extension, use
+<code>/api/symbols</code> and <code>/api/outline</code>: they return names, kinds, containers and
+LSP ranges that map onto VS Code’s <code>SymbolInformation</code> and
+<code>DocumentSymbol</code> (see
+<a href="#symbols-for-editors">Symbols for editors</a>).</p>
 <h2 id="emacs"><a class="header" href="#emacs">Emacs</a></h2>
 <p><code>M-x grep</code> with <code>fcs --format vimgrep --absolute QUERY</code> produces a
 compilation buffer whose entries jump to the file and line.</p>
@@ -1867,6 +1872,8 @@ when the request timeout is hit.</p>
 <tr><td><code>GET /api/search</code></td><td>Search (text, regex, symbols, references)</td></tr>
 <tr><td><code>GET /api/file?file=…</code></td><td>Full content of an indexed file</td></tr>
 <tr><td><code>GET /api/context?file=…&amp;line=N&amp;context=K</code></td><td>Lines around a match (K ≤ 200)</td></tr>
+<tr><td><code>GET /api/symbols?q=…</code></td><td>Definitions by name, one row each, with kind, container and the name’s LSP range: for an editor’s workspace symbol search. See <a href="#symbols-for-editors">Symbols for editors</a></td></tr>
+<tr><td><code>GET /api/outline?file=…</code> / <code>POST /api/outline</code></td><td>A file’s definitions as a tree, each with its whole declaration’s range and its name’s: for an editor’s outline</td></tr>
 <tr><td><code>GET /api/dependents?file=…</code> / <code>GET /api/dependencies?file=…</code></td><td>Files that import this file / files it imports</td></tr>
 <tr><td><code>POST /api/impact</code></td><td>The files that use each symbol a diff changes. See <a href="#post-apiimpact">Diff impact</a></td></tr>
 <tr><td><code>POST /mcp</code></td><td>Model Context Protocol for coding agents. See <a href="#mcp-coding-agents">MCP</a></td></tr>
@@ -2067,6 +2074,94 @@ edge, so it is left out too.</p>
 </div>
 <p>Imports are resolved for Rust (<code>crate::</code>, <code>self::</code>, <code>super::</code>, sibling
 modules and the crate’s own name), Python and JavaScript/TypeScript.</p>
+<h3 id="symbols-for-editors"><a class="header" href="#symbols-for-editors">Symbols for editors</a></h3>
+<p>Two endpoints give an editor what its symbol features need, so an
+extension can implement them over fcs: VS Code’s <code>WorkspaceSymbolProvider</code>
+(Ctrl+T) from <code>/api/symbols</code> and <code>DocumentSymbolProvider</code> (outline,
+breadcrumbs) from <code>/api/outline</code>, or LSP <code>workspace/symbol</code> and
+<code>textDocument/documentSymbol</code>.</p>
+<p>Positions come both ways. <code>line</code> is 1-based, as in search results.
+<code>range</code> and <code>selection_range</code> are LSP ranges: 0-based <code>line</code>, <code>character</code>
+in UTF-16 code units, end exclusive, ready for <code>new vscode.Range(...)</code>.
+<code>kind</code> is a name and <code>lsp_kind</code> the LSP <code>SymbolKind</code> number (VS Code’s
+<code>SymbolKind</code> is one less). <code>container</code> is the definitions a symbol sits
+inside, outermost first, joined with <code>.</code> (<code>Model.save</code>, <code>net.Server</code> for a
+method in <code>impl Server</code> inside <code>mod net</code>).</p>
+<h4 id="get-apisymbols"><a class="header" href="#get-apisymbols"><code>GET /api/symbols</code></a></h4>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Parameter</th><th>Default</th><th>Description</th></tr>
+</thead>
+<tbody>
+<tr><td><code>q</code></td><td>required</td><td>The name or part of it. Empty returns nothing. No query syntax: <code>file:</code> and the like are part of the name.</td></tr>
+<tr><td><code>max</code></td><td>50</td><td>Page size, as <code>/api/search</code> (<code>search.default_page_size</code>, at most <code>search.max_page_size</code>).</td></tr>
+<tr><td><code>offset</code></td><td>0</td><td>Definitions to skip (at most <code>search.max_page_offset</code>).</td></tr>
+<tr><td><code>case</code></td><td>false</td><td>Compare case exactly.</td></tr>
+<tr><td><code>fuzzy</code></td><td>false</td><td>Also match names that hold the query’s letters in order (<code>srchEng</code> finds <code>SearchEngine</code>); case is ignored. They rank after every name that holds the query whole. It checks every distinct name in the index, so it costs more as the index grows: 1.5 to 2.6 ms more per query on tokio + Django (same run as the outline timings below). VS Code asks providers for exactly this relaxed matching (it re-scores what they return but cannot show what they leave out), so a <code>WorkspaceSymbolProvider</code> should turn it on.</td></tr>
+<tr><td><code>kind</code></td><td>all</td><td>Comma-separated kinds to keep: <code>function</code>, <code>method</code>, <code>class</code>, <code>struct</code>, <code>enum</code>, <code>interface</code>, <code>trait</code>, <code>type</code>, <code>module</code>, <code>macro</code>, <code>field</code>, <code>property</code>, <code>constant</code>, <code>variable</code>.</td></tr>
+<tr><td><code>include</code> / <code>exclude</code></td><td>none</td><td>Semicolon-separated path globs, as <code>/api/search</code>.</td></tr>
+</tbody>
+</table>
+</div>
+<p>The answer: <code>symbols</code>, best first, each with <code>name</code>, <code>kind</code>, <code>lsp_kind</code>,
+<code>container</code> (absent at the top level), <code>file_path</code> (as search results
+show it; what <code>/api/file</code> and <code>/api/outline</code> take), <code>line</code>, <code>column</code>
+(0-based characters, as <code>match_column</code>), <code>selection_range</code> (the name),
+<code>score</code>, and <code>stale: true</code> when the file changed since it was indexed and
+the name is no longer on its line (the indexed position is given; the
+definition is still listed). Then <code>total</code> (every matching definition, on
+every page), <code>offset</code>, <code>next_offset</code> when more exist, <code>indexing: true</code>
+while the index is still being built (files not indexed yet cannot
+match), and <code>elapsed_ms</code>.</p>
+<p>Ranking is symbol search’s: an exact name (ignoring case) first, then
+names that start with the query, then names that contain it, then fuzzy
+matches; within each, types and functions above variables and constants,
+a Rust <code>impl</code> block below its type, and files by the same file score as
+every search. Ties go by path, then line. Unlike symbol mode of
+<code>/api/search</code>, which lists matching lines, every definition is its own
+row, and file names are not symbols here.</p>
+<p>To turn a result into a VS Code <code>SymbolInformation</code>, use <code>selection_range</code>
+as the location’s range. Its whole declaration is in <code>/api/outline</code> for the
+file, if the editor wants it (<code>resolveWorkspaceSymbol</code>).</p>
+<h4 id="get-apioutline-post-apioutline"><a class="header" href="#get-apioutline-post-apioutline"><code>GET /api/outline</code>, <code>POST /api/outline</code></a></h4>
+<p><code>GET /api/outline?file=PATH</code> outlines an indexed file as it is on disk
+(<code>file</code> as search results show it; a unique suffix works; 404 when it is
+not indexed). <code>POST /api/outline</code> with <code>{"file": PATH, "content": TEXT}</code>
+outlines the text sent, such as an editor’s unsaved buffer; <code>file</code> picks
+the language and need not be indexed.</p>
+<p>The answer: <code>file</code>, <code>supported</code> (false when fcs does not parse that
+language, so an empty outline means “unsupported”, not “no definitions”),
+<code>total</code> (definitions at every depth) and <code>symbols</code>, the top-level
+definitions in source order. Each has <code>name</code>, <code>kind</code>, <code>lsp_kind</code>,
+<code>container</code>, <code>line</code>, <code>range</code> (the whole declaration: Python decorators and
+a JavaScript <code>export</code> included, Rust attributes not), <code>selection_range</code>
+(the name) and <code>children</code>, nested the same way. These map one to one onto
+VS Code’s <code>DocumentSymbol</code>.</p>
+<p>The file is parsed on each request (the index keeps where a definition
+starts, not where it ends). Measured on tokio 1.45.0 and Django 5.2 (the
+3,527 Rust and Python files, one 4-core cloud VM, 2026-12-03): median
+0.4 ms, 95th percentile 5 ms, and 76 ms for the largest file (375 KB).</p>
+<h4 id="limitations-1"><a class="header" href="#limitations-1">Limitations</a></h4>
+<p>Containers and kinds come from the syntax tree, file by file, not from a
+compiler:</p>
+<ul>
+<li>A C++ method defined outside its class (<code>void Widget::draw() {}</code>) is
+named <code>Widget::draw</code> and has no container.</li>
+<li>PHP <code>namespace App;</code> (the statement form, without braces) is not a
+container; <code>namespace App { ... }</code> is.</li>
+<li>A Rust <code>impl Foo&lt;T&gt;</code> block is a symbol of kind <code>class</code> named <code>Foo&lt;T&gt;</code>;
+the methods in it have container <code>Foo</code>. A Go method’s container is its
+receiver type.</li>
+<li>Rust items inside a macro call (<code>cfg_if! { ... }</code>) are found, but on
+the macro’s first line their column can be off.</li>
+<li>Struct fields, enum variants and local variables are symbols only
+where the language’s tags query reports them (for example C# properties
+and PHP properties are, Rust struct fields and Python class attributes
+with a type annotation are not).</li>
+<li><code>/api/symbols</code> searches the index, so it sees files as they were last
+indexed; only <code>POST /api/outline</code> sees unsaved text.</li>
+</ul>
 <h3 id="post-apiimpact"><a class="header" href="#post-apiimpact"><code>POST /api/impact</code></a></h3>
 <p>For each function, class, method, type or constant a unified diff changes,
 the files that use it. The body is JSON:</p>
@@ -4525,8 +4620,8 @@ scrub_invariants_minutes = 60.0
 </code></pre>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="index-file-format"><a class="header" href="#index-file-format">Index file format</a></h1>
-<p>The persisted index (<code>index_path</code>) is a single file, format <strong>v13</strong>, magic
-<code>FCSIDX10</code>. Everything is little-endian.</p>
+<p>The persisted index (<code>index_path</code>) is a single file, format <strong>v14</strong>, magic
+<code>FCSIDX11</code>. Everything is little-endian.</p>
 <pre><code class="language-text">magic[8]  version:u32  crc:u32  meta_len:u64  dir_count:u32  bitmaps_len:u64   (36-byte header)
 META     bincode-encoded metadata (see below)
 DIR      dir_count × { trigram[3], pad[1], offset:u64, len:u32 }, sorted by trigram
@@ -4548,7 +4643,8 @@ cannot replace a mapped file, they are decoded at load).</p>
 <li>the file table: path (raw bytes, so non-UTF-8 names survive), mtime in
 nanoseconds, size, and which configured root the file belongs to;</li>
 <li>per-file symbols, each distinct name stored once and each symbol packed
-to 14 bytes (v13), and references (reference names interned in one table);</li>
+to 16 bytes: name, line, container name (v14), and column, kind and
+whether it is a definition in one word; and references (reference names interned in one table);</li>
 <li>resolved dependency edges and imports still waiting for their target;</li>
 <li>the symbol name dictionary symbol search filters by (see
 <a href="#verification-and-modes">Candidates</a>): the
@@ -4581,7 +4677,7 @@ process. A crash leaves the previous index intact, and the next start
 removes the temporary file a killed save left.</li>
 <li><strong>Detects drift.</strong> Each file’s mtime and size at read time are stored;
 on load a file whose stat differs is re-read.</li>
-<li><strong>Pinned.</strong> <code>tests/fixtures/index-v13.fcsidx</code> is compared byte for byte
+<li><strong>Pinned.</strong> <code>tests/fixtures/index-v14.fcsidx</code> is compared byte for byte
 in the test suite; a deliberate format change bumps the magic and
 regenerates the fixture (<code>FCS_WRITE_GOLDEN=1 cargo test golden</code>).</li>
 <li><strong>Older formats</strong> are rejected with a message asking for a rebuild;
@@ -7018,26 +7114,58 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <h2 id="unreleased"><a class="header" href="#unreleased"><a href="https://github.com/jburrow/fast_code_search/compare/v0.22.0...HEAD">Unreleased</a></a></h2>
 <h3 id="added"><a class="header" href="#added">Added</a></h3>
 <ul>
-<li>Every MCP tool now has an <code>fcs</code> command that prints the same text, from
+<li>
+<p>REST endpoints for editor symbol features, so an extension can build a
+workspace symbol search and an outline on fcs (VS Code’s
+<code>WorkspaceSymbolProvider</code> and <code>DocumentSymbolProvider</code>, LSP
+<code>workspace/symbol</code> and <code>textDocument/documentSymbol</code>).
+<code>GET /api/symbols?q=…</code> lists definitions by name, one row each, best
+first, with <code>kind</code>, <code>lsp_kind</code>, <code>container</code> (<code>Model.save</code>), the name’s
+LSP range (UTF-16 columns) and an exact <code>total</code>; <code>fuzzy=true</code> also
+matches names holding the query’s letters in order. <code>GET /api/outline</code>
+and <code>POST /api/outline</code> (for unsaved text) give a file’s definitions as
+a tree with each declaration’s whole range and its name’s. See “Symbols
+for editors” in the API reference, with the limitations.</p>
+</li>
+<li>
+<p>Every MCP tool now has an <code>fcs</code> command that prints the same text, from
 the same code: <code>fcs read PATH[:N[-M]]</code> (read_file), <code>fcs graph deps</code>
 (file_dependencies), <code>fcs graph affected PATH…</code> (change_impact),
 <code>fcs graph path FROM TO</code> (import_path), <code>fcs graph overview [DIR]</code>
 (dependency_overview) and <code>fcs status PATH…</code> (index_status). <code>--json</code>
 prints the REST answer. They need the server (no offline fallback), and
 <code>read</code> and <code>graph</code> are now command words: search for them with
-<code>fcs search read</code>.</li>
-<li><code>GET /api/graph/change-impact?files=a;b</code>: every file that imports any of
+<code>fcs search read</code>.</p>
+</li>
+<li>
+<p><code>GET /api/graph/change-impact?files=a;b</code>: every file that imports any of
 several files, flat and nearest first, tests apart, with totals. MCP
 <code>change_impact</code> now answers from it, so the REST API covers every MCP
-tool.</li>
-<li><code>FCS_TOKEN</code>: when set, <code>fcs</code> (and <code>fcs mcp</code>) send
+tool.</p>
+</li>
+<li>
+<p><code>FCS_TOKEN</code>: when set, <code>fcs</code> (and <code>fcs mcp</code>) send
 <code>Authorization: Bearer $FCS_TOKEN</code> with every request, for a server behind
-an authenticating proxy. The server itself still checks no credentials.</li>
-<li><code>skills/fcs/SKILL.md</code>: a Claude Code agent skill that drives the <code>fcs</code>
-command (search, read, the import graph, index freshness).</li>
+an authenticating proxy. The server itself still checks no credentials.</p>
+</li>
+<li>
+<p><code>skills/fcs/SKILL.md</code>: a Claude Code agent skill that drives the <code>fcs</code>
+command (search, read, the import graph, index freshness).</p>
+</li>
 </ul>
 <h3 id="changed"><a class="header" href="#changed">Changed</a></h3>
 <ul>
+<li>
+<p>Each symbol in the index now records its container (the class, <code>impl</code>,
+module or function it is defined in). Index format v14: the first start
+after upgrading rebuilds the index. Symbols stay 16 bytes in memory and
+take 16 bytes on disk instead of 14.</p>
+</li>
+<li>
+<p>Kinds follow the syntax more closely: a Python or PHP function defined
+in a class is a <code>method</code>, and a TypeScript <code>namespace</code> is a <code>module</code>
+rather than a <code>class</code>.</p>
+</li>
 <li>
 <p>MCP <code>dependency_overview</code> now says how many folder imports its <code>limit</code>
 left out.</p>
@@ -9905,14 +10033,14 @@ query + walker) under <code>catch_unwind</code>.</li>
 <li><strong>Merge, under the engine write lock</strong>: <code>index_batch</code> registers files,
 inserts postings, stores symbols, queues imports; unresolved imports are
 parked and retried only when a file with a matching name appears.</li>
-<li><strong>Checkpoints and final save</strong>: atomic temp+fsync+rename, format v13
-(<code>src/index/persistence.rs</code>): a 36-byte header (magic <code>FCSIDX10</code>, version,
+<li><strong>Checkpoints and final save</strong>: atomic temp+fsync+rename, format v14
+(<code>src/index/persistence.rs</code>): a 36-byte header (magic <code>FCSIDX11</code>, version,
 CRC-32, section lengths), then a bincode metadata section (file table,
 symbols, edges, parked imports, reference names and per-file references),
 a fixed-width trigram directory sorted by trigram, and the roaring bitmaps
 back to back. Save streams bitmaps from the live map; load memory-maps the
 file, checks bounds and checksum, and deserializes bitmaps in parallel from
-the mapping. <code>tests/fixtures/index-v13.fcsidx</code> pins the format byte for
+the mapping. <code>tests/fixtures/index-v14.fcsidx</code> pins the format byte for
 byte; regenerate it with <code>FCS_WRITE_GOLDEN=1 cargo test golden</code> after a
 deliberate format change (and bump the version).</li>
 </ol>
