@@ -1425,8 +1425,9 @@ batch_size = 500
 # A branch layout (off by default): a folder whose child folders are branches
 # of another root. Each branch folder holds only the whole files the branch
 # changed or added, at the same paths as in the base. Search with
-# branch:NAME (the repository as NAME sees it) or changed:NAME (only NAME's
-# files). Both folders are indexed; they are added to paths if missing.
+# branch:NAME (the repository as NAME sees it; branch:* for every branch) or
+# changed:NAME (only NAME's files); without either, a search covers the base
+# only. Both folders are indexed; they are added to paths if missing.
 # [indexer.branches]
 # root = "/data/branches"
 # base = "/data/main"

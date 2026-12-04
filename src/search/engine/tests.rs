@@ -5149,14 +5149,38 @@ fn shown(engine: &SearchEngine, req: crate::search::SearchRequest) -> Result<Vec
 fn test_branch_views_overlay_the_base() {
     let (_dir, engine) = branch_engine();
     let q = |q: &str| shown(&engine, text(q));
+    // Without a branch filter: the base only, and the scope says so.
     assert_eq!(
         q("TAX_RATE").unwrap(),
+        vec!["main/src/billing/invoice.py", "main/src/billing/tax.py"]
+    );
+    let outcome = engine
+        .run(&text("TAX_RATE"), SearchLimits::new(50))
+        .unwrap();
+    let scope = outcome.scope.expect("the default branch scope");
+    assert!(scope.filters.is_empty());
+    let note = scope.note.clone().expect("a note naming what was left out");
+    assert!(
+        note.contains("3 branches") && note.contains("branch:*"),
+        "{note}"
+    );
+    // branch:* is every branch's view: a base file drops out only when
+    // every branch replaces it, and loose files stay out.
+    assert_eq!(
+        q("TAX_RATE branch:*").unwrap(),
         vec![
             "branches/feature-1234/src/billing/tax.py",
             "branches/release-2026.11/src/billing/tax.py",
-            "branches/stray.txt",
             "main/src/billing/invoice.py",
             "main/src/billing/tax.py",
+        ]
+    );
+    // changed:* is every branch file, without the base.
+    assert_eq!(
+        q("TAX_RATE changed:*").unwrap(),
+        vec![
+            "branches/feature-1234/src/billing/tax.py",
+            "branches/release-2026.11/src/billing/tax.py",
         ]
     );
     // The branch's tax.py replaces main's; main's invoice.py shows through.
@@ -5325,4 +5349,40 @@ fn test_branch_table_follows_the_index() {
     assert_eq!(listed.branches.len(), 1);
     assert!(listed.has_more);
     assert_eq!(listed.branch_count, 3);
+}
+
+#[test]
+fn test_an_empty_branch_folder_is_a_branch_that_looks_like_the_base() {
+    let (dir, engine) = branch_engine();
+    let root = dir.path().canonicalize().unwrap();
+    fs::create_dir_all(root.join("branches/feature-empty")).unwrap();
+    // Not a branch until the branch root is read again (after a build or
+    // a branch rescan).
+    assert!(shown(&engine, text("TAX_RATE branch:feature-empty")).is_err());
+    engine.refresh_branch_dirs();
+    let table = engine.branch_table().unwrap();
+    assert!(table
+        .get("feature-empty")
+        .is_some_and(|b| b.files.is_empty()));
+    assert_eq!(
+        shown(&engine, text("TAX_RATE branch:feature-empty")).unwrap(),
+        vec!["main/src/billing/invoice.py", "main/src/billing/tax.py"]
+    );
+    assert_eq!(
+        shown(&engine, text("TAX_RATE changed:feature-empty")).unwrap(),
+        Vec::<String>::new()
+    );
+    // One empty branch in a union masks nothing.
+    assert_eq!(
+        shown(
+            &engine,
+            text("TAX_RATE branch:feature-empty branch:release-2026.11")
+        )
+        .unwrap(),
+        vec![
+            "branches/release-2026.11/src/billing/tax.py",
+            "main/src/billing/invoice.py",
+            "main/src/billing/tax.py",
+        ]
+    );
 }

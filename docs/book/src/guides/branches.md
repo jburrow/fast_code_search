@@ -37,11 +37,20 @@ base: `feature-1234/src/billing/tax.py` replaces `src/billing/tax.py`.
 
 ## Search a branch
 
+A search without a branch filter covers the base only: the branch folders
+are left out, and the reply says so (the web UI's **Branch folders not
+searched** label, `scope.note` in the API's JSON, a note in MCP and `fcs`, the
+`fcs-scope-note` header on gRPC).
+Name a branch, or all of them, to search the branch folders:
+
 | Write | To search |
 |---|---|
+| `rate` | the base only |
+| `rate branch:*` | the base and every branch: every branch's view together |
+| `rate changed:*` | every file in every branch folder, without the base |
 | `rate branch:feature-1234` | the code as `feature-1234` sees it: its own files, plus the base's files at every path it does not hold. Other branches are left out. |
 | `rate changed:feature-1234` | only the files `feature-1234` holds |
-| `rate -changed:feature-1234` | everything except them |
+| `rate -changed:feature-1234` | the base and every other branch's files |
 | `rate branch:release-*` | the union of every matching branch's view: a base file is left out only when every one of them holds its path |
 | `rate changed:release-*` | every file any matching branch holds |
 
@@ -52,9 +61,14 @@ result, and so is a branch filter on a server without `[indexer.branches]`.
 Several `branch:` filters give the union of their views; `branch:` and
 `changed:` narrow each other.
 
-Without any branch filter a search covers everything: the base and every
-branch. Each result from a branch folder names its branch (the web UI's
+Each result from a branch folder names its branch (the web UI's
 **branch** tag, `branch` in the API's JSON and gRPC result).
+
+A branch folder with no files yet is a branch that looks exactly like the
+base: `branch:NAME` shows the base, `changed:NAME` finds nothing. Folders
+are read from the branch root after the startup build and after each
+check of the branch folders (below), so a new empty folder becomes a
+branch at the next check.
 
 The same filters are parameters wherever a query is: `branch` and
 `changed` on `/api/search` (semicolon-separated), `--branch` and
@@ -66,7 +80,8 @@ To find a branch: `fcs branches PATTERN`, `GET /api/branches?q=PATTERN`,
 or MCP `list_branches`, each with the number of files the branch holds.
 A pattern without glob characters matches any name that contains it,
 ignoring case. The web UI shows **BRANCH** and **CHANGED** boxes, which
-suggest names as you type, when the server has a branch layout.
+suggest names as you type (`*`, every branch, first), when the server has
+a branch layout.
 
 ## How the branch folders stay current
 
@@ -76,7 +91,12 @@ exhaust the operating system's watch limit. Instead, while `watch` is on,
 the server checks the branch folders every `rescan_secs` (0 turns this off) and indexes the
 files that were added, changed or removed since the last check, by size
 and modification time, the way a restart does. A change in a branch folder
-is searchable within `rescan_secs` plus the time a check takes. The first
+is searchable within `rescan_secs` plus the time a check takes.
+
+A check sees each branch folder as it is at that moment. A branch written
+file by file can be caught half written, and a file caught while it is
+being written is indexed as far as it got; the next check picks up the
+rest (it has a new size or modification time). The first
 check is one interval after the startup build or load finishes.
 
 Measured on the stand-in below (50,000 branch folders, 513,000 files,
@@ -106,13 +126,14 @@ over the same folders took 28 s.
 - **A branch cannot delete a file.** A file missing from a branch folder
   is a file the branch did not change, so `branch:X` shows the base's
   copy of a file X deleted.
-- **Files directly in the branch root** belong to no branch. A search
-  without branch filters finds them; `branch:` leaves them out.
+- **Files directly in the branch root** belong to no branch. Only
+  `-changed:NAME` alone (every file but NAME's) finds them; the default and
+  `branch:` leave them out.
 - **`-branch:` is text**, not an operator; use `-changed:`.
 - **Symbols on branch files** need `symbols = true`. Without it, a
   symbol or reference search under `branch:X` does not find definitions
   in the files X changed (the base's copies are left out of X's view).
 - **`deps:` and `rdeps:`** follow the base's import graph and never
   reach branch files that are text only.
-- **A branch folder with no indexable file** (empty, or only excluded
-  files) is not listed and is not a branch.
+- **A half-written branch** is searched as it was at the last check
+  (see above).

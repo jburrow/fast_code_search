@@ -11,10 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Branch folders: `[indexer.branches]` indexes a folder whose child folders
   are branches of a base tree, each holding only the whole files the branch
-  changed or added. `branch:NAME` searches the code as NAME sees it (its
-  files, plus the base's files it does not replace), `changed:NAME` only its
+  changed or added. A search covers the base only unless it names a
+  branch, and says so; `branch:*` searches every branch. `branch:NAME`
+  searches the code as NAME sees it (its files, plus the base's files it
+  does not replace), `changed:NAME` only its
   files and `-changed:NAME` everything else; names can be globs
-  (`release-*`), and one that names no branch is an error. Every result from
+  (`release-*`), and one that names no branch is an error. An empty branch
+  folder is a branch that looks like the base. Every result from
   a branch folder names its branch. The same filters are `branch` /
   `changed` parameters on `/api/search`, MCP `search_code` and gRPC, and
   `--branch` / `--changed` on `fcs search`; `fcs branches`,

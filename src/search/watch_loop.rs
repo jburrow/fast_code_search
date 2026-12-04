@@ -250,6 +250,10 @@ pub fn run(mut watcher: FileWatcher, cfg: WatchLoopConfig) {
             }
         }
         let report = apply_burst(&cfg.engine, &changes, &cfg.indexer);
+        if branch_rescan_started.is_some() {
+            // New and removed branch folders, empty ones included.
+            read_engine(&cfg.engine, SearchEngine::refresh_branch_dirs);
+        }
         if let (Some(started), Some(r)) = (branch_rescan_started, &report) {
             info!(
                 elapsed_ms = started.elapsed().as_millis() as u64,

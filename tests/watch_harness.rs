@@ -1013,12 +1013,13 @@ fn branch_folders_are_rescanned_on_a_timer() {
     };
     let watch = std::thread::spawn(move || watch_loop::run(watcher, cfg));
 
-    // A new branch, a changed branch file and a removed one are all picked
-    // up by the timed rescan, though the branch root is not watched.
+    // A new branch, an empty one and a removed file are all picked up by
+    // the timed rescan, though the branch root is not watched.
     std::fs::create_dir_all(branches.join("feature-2/src")).unwrap();
     let added = branches.join("feature-2/src/new_rates.py");
     std::fs::write(&added, "NEW = 3\n").unwrap();
     std::fs::remove_file(branches.join("feature-1/src/tax.py")).unwrap();
+    std::fs::create_dir_all(branches.join("feature-3")).unwrap();
     let removed = branches.join("feature-1/src/tax.py");
     let deadline = Instant::now() + CONVERGE_TIMEOUT;
     loop {
@@ -1028,7 +1029,9 @@ fn branch_folders_are_rescanned_on_a_timer() {
             e.find_file_id_exact(&added).is_some()
                 && e.find_file_id_exact(&removed).is_none()
                 && table.get("feature-2").is_some()
-                && table.get("feature-1").is_none()
+                // Folders without files are still branches.
+                && table.get("feature-1").is_some_and(|b| b.files.is_empty())
+                && table.get("feature-3").is_some()
         };
         if done {
             break;

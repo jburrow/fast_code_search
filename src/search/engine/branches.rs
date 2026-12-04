@@ -10,7 +10,8 @@
 //!   feature-1234/src/tax.py   feature-1234's version of src/tax.py
 //! ```
 //!
-//! Filters (see [`crate::search::query_syntax`]):
+//! Filters (see [`crate::search::query_syntax`]). A search without any
+//! leaves the branch folders out (the base only) and says so:
 //!
 //! - `branch:NAME`: the repository as NAME sees it: NAME's files plus the
 //!   base's files at every path NAME does not hold. Other branches' files
@@ -21,6 +22,8 @@
 //! that names no branch is an error, never an empty result. Several
 //! `branch:` filters, or a glob, give the union of those branches' views:
 //! a base file is left out only when every one of them holds its path.
+//! `branch:*` is every branch's view; a branch folder with no files is a
+//! branch whose view is the base.
 //!
 //! Matching inside the files is unchanged: `changed:X foo` finds what
 //! `rg -F foo ROOT/X` finds.
@@ -123,6 +126,9 @@ pub struct BranchSelection {
     pub exclude: RoaringBitmap,
     /// The filters as typed, with the number of branches a glob matched.
     pub shown: Vec<String>,
+    /// Set when a search without branch filters left the branch folders
+    /// out (the default): says so, and how to search them.
+    pub note: Option<String>,
 }
 
 impl SearchEngine {
@@ -141,14 +147,22 @@ impl SearchEngine {
             generation: self.generation,
             ..BranchTable::default()
         };
-        for dir in self.file_store.subdirs(&layout.root) {
+        // Folders with indexed files, and the folders last seen on disk
+        // (a branch with no files yet is a branch that looks like the base).
+        let on_disk = self
+            .branch_dirs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let mut dirs = self.file_store.subdirs(&layout.root);
+        dirs.extend(on_disk.iter().cloned());
+        dirs.sort_unstable();
+        dirs.dedup();
+        for dir in dirs {
             let Some(name) = dir.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
             let files: RoaringBitmap = self.file_store.ids_under(&dir).into_iter().collect();
-            if files.is_empty() {
-                continue;
-            }
             table.all |= &files;
             table.branches.push(Branch {
                 name: name.to_string(),
@@ -165,6 +179,33 @@ impl SearchEngine {
         let table = Arc::new(table);
         *cache = Some(table.clone());
         Some(table)
+    }
+
+    /// Read the folders in the branch root from disk, so branch folders
+    /// with no indexed file (empty so far) are branches too. A no-op
+    /// without a branch layout. Costs one listing of the branch root.
+    pub fn refresh_branch_dirs(&self) {
+        let Some(layout) = self.branches.as_ref() else {
+            return;
+        };
+        let mut dirs: Vec<Arc<Path>> = std::fs::read_dir(&*layout.root)
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                    .map(|e| Arc::from(layout.root.join(e.file_name())))
+                    .collect()
+            })
+            .unwrap_or_default();
+        dirs.sort_unstable();
+        *self
+            .branch_dirs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = dirs.into();
+        *self
+            .branch_table
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
     /// For file `id`: the branch it is in, and its path inside the branch.
@@ -186,10 +227,22 @@ impl SearchEngine {
     }
 
     /// The files `filters` keep. A filter that names no branch is an error,
-    /// as is a branch filter without a branch layout.
+    /// as is a branch filter without a branch layout. Without filters, a
+    /// branch layout's searches leave every branch folder out (the base
+    /// only), and the selection's note says so.
     pub fn branch_selection(&self, filters: &[BranchFilter]) -> Result<BranchSelection, String> {
         let mut out = BranchSelection::default();
         if filters.is_empty() {
+            if let Some(table) = self.branch_table() {
+                if !table.all.is_empty() || !table.loose.is_empty() {
+                    let n = table.branches.len();
+                    out.exclude = &table.all | &table.loose;
+                    out.note = Some(format!(
+                        "branch folders not searched ({n} branch{}): add branch:* for every branch, or branch:NAME for one",
+                        if n == 1 { "" } else { "es" }
+                    ));
+                }
+            }
             return Ok(out);
         }
         let (Some(layout), Some(table)) = (self.branches.as_ref(), self.branch_table()) else {

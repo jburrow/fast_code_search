@@ -737,6 +737,10 @@ test('parseQueryTerms: deps: and rdeps: are filters, not text', () => {
 
 test('scopeLabel: file count, plain-words tooltip and the incomplete warning', () => {
     assert.equal(H.scopeLabel({}), null);
+    assert.equal(H.scopeLabel({ scope: { filters: [], unresolved_local: 0 } }), null);
+    const base = H.scopeLabel({ scope: { filters: [], unresolved_local: 0, note: 'branch folders not searched (3 branches): add branch:* for every branch, or branch:NAME for one' } });
+    assert.equal(base.text, 'Branch folders not searched');
+    assert.match(base.title, /^Branch folders not searched \(3 branches\): add branch:\*/);
     const one = H.scopeLabel({ scope: { filters: ['rdeps:src/a.rs:1'], files: 23, unresolved_local: 0 } });
     assert.equal(one.text, 'In 23 files by imports');
     assert.match(one.title, /src\/a\.rs and the files that import it directly/);

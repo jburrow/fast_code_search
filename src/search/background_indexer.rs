@@ -343,6 +343,8 @@ pub fn run(config: BackgroundIndexerConfig) {
         let mut engine = engine_lock::write(&index_engine);
         engine.synced_at_ms = Some(scan_started_ms);
         engine.building = false;
+        // Branch folders with no indexed file yet are branches too.
+        engine.refresh_branch_dirs();
     }
     broadcast_progress(&index_progress, &index_progress_tx, |p| {
         p.status = IndexingStatus::Completed;

@@ -31,6 +31,9 @@ pub struct GraphScope {
     /// Imports written as project paths (`./x`, `crate::x`) that resolve to
     /// no file, in files of the scope: edges the scope may be missing.
     pub unresolved_local: usize,
+    /// What the scope leaves out without a filter asking (the branch
+    /// folders, by default), for people.
+    pub note: Option<String>,
 }
 
 impl GraphScope {
@@ -73,6 +76,9 @@ impl GraphScope {
         }
         self.exclude |= branches.exclude;
         self.filters.extend(branches.shown);
+        if branches.note.is_some() {
+            self.note = branches.note;
+        }
     }
 
     /// Files in the scope, when it has a positive filter.
@@ -92,7 +98,9 @@ impl SearchEngine {
         parsed: &crate::search::query_syntax::ParsedQuery,
         limits: super::SearchLimits,
     ) -> anyhow::Result<super::SearchLimits> {
-        if (parsed.graph.is_empty() && parsed.branches.is_empty()) || limits.scope.is_some() {
+        if (parsed.graph.is_empty() && parsed.branches.is_empty() && self.branches.is_none())
+            || limits.scope.is_some()
+        {
             return Ok(limits);
         }
         let scope = self
@@ -103,18 +111,21 @@ impl SearchEngine {
     }
 
     /// The scope of a search's graph and branch filters together, or
-    /// `None` when it has neither.
+    /// `None` when it has neither and there is no branch layout (with one,
+    /// a search without branch filters leaves the branch folders out).
     pub fn search_scope(
         &self,
         graph: &[GraphFilter],
         branches: &[BranchFilter],
     ) -> Result<Option<GraphScope>, String> {
         let mut scope = self.graph_scope(graph)?;
-        if !branches.is_empty() {
+        if !branches.is_empty() || self.branches.is_some() {
             let selection = self.branch_selection(branches)?;
-            scope
-                .get_or_insert_with(GraphScope::default)
-                .add_branches(selection);
+            if !branches.is_empty() || selection.note.is_some() {
+                scope
+                    .get_or_insert_with(GraphScope::default)
+                    .add_branches(selection);
+            }
         }
         Ok(scope)
     }

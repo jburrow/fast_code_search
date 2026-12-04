@@ -1044,6 +1044,12 @@ function exactPathGlob(path) {
 function scopeLabel(data) {
     const scope = data && data.scope;
     if (!scope || !Array.isArray(scope.filters)) return null;
+    if (scope.filters.length === 0) {
+        // Only the default of a branch layout: branch folders left out.
+        if (!scope.note) return null;
+        const note = String(scope.note);
+        return { text: 'Branch folders not searched', title: note.charAt(0).toUpperCase() + note.slice(1), incomplete: false };
+    }
     const describe = (f) => {
         const b = /^(-?)(branch|changed):(.*)$/.exec(f);
         if (b) {

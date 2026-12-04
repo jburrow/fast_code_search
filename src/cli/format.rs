@@ -249,6 +249,14 @@ pub fn summary(resp: &SearchResponse) -> String {
             } else {
                 String::new()
             };
+            if s.filters.is_empty() {
+                // Only the default branch scope: say what it left out.
+                return s
+                    .note
+                    .as_ref()
+                    .map(|n| format!(" [{n}]"))
+                    .unwrap_or_default();
+            }
             format!(" [{}{size}{gap}]", s.filters.join(" "))
         })
         .unwrap_or_default();

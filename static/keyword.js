@@ -3065,10 +3065,11 @@ checkBackendHealth().then(() => {
             if (!data || !data.layout) return;
             document.querySelectorAll('.branch-filter').forEach((el) => { el.hidden = false; });
             syncFilterIndicators();
+            suggest(branchFilterInput);
         })
         .catch(() => {});
     let timer = null;
-    const suggest = (input) => {
+    function suggest(input) {
         clearTimeout(timer);
         timer = setTimeout(() => {
             const q = input.value.trim().replace(/^-/, '');
@@ -3076,13 +3077,16 @@ checkBackendHealth().then(() => {
                 .then(r => r.ok ? r.json() : null)
                 .then((data) => {
                     if (!data || !list) return;
-                    list.innerHTML = data.branches
-                        .map(b => `<option value="${escapeHtml(b.name)}">${b.files} file${b.files === 1 ? '' : 's'}</option>`)
-                        .join('');
+                    // `*` first: every branch (searches leave branch
+                    // folders out until one is named).
+                    list.innerHTML = `<option value="*">every branch (${Number(data.branch_count).toLocaleString('en-US')})</option>`
+                        + data.branches
+                            .map(b => `<option value="${escapeHtml(b.name)}">${b.files} file${b.files === 1 ? '' : 's'}</option>`)
+                            .join('');
                 })
                 .catch(() => {});
         }, 150);
-    };
+    }
     [branchFilterInput, changedFilterInput].filter(Boolean)
         .forEach((input) => input.addEventListener('input', () => suggest(input)));
 })();

@@ -1468,6 +1468,10 @@ pub struct SearchEngine {
     /// The branch table of the current generation (see
     /// [`Self::branch_table`]).
     branch_table: std::sync::Mutex<Option<std::sync::Arc<BranchTable>>>,
+    /// The folders in the branch root as last read from disk, so a branch
+    /// folder without indexed files (empty so far) is still a branch. Read
+    /// after each build and branch rescan ([`Self::refresh_branch_dirs`]).
+    branch_dirs: std::sync::Mutex<std::sync::Arc<[std::sync::Arc<std::path::Path>]>>,
     /// Whether non-UTF-8 files are transcoded during single-file indexing (default: true)
     pub transcode_non_utf8: bool,
     /// Maximum file size (bytes) accepted during single-file indexing (default 10MB)
@@ -1530,6 +1534,7 @@ impl SearchEngine {
             enable_symbols: true,
             branches: None,
             branch_table: Default::default(),
+            branch_dirs: std::sync::Mutex::new(std::sync::Arc::from(Vec::new())),
             transcode_non_utf8: true,
             max_file_size: PartialIndexedFile::DEFAULT_MAX_FILE_SIZE,
             root_paths: Vec::new(),

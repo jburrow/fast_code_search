@@ -240,8 +240,9 @@ fn tool_definitions(m: &crate::config::McpConfig) -> Value {
              lang:rust, case:yes, word:yes. deps / rdeps limit the search to a file and what it \
              imports / what imports it (Rust, Python, JS/TS), e.g. rdeps=src/a.rs:2 finds uses \
              among the code that could break when a.rs changes. With a branch layout, \
-             branch=NAME searches the repository as that branch sees it and changed=NAME only \
-             the files the branch changed (list_branches names them). mode: text (default), regex (a Rust regex matched \
+             a search covers the base only unless branch=NAME (the repository as that branch \
+             sees it; branch=* for every branch) or changed=NAME (only the files the branch \
+             changed) is given (list_branches names them). mode: text (default), regex (a Rust regex matched \
              per line), symbols (definitions only) or references (call sites and type mentions \
              of an identifier; kind:call, kind:type, kind:value or kind:attribute keeps one \
              kind, -kind:attribute drops one, and each hit says its kind). Text ignores case and regex does not, unless case_sensitive is \
@@ -649,6 +650,12 @@ fn push_limits_note(out: &mut String, hits: &[super::api::LimitHitJson]) {
 /// may be missing files.
 fn push_scope_note(out: &mut String, scope: Option<&super::api::ScopeJson>) {
     let Some(scope) = scope else { return };
+    if let Some(note) = &scope.note {
+        let _ = writeln!(out, "Note: {note}.");
+    }
+    if scope.filters.is_empty() {
+        return;
+    }
     let files = scope
         .files
         .map(|n| format!("{n} file{}", if n == 1 { "" } else { "s" }))

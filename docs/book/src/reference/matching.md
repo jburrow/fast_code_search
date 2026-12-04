@@ -159,8 +159,9 @@ These follow from fcs being a code search server rather than a line filter.
   search ("1 file could not be read and is left out of the index"); the
   server log names it, and it is indexed again when it next changes and
   can be read.
-- **Branch views.** With a [branch layout](../guides/branches.md),
-  `branch:X` searches X's folder plus the base's files at paths X does not
+- **Branch views.** With a [branch layout](../guides/branches.md), a
+  search without a branch filter covers the base only (`rg` over both
+  folders would also search every branch copy), and says so. `branch:X` searches X's folder plus the base's files at paths X does not
   hold: no single `rg` run gives that set. Inside the files nothing
   changes: `changed:X foo` finds what `rg -F foo ROOT/X` finds, and
   `branch:X foo` finds what `rg -F foo` finds over X's files and the base

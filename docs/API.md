@@ -87,7 +87,8 @@ truncated window of a long line, see `content_truncated`);
 `match_column` the 0-based character column, for placing an editor cursor.
 `line_number` is 0 for a filename match. `match_type` is `TEXT`,
 `SYMBOL_DEFINITION` or `SYMBOL_REFERENCE`. A result from a branch folder
-has `branch`, the branch's name. `file_hits` is how many hits
+has `branch`, the branch's name; with a branch layout, a search without a
+branch filter covers the base only and says so in `scope.note`. `file_hits` is how many hits
 the search found in the result's file across all pages (a file cut at a
 page boundary shows only some of them on this page);
 `file_hits_capped: true` means the file reached the per-file cap and may
@@ -163,7 +164,7 @@ query minus its operators is searched for as written.
 | `lang:rust` / `-lang:py` | Only / never files of that language. |
 | `case:yes` | Case-sensitive. |
 | `word:yes` | Whole words only. |
-| `branch:NAME` / `changed:NAME` / `-changed:NAME` | With a branch layout: the code as that branch sees it / only / never its own files. See [Branch folders](book/src/guides/branches.md). |
+| `branch:NAME` / `changed:NAME` / `-changed:NAME` | With a branch layout: the code as that branch sees it / only / never its own files; `branch:*` is every branch. Without any of them, a search covers the base only and `scope.note` says so. See [Branch folders](book/src/guides/branches.md). |
 
 ### Ranking
 

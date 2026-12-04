@@ -322,6 +322,11 @@ pub struct ScopeJson {
     /// of the scope: the scope may be missing files behind them.
     #[serde(default)]
     pub unresolved_local: usize,
+    /// What the search left out without a filter asking: with a branch
+    /// layout, a search without branch filters leaves the branch folders
+    /// out, and this says so and how to search them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 impl ScopeJson {
@@ -330,6 +335,7 @@ impl ScopeJson {
             filters: scope.filters.clone(),
             files: scope.file_count(),
             unresolved_local: scope.unresolved_local,
+            note: scope.note.clone(),
         }
     }
 }
