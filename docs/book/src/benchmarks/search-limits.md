@@ -170,6 +170,42 @@ million-match budget took 2.4 s. The engine deadline, just under
 `request_timeout_secs` (30 s), only matters for regex full scans and
 loaded machines. **Default:** unchanged.
 
+## Line length (`max_line_bytes`)
+
+A result carries at most 500 bytes of a line: the match line is cut to a
+window around the match, and each context line to its first 500 bytes.
+Every match is still returned and the cut is marked (see
+[matching](../reference/matching.md)). Up to v0.24.0 only the match line
+was cut. Context lines went out whole, and the web UI asks for one line of
+context by default, so the match line itself went out whole too.
+
+Measured on synthetic files (a 5 MB one-line minified bundle, an 8 MB
+one-line JSON file, and a Python file with a 2 MB string between two
+hits; generated, not real code) on a 4-core cloud container, release
+build, web API, 8 December 2026:
+
+| Search for the 4 hits | Before | After |
+|---|---|---|
+| Response, no context | 1.8 KB, 9 ms | 2.4 KB, 11 ms |
+| Response, 1 line of context (web UI default) | 17 MB, 55 ms | 4.8 KB, 24 ms |
+| Web UI, results on screen (headless Chromium) | 2.1 s | 0.18 s |
+| MCP `search_code`, 1 line of context | 17 MB of text | 2.6 KB |
+
+Why 500 bytes: on the two public trees the benchmarks use, ordinary code
+never comes near it. In tokio 1.45 the longest line is 454 bytes and
+0.01% of lines are over 214. In Django, 324 of 1.13 million lines (0.03%)
+are over 500 bytes, and they are in 85 files: minified vendor JavaScript
+and CSS (`jquery.min.js` is one 87 KB line, `xregexp.min.js` one 153 KB
+line), SVG icons, JSON fixtures and three HTML templates. No Python file
+has one. Lowering the cut to 200 would start cutting translation catalogues
+and prose (794 lines in 207 files). Raising it buys nothing for code and
+lets each minified hit cost more: a page of 50 hits costs at most
+about 25 KB per line of context.
+
+Indexing and ranking do not need a cap of their own: the 14 MB of
+one-line files above indexed in 0.06 s, symbols are not extracted from
+files with very long lines, and ranking already scores long lines lower.
+
 ## Caveats
 
 - One corpus, on four slow cores. Cost follows the matches collected (the

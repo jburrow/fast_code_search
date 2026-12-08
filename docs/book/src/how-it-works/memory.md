@@ -157,7 +157,7 @@ between two runs, not as an exact total.
 | Files read | best first; `search.fast_rank_files` (no limit by default), up to `search.max_fast_rank_files` on request | `max_files` |
 | Match budget | `search.min_match_budget` (32,768) to `search.max_match_budget` (100,000), `search.match_budget_multiplier` (8) × page end; about 230 bytes per match while a search runs | stops the scan; reported as `truncated_by_budget` and `limits_hit` |
 | Deadline | `timeout_ms` or just under `request_timeout_secs` | the scan stops on its own even if the HTTP response was abandoned |
-| Context lines | ≤ `search.max_context_lines` (10) per hit (`/api/context`: ≤ 200) | `context` |
+| Context lines | ≤ `search.max_context_lines` (10) per hit (`/api/context`: ≤ 200), each ≤ `search.max_line_bytes` (500 bytes) | `context` |
 | Concurrent searches | `max_concurrent_searches`, shared by REST and gRPC | beyond it: 503 / `RESOURCE_EXHAUSTED` immediately |
 | Regex | compiled size and DFA size limits | absurd patterns are a 400 |
 | Per-file hits | `search.per_file_matches` (1,000) per document per search, its best by score; the budget from result 1000 on | keeps a broad regex bounded |

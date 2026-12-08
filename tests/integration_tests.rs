@@ -806,7 +806,7 @@ async fn test_http_ui_config_script() -> Result<()> {
     let body = resp.text().await?;
     assert_eq!(
         body.trim(),
-        r#"window.FCS_UI = {"default_theme":"corporate-dark","theme_picker":false,"max_page_size":1000,"max_context_lines":10};"#
+        r#"window.FCS_UI = {"default_theme":"corporate-dark","theme_picker":false,"max_page_size":1000,"max_context_lines":10,"max_line_bytes":500};"#
     );
     Ok(())
 }
@@ -4824,5 +4824,149 @@ async fn test_symbols_and_outline_endpoints() -> Result<()> {
         .send()
         .await?;
     assert_eq!(missing.status(), 404);
+    Ok(())
+}
+
+// =============================================================================
+// Long lines (minified files)
+// =============================================================================
+
+/// A file with a 2 MB line between two hits, and a 1 MB one-line bundle.
+async fn setup_long_line_server() -> Result<(String, TempDir)> {
+    let temp_dir = TempDir::new()?;
+    let files = [
+        (
+            "embed.py",
+            format!(
+                "def long_needle(x):\n    BLOB = '{}'\n    return long_needle(x)\n",
+                "A".repeat(2_000_000)
+            ),
+        ),
+        (
+            "bundle.min.js",
+            format!(
+                "{}long_needle{}\n",
+                "a;".repeat(250_000),
+                "b;".repeat(250_000)
+            ),
+        ),
+    ];
+    let engine: AppState = Arc::new(RwLock::new(SearchEngine::new()));
+    {
+        let mut eng = engine.write().unwrap();
+        for (rel, content) in &files {
+            let path = temp_dir.path().join(rel);
+            std::fs::write(&path, content)?;
+            eng.index_file(path)?;
+        }
+        eng.finalize();
+    }
+    let progress = Arc::new(RwLock::new(IndexingProgress::default()));
+    let router = create_router(engine, progress, create_progress_broadcaster(), None);
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    tokio::spawn(async move {
+        axum::serve(listener, router)
+            .await
+            .expect("HTTP server failed");
+    });
+    Ok((format!("http://{}", addr), temp_dir))
+}
+
+/// Every hit on or next to a multi-megabyte line is returned, but no line
+/// in the response is longer than `search.max_line_bytes` (500) plus its
+/// ellipses, and each cut line says how long it is. Context lines used to
+/// be sent whole: 4 hits in minified files made a 17 MB response.
+#[tokio::test]
+async fn test_http_long_lines_are_cut_and_marked() -> Result<()> {
+    let (base, _dir) = setup_long_line_server().await?;
+    let client = reqwest::Client::new();
+    let response = client
+        .get(format!("{base}/api/search"))
+        .query(&[("q", "long_needle"), ("context", "1")])
+        .send()
+        .await?;
+    assert_eq!(response.status(), 200);
+    let text = response.text().await?;
+    assert!(text.len() < 20_000, "response is {} bytes", text.len());
+    let body: serde_json::Value = serde_json::from_str(&text)?;
+    let results = body["results"].as_array().unwrap();
+    assert_eq!(results.len(), 3, "every hit is kept: {body}");
+    for r in results {
+        let content = r["content"].as_str().unwrap();
+        let (s, e) = (
+            r["match_start"].as_u64().unwrap() as usize,
+            r["match_end"].as_u64().unwrap() as usize,
+        );
+        assert_eq!(&content[s..e], "long_needle");
+        let ctx = r["context_lines"].as_array().unwrap();
+        for line in ctx {
+            assert!(line.as_str().unwrap().len() <= 506);
+        }
+        let path = r["file_path"].as_str().unwrap();
+        if path.ends_with("bundle.min.js") {
+            assert_eq!(r["content_truncated"], true);
+            assert_eq!(r["line_bytes"], 1_000_000 + "long_needle".len());
+            assert_eq!(r["context_line_bytes"][0], r["line_bytes"]);
+            // The match line in the context is the window around the hit.
+            assert_eq!(ctx[0].as_str().unwrap(), content);
+        } else {
+            assert_eq!(r["content_truncated"], false);
+            assert!(r.get("line_bytes").is_none(), "{r}");
+            let cut = r["context_line_bytes"].as_array().unwrap();
+            assert_eq!(cut.len(), ctx.len());
+            assert!(cut.contains(&serde_json::json!(2_000_000 + "    BLOB = ''".len())));
+            assert!(cut.contains(&serde_json::Value::Null));
+        }
+    }
+
+    // The hover endpoint cuts the same way.
+    let body: serde_json::Value = client
+        .get(format!("{base}/api/context"))
+        .query(&[("file", "embed.py"), ("line", "1"), ("context", "5")])
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(body["lines"].as_array().unwrap().len(), 3);
+    assert!(body["lines"][1].as_str().unwrap().len() <= 503);
+    assert_eq!(body["line_bytes"][1], 2_000_000 + "    BLOB = ''".len());
+    assert_eq!(body["line_bytes"][0], serde_json::Value::Null);
+
+    // The whole file is still one request away.
+    let body: serde_json::Value = client
+        .get(format!("{base}/api/file"))
+        .query(&[("file", "bundle.min.js")])
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert!(body["content"].as_str().unwrap().len() > 500_000);
+    Ok(())
+}
+
+/// MCP `search_code` shows the cut, with and without context.
+#[tokio::test]
+async fn test_mcp_long_lines_are_cut_and_marked() -> Result<()> {
+    let (base, _dir) = setup_long_line_server().await?;
+    for context in [0, 1] {
+        let (is_error, text) = mcp_tool(
+            &base,
+            "search_code",
+            serde_json::json!({"query": "long_needle", "context": context}),
+        )
+        .await?;
+        assert!(!is_error, "{text}");
+        assert!(
+            text.len() < 10_000,
+            "context {context}: {} bytes",
+            text.len()
+        );
+        assert!(text.contains("[line cut: 1000011 bytes in full]"), "{text}");
+        if context > 0 {
+            assert!(text.contains("[line cut: 2000013 bytes in full]"), "{text}");
+        }
+        assert_eq!(text.matches("long_needle").count() >= 3, true, "{text}");
+    }
     Ok(())
 }

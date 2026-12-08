@@ -18,7 +18,7 @@ when the request timeout is hit.
 |----------|-------------|
 | `GET /api/search` | Search (text, regex, symbols, references) |
 | `GET /api/file?file=…` | Full content of an indexed file |
-| `GET /api/context?file=…&line=N&context=K` | Lines around a match (K ≤ 200) |
+| `GET /api/context?file=…&line=N&context=K` | Lines around a match (K ≤ 200), each cut to `search.max_line_bytes`; `line_bytes` gives the full length of each cut line |
 | `GET /api/symbols?q=…` | Definitions by name, one row each, with kind, container and the name's LSP range: for an editor's workspace symbol search. See [Symbols for editors](#symbols-for-editors) |
 | `GET /api/outline?file=…` / `POST /api/outline` | A file's definitions as a tree, each with its whole declaration's range and its name's: for an editor's outline |
 | `GET /api/dependents?file=…` / `GET /api/dependencies?file=…` | Files that import this file / files it imports |
@@ -81,8 +81,14 @@ Response:
 }
 ```
 
-`match_start`/`match_end` are byte offsets into `content` (which may be a
-truncated window of a long line, see `content_truncated`);
+`match_start`/`match_end` are byte offsets into `content`. A line longer
+than `search.max_line_bytes` (500 by default) is cut to a window around
+the match: `content_truncated` is then true and `line_bytes` gives the
+full line's length. Each context line is cut to its first 500 bytes the
+same way; when any is, `context_line_bytes` has one entry per context line
+(the full length of a cut line, `null` for the others), and the match line
+in `context_lines` is the same window as `content`. `/api/file` returns
+whole lines.
 `line_match_start`/`line_match_end` are byte offsets into the full line and
 `match_column` the 0-based character column, for placing an editor cursor.
 `line_number` is 0 for a filename match. `match_type` is `TEXT`,

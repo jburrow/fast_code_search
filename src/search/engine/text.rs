@@ -56,30 +56,41 @@ pub(super) fn contains_case_insensitive(haystack: &str, needle_lower: &str) -> b
     false
 }
 
-/// Maximum length of content to return per match (in bytes)
-const MAX_CONTENT_LENGTH: usize = 500;
+/// Default for `[search] max_line_bytes`: the most bytes of one line a
+/// result carries (the match line and each context line).
+///
+/// Measured, not guessed (docs/book/src/benchmarks/search-limits.md): no
+/// line of tokio is longer than 454 bytes, and 324 of Django's 1.13M lines
+/// (0.03%) are longer than 500, every one of them minified vendor
+/// JavaScript or CSS (`jquery.min.js` is one 87 KB line). Before the cap, a
+/// search with one line of context around 4 hits in minified files sent
+/// 17 MB and took the web UI 2.1 s to show (0.15 s for ordinary files).
+pub const DEFAULT_MAX_LINE_BYTES: usize = 500;
 
-/// Context to show on each side of the match
-const MATCH_CONTEXT_CHARS: usize = 200;
-
-/// Result of truncating content around a match
-pub(super) struct TruncatedContent {
-    pub(super) content: String,
-    pub(super) match_start: usize,
-    pub(super) match_end: usize,
-    pub(super) was_truncated: bool,
+/// Result of cutting a line to a window around a match
+pub struct TruncatedContent {
+    /// The window, with `…` at each end that was cut.
+    pub content: String,
+    /// Match start within `content`.
+    pub match_start: usize,
+    /// Match end within `content` (cut at the window's end when the match
+    /// itself is longer than the window).
+    pub match_end: usize,
+    pub was_truncated: bool,
 }
 
-/// Truncates a line around the match position, preserving context on both sides.
-/// Returns the truncated content with ellipsis indicators if truncated.
+/// Cut `line` to at most `max_bytes` bytes (plus a 3-byte `…` at each cut
+/// end), centred on the match at `match_start..match_end`; a match longer
+/// than the window is shown from its start. `max_bytes == 0` means no cap.
+/// The window never splits a UTF-8 character.
 #[inline]
-pub(super) fn truncate_around_match(
+pub fn truncate_around_match(
     line: &str,
     match_start: usize,
     match_end: usize,
+    max_bytes: usize,
 ) -> TruncatedContent {
-    // If line is short enough, return as-is
-    if line.len() <= MAX_CONTENT_LENGTH {
+    if max_bytes == 0 || line.len() <= max_bytes {
         return TruncatedContent {
             content: line.to_string(),
             match_start,
@@ -87,58 +98,71 @@ pub(super) fn truncate_around_match(
             was_truncated: false,
         };
     }
-
-    // Calculate window around the match
-    let window_start = match_start.saturating_sub(MATCH_CONTEXT_CHARS);
-    let window_end = (match_end + MATCH_CONTEXT_CHARS).min(line.len());
-
-    // Find safe UTF-8 boundaries
+    let len = line.len();
+    let match_start = match_start.min(len);
+    let match_end = match_end.clamp(match_start, len);
+    let match_len = match_end - match_start;
+    let (window_start, window_end) = if match_len >= max_bytes {
+        (match_start, match_start + max_bytes)
+    } else {
+        let before = (max_bytes - match_len) / 2;
+        let start = match_start.saturating_sub(before);
+        let end = (start + max_bytes).min(len);
+        // Near the end of the line, spend the unused budget before the match.
+        (end.saturating_sub(max_bytes), end)
+    };
     let safe_start = find_char_boundary_floor(line, window_start);
     let safe_end = find_char_boundary_ceil(line, window_end);
+    windowed(line, safe_start, safe_end, match_start, match_end)
+}
 
-    // Build truncated string with ellipsis indicators
-    // "…" (U+2026) is 3 bytes in UTF-8; pre-allocate enough space for both ellipses.
+/// Cut a line that holds no match (a context line) to its first
+/// `max_bytes` bytes, ending in `…`. `max_bytes == 0` means no cap.
+pub fn truncate_line_head(line: &str, max_bytes: usize) -> TruncatedContent {
+    if max_bytes == 0 || line.len() <= max_bytes {
+        return TruncatedContent {
+            content: line.to_string(),
+            match_start: 0,
+            match_end: 0,
+            was_truncated: false,
+        };
+    }
+    windowed(line, 0, find_char_boundary_floor(line, max_bytes), 0, 0)
+}
+
+/// `line[start..end]` with `…` at each cut end, and the match offsets moved
+/// into it (clamped to the window).
+fn windowed(
+    line: &str,
+    start: usize,
+    end: usize,
+    match_start: usize,
+    match_end: usize,
+) -> TruncatedContent {
     const ELLIPSIS_BYTE_LEN: usize = '…'.len_utf8(); // 3
-    let prefix_truncated = safe_start > 0;
-    let suffix_truncated = safe_end < line.len();
-    let extra_bytes = if prefix_truncated {
-        ELLIPSIS_BYTE_LEN
-    } else {
-        0
-    } + if suffix_truncated {
-        ELLIPSIS_BYTE_LEN
-    } else {
-        0
-    };
-    let mut result = String::with_capacity(safe_end - safe_start + extra_bytes);
-
+    let prefix_truncated = start > 0;
+    let suffix_truncated = end < line.len();
+    let mut content = String::with_capacity(end - start + 2 * ELLIPSIS_BYTE_LEN);
     if prefix_truncated {
-        result.push('…');
+        content.push('…');
     }
-    result.push_str(&line[safe_start..safe_end]);
+    content.push_str(&line[start..end]);
     if suffix_truncated {
-        result.push('…');
+        content.push('…');
     }
-
-    // Adjust match positions relative to the new string.
-    // "…" is 3 bytes in UTF-8, so the prefix shifts byte offsets by ELLIPSIS_BYTE_LEN.
-    let offset = safe_start;
-    let new_match_start = if prefix_truncated {
-        match_start - offset + ELLIPSIS_BYTE_LEN
-    } else {
-        match_start - offset
+    let shift = |pos: usize| {
+        pos.clamp(start, end) - start
+            + if prefix_truncated {
+                ELLIPSIS_BYTE_LEN
+            } else {
+                0
+            }
     };
-    let new_match_end = if prefix_truncated {
-        match_end - offset + ELLIPSIS_BYTE_LEN
-    } else {
-        match_end - offset
-    };
-
     TruncatedContent {
-        content: result,
-        match_start: new_match_start,
-        match_end: new_match_end,
-        was_truncated: true,
+        content,
+        match_start: shift(match_start),
+        match_end: shift(match_end),
+        was_truncated: prefix_truncated || suffix_truncated,
     }
 }
 

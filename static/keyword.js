@@ -52,6 +52,14 @@ const DEBOUNCE_MS = 300;
 const LS_SETTINGS_KEY = 'fcs_settings';
 // Context lines either side of each hit unless the reader picks otherwise.
 const DEFAULT_CONTEXT = '1';
+
+/** The badge on a line cut to `search.max_line_bytes` (minified files). */
+function lineCutBadge(fullBytes) {
+    const cap = Number(window.FCS_UI?.max_line_bytes) || 500;
+    const size = fullBytes ? formatBytes(fullBytes) : 'long';
+    const exact = fullBytes ? `${formatNumber(fullBytes)} bytes` : 'longer';
+    return `<span class="hit-tag truncated-badge" title="This line is ${exact}; results show ${formatNumber(cap)} bytes of it (search.max_line_bytes). Open the file to see all of it.">… line cut · ${size}</span>`;
+}
 let _contextChosen = false;
 const LS_HISTORY_KEY = 'fcs_history';
 const MAX_HISTORY = 50;
@@ -1799,9 +1807,7 @@ function renderGroupHtml(group) {
         // the kind: operator filters on.
         const tagText = result.reference_kind ? `${matchType.text} · ${escapeHtml(result.reference_kind)}` : matchType.text;
         const tags = (matchType.isSymbol ? `<span class="hit-tag" title="${result.reference_kind ? 'Filter with kind:' + escapeHtml(result.reference_kind) : ''}">${tagText}</span>` : '') +
-            (result.content_truncated
-                ? `<span class="hit-tag truncated-badge" title="The line is longer than the 500-byte content window; open the file to see all of it">… truncated</span>`
-                : '');
+            (result.content_truncated ? lineCutBadge(result.line_bytes) : '');
         const hops = result.hops == null ? '' : ` · ${result.hops === 0 ? 'the scope\'s own file' : `${result.hops} import hop${result.hops === 1 ? '' : 's'} away`}`;
         const title = `${isFilenameHit ? 'File name match' : `Line ${result.line_number}`} · ${matchType.text.toLowerCase()} · ranking score ${result.score.toFixed(2)}${hops}&#10;Click to open the file here`;
         // The preview icon at the end of the match line: hover it to preview
@@ -1813,22 +1819,28 @@ function renderGroupHtml(group) {
 
         // With context, every line of the window; without, the match line
         // alone (its offsets are into `content` rather than the full line).
+        // A context line cut to search.max_line_bytes has its full length in
+        // context_line_bytes; a cut match line is the same window as
+        // `content`, so its offsets are match_start/match_end.
         const hasContext = result.context_lines && result.context_lines.length > 0;
+        const ctxCut = result.context_line_bytes || [];
         const rows = hasContext
             ? result.context_lines.map((text, i) => ({ text, n: (result.context_start_line || 1) + i }))
             : [{ text: result.content, n: result.line_number }];
-        const codeRows = rows.map(({ text, n }) => {
+        const codeRows = rows.map(({ text, n }, i) => {
             const isMatch = n === result.line_number;
+            const cutBytes = hasContext ? ctxCut[i] : null;
             // The match line carries the server's byte offsets so the
             // highlight pass can mark the exact hit.
             const offsets = !isMatch ? ''
-                : hasContext
+                : hasContext && !result.content_truncated
                     ? ` data-lms="${Number(result.line_match_start) || 0}" data-lme="${Number(result.line_match_end) || 0}"`
                     : ` data-lms="${Number(result.match_start) || 0}" data-lme="${Number(result.match_end) || 0}"`;
             return `<div class="hit-line${isMatch ? ' hit-match' : ''}">` +
                 (isMatch ? matchNum : `<span class="hit-num">${n}</span>`) +
                 `<span class="ctx-line-content${isMatch ? ' match-line' : ''}"${offsets}>${escapeHtml(text)}</span>` +
                 (isMatch && tags ? `<span class="hit-tags">${tags}</span>` : '') +
+                (!isMatch && cutBytes ? `<span class="hit-tags">${lineCutBadge(cutBytes)}</span>` : '') +
                 (isMatch ? openBtn : '') +
                 `</div>`;
         }).join('');

@@ -1878,7 +1878,7 @@ fn test_compound_underscore_term_search() {
 #[test]
 fn test_truncate_around_match_no_truncation() {
     let line = "hello world"; // shorter than MAX_CONTENT_LENGTH
-    let result = truncate_around_match(line, 6, 11); // "world"
+    let result = truncate_around_match(line, 6, 11, DEFAULT_MAX_LINE_BYTES); // "world"
     assert!(!result.was_truncated);
     assert_eq!(result.match_start, 6);
     assert_eq!(result.match_end, 11);
@@ -1910,7 +1910,7 @@ fn test_truncate_around_match_prefix_ellipsis_is_3_bytes() {
         "match must be far enough right to trigger prefix truncation"
     );
 
-    let result = truncate_around_match(&line, match_start, match_end);
+    let result = truncate_around_match(&line, match_start, match_end, DEFAULT_MAX_LINE_BYTES);
 
     assert!(result.was_truncated, "Long line should be truncated");
 
@@ -1946,7 +1946,7 @@ fn test_truncate_around_match_suffix_only_no_shift() {
     let match_start = 0;
     let match_end = needle.len();
 
-    let result = truncate_around_match(&line, match_start, match_end);
+    let result = truncate_around_match(&line, match_start, match_end, DEFAULT_MAX_LINE_BYTES);
 
     assert!(result.was_truncated, "Long line should be truncated");
 
@@ -1965,6 +1965,98 @@ fn test_truncate_around_match_suffix_only_no_shift() {
         truncated_slice, needle,
         "match_start/match_end must point to the needle even with suffix-only truncation"
     );
+}
+
+/// `max_line_bytes = 0` turns the cap off: the whole line comes back.
+#[test]
+fn test_truncate_around_match_zero_cap_is_uncut() {
+    let line = "y".repeat(10_000);
+    let t = truncate_around_match(&line, 5_000, 5_001, 0);
+    assert!(!t.was_truncated);
+    assert_eq!(t.content.len(), 10_000);
+    assert_eq!((t.match_start, t.match_end), (5_000, 5_001));
+}
+
+/// A match longer than the window (a regex such as `a.*b` over a minified
+/// line) is shown from its start and cut, never returned whole.
+#[test]
+fn test_truncate_around_match_caps_a_huge_match() {
+    let line = "z".repeat(1_000_000);
+    let t = truncate_around_match(&line, 10, 999_990, 500);
+    assert!(t.was_truncated);
+    assert!(t.content.len() <= 500 + 6, "{}", t.content.len());
+    assert_eq!(t.match_start, 3, "after the leading ellipsis");
+    assert_eq!(t.match_end, 503, "the match runs to the window's end");
+    assert!(t.content.is_char_boundary(t.match_end));
+}
+
+/// Near the end of a long line the window spends its budget before the
+/// match, so the line is still `max_bytes` wide.
+#[test]
+fn test_truncate_around_match_near_line_end_fills_the_window() {
+    let line = format!("{}needle", "q".repeat(5_000));
+    let t = truncate_around_match(&line, 5_000, 5_006, 500);
+    assert!(t.content.starts_with('…'));
+    assert!(!t.content.ends_with('…'));
+    assert_eq!(t.content.len(), 3 + 500);
+    assert_eq!(&t.content[t.match_start..t.match_end], "needle");
+}
+
+/// Context lines are cut to their first `max_bytes`, on a char boundary.
+#[test]
+fn test_truncate_line_head() {
+    let line = "é".repeat(1_000); // 2,000 bytes
+    let t = truncate_line_head(&line, 501);
+    assert!(t.was_truncated);
+    assert!(t.content.ends_with('…'));
+    assert_eq!(t.content.len(), 500 + 3, "floors to a char boundary");
+    assert!(!truncate_line_head("short", 500).was_truncated);
+    assert!(!truncate_line_head(&line, 0).was_truncated);
+}
+
+/// A hit on a multi-megabyte line (minified JavaScript) is still found,
+/// cut to `max_line_bytes` around the match, with the full length reported.
+#[test]
+fn test_long_line_hit_is_kept_and_cut() {
+    let temp_dir = TempDir::new().unwrap();
+    let line = format!(
+        "{}longline_needle{}",
+        "a;".repeat(1_000_000),
+        "b;".repeat(500_000)
+    );
+    fs::write(temp_dir.path().join("bundle.min.js"), format!("{line}\n")).unwrap();
+    let mut engine = SearchEngine::new();
+    engine
+        .index_file(temp_dir.path().join("bundle.min.js"))
+        .unwrap();
+    engine.finalize();
+
+    for cap in [500usize, 2_000] {
+        let (hits, _) = engine.search_ranked_with_limits(
+            "longline_needle",
+            SearchLimits::new(10).with_max_line_bytes(cap),
+            RankMode::Full,
+        );
+        assert_eq!(hits.len(), 1);
+        let m = &hits[0];
+        assert!(m.content_truncated);
+        assert_eq!(m.line_bytes, line.len());
+        assert!(m.content.len() <= cap + 6, "{} > {cap}", m.content.len());
+        assert_eq!(&m.content[m.match_start..m.match_end], "longline_needle");
+        assert_eq!(m.line_match_start, 2_000_000);
+    }
+    let (hits, _) = engine
+        .search_regex_with_limits(
+            "a;longline_needle.*",
+            "",
+            "",
+            SearchLimits::new(10),
+            RankMode::Full,
+        )
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert!(hits[0].content.len() <= DEFAULT_MAX_LINE_BYTES + 6);
+    assert!(hits[0].content[hits[0].match_start..].starts_with("a;longline_needle"));
 }
 
 // ── make_display_path workspace-relative tests ───────────────────────────

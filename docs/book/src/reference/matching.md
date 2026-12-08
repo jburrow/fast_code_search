@@ -86,6 +86,21 @@ These follow from fcs being a code search server rather than a line filter.
 - **One result per line.** A line with several matches is one result. For a
   multi-line match, the result is the line where it starts. ripgrep counts
   lines the same way (`rg -c`).
+- **Long lines are cut, never dropped.** A result shows at most 500 bytes
+  of a line (`search.max_line_bytes`; 0 turns the cut off): the match
+  line is cut to a window around the match, and each context line to its
+  first 500 bytes, with `…` where text was left out. A match longer than
+  the window is shown from its start. The line is still a result in its
+  place in the ranking, and the cut is shown: the web UI marks it "line
+  cut" with the full size, `fcs` and MCP add `[line cut: N bytes in
+  full]`, and the API sets `content_truncated` with `line_bytes` (and
+  `context_line_bytes` for context lines). The file viewer, `/api/file`
+  and MCP `read_file` return whole lines. ripgrep prints the whole line
+  unless given `--max-columns`, which hides the line (`[Omitted long line
+  with N matches]`) or, with `--max-columns-preview`, shows its start
+  rather than the match; fcs shows the text around the match instead. In
+  practice this only touches minified and generated files: see [Search
+  limits](../benchmarks/search-limits.md#line-length-max_line_bytes).
 - **Ranked, and capped.** Results come back best first rather than in file
   order. To keep a broad search fast, a request reads a bounded number of
   matches: a budget of 32,768 for every page that ends before result 1000,

@@ -632,3 +632,13 @@ why = "a match starting on the newline is reported on the line before"
 q = "^test123"
 mode = "regex"
 why = "rg #1163: rg strips a BOM, so `^` matches line 1"
+
+# ------------------------------------------------------------- long lines
+
+[[query]]
+q = "isPlainObject"
+why = "hits inside minified vendor files (jquery.min.js is one 87 KB line): every hit is kept although the result shows only search.max_line_bytes of the line"
+
+[[query]]
+q = "needle here"
+why = "a hit on a 1.8 KB line in long_line.js, past the 500-byte window's default start: the line is still found"

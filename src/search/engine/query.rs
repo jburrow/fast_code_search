@@ -1121,7 +1121,7 @@ impl SearchEngine {
                 break;
             }
             last_line = line_num;
-            let truncated = truncate_around_match(line, start, end);
+            let truncated = truncate_around_match(line, start, end, run.line_cap());
             matches.push(SearchMatch {
                 file_id: doc_id,
                 file_path: display_path.clone(),
@@ -1130,6 +1130,7 @@ impl SearchEngine {
                 match_start: truncated.match_start,
                 match_end: truncated.match_end,
                 content_truncated: truncated.was_truncated,
+                line_bytes: line.len(),
                 line_match_start: start,
                 line_match_end: end,
                 match_column: char_column(line, start),
@@ -1207,6 +1208,7 @@ impl SearchEngine {
                     file_id: doc_id,
                     file_path: display_path.clone(),
                     line_number: 0,
+                    line_bytes: display.len(),
                     content: display,
                     match_start,
                     match_end,
@@ -1301,7 +1303,7 @@ impl SearchEngine {
             }
 
             // Truncate long lines around the match
-            let truncated = truncate_around_match(line, match_start, match_end);
+            let truncated = truncate_around_match(line, match_start, match_end, run.line_cap());
 
             matches.push(SearchMatch {
                 file_id: doc_id,
@@ -1311,6 +1313,7 @@ impl SearchEngine {
                 match_start: truncated.match_start,
                 match_end: truncated.match_end,
                 content_truncated: truncated.was_truncated,
+                line_bytes: line.len(),
                 line_match_start: match_start,
                 line_match_end: match_end,
                 match_column: char_column(line, match_start),
@@ -1397,7 +1400,7 @@ impl SearchEngine {
                     .is_some_and(|names| names.iter().any(|name| regex.is_match(name)));
 
                 // Truncate long lines around the match
-                let truncated = truncate_around_match(line, m_start, m_end);
+                let truncated = truncate_around_match(line, m_start, m_end, run.line_cap());
 
                 top.push(SearchMatch {
                     file_id: doc_id,
@@ -1407,6 +1410,7 @@ impl SearchEngine {
                     match_start: truncated.match_start,
                     match_end: truncated.match_end,
                     content_truncated: truncated.was_truncated,
+                    line_bytes: line.len(),
                     line_match_start: m_start,
                     line_match_end: m_end,
                     match_column: char_column(line, m_start),
@@ -1556,6 +1560,7 @@ impl SearchEngine {
                     file_id: doc_id,
                     file_path: path_ref.clone(),
                     line_number: 0,
+                    line_bytes: display.len(),
                     content: display,
                     match_start,
                     match_end,
@@ -1660,7 +1665,7 @@ impl SearchEngine {
                     .any(|n| contains_case_insensitive(n, query_lower))
             });
 
-            let truncated = truncate_around_match(line, match_start, match_end);
+            let truncated = truncate_around_match(line, match_start, match_end, run.line_cap());
             top.push(SearchMatch {
                 file_id: doc_id,
                 file_path: path_ref.clone(),
@@ -1669,6 +1674,7 @@ impl SearchEngine {
                 match_start: truncated.match_start,
                 match_end: truncated.match_end,
                 content_truncated: truncated.was_truncated,
+                line_bytes: line.len(),
                 line_match_start: match_start,
                 line_match_end: match_end,
                 match_column: char_column(line, match_start),
@@ -1702,6 +1708,7 @@ impl SearchEngine {
                     file_id: doc_id,
                     file_path: path_ref.clone(),
                     line_number: 0, // Convention: 0 means "filename match, not a content line"
+                    line_bytes: display.len(),
                     content: display,
                     match_start,
                     match_end,

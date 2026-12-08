@@ -941,6 +941,7 @@ impl Session {
             engine,
             outcome.matches,
             req.context,
+            settings.max_line_bytes,
             outcome.scope.as_deref(),
         );
         let total_results = results.len();

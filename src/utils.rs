@@ -256,6 +256,12 @@ pub fn root_labels<P: AsRef<Path>>(roots: &[P]) -> Vec<String> {
     }
 }
 
+/// The note after a line that a result cut to `search.max_line_bytes`
+/// (in `fcs` and MCP output): `[line cut: 5000007 bytes in full]`.
+pub fn line_cut_note(full_bytes: usize) -> String {
+    format!("[line cut: {full_bytes} bytes in full]")
+}
+
 pub fn format_number(n: usize) -> String {
     let s = n.to_string();
     let mut result = String::new();

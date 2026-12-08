@@ -616,7 +616,13 @@ async fn search_code(state: &WebState, a: SearchArgs) -> ToolResult {
                 for (i, line) in lines.iter().enumerate() {
                     let n = start + i;
                     let mark = if n == r.line_number { '>' } else { ' ' };
-                    let _ = writeln!(out, "{mark}{n:>6}  {line}");
+                    let note = r
+                        .context_line_bytes
+                        .as_ref()
+                        .and_then(|c| c.get(i).copied().flatten())
+                        .map(|b| format!("  {}", crate::utils::line_cut_note(b)))
+                        .unwrap_or_default();
+                    let _ = writeln!(out, "{mark}{n:>6}  {line}{note}");
                 }
             }
             _ => {
@@ -627,7 +633,9 @@ async fn search_code(state: &WebState, a: SearchArgs) -> ToolResult {
                     r.line_number,
                     r.match_column + 1,
                     r.content.trim_end(),
-                    if r.content_truncated { " …" } else { "" }
+                    r.line_bytes
+                        .map(|b| format!("  {}", crate::utils::line_cut_note(b)))
+                        .unwrap_or_default()
                 );
             }
         }

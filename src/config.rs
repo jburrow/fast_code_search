@@ -277,6 +277,13 @@ pub struct SearchConfig {
     /// Most context lines a request may ask for around each hit.
     #[serde(default = "default_max_context_lines")]
     pub max_context_lines: usize,
+
+    /// Most bytes of one line a result carries, the match line and each
+    /// context line alike (0 = no cap). A longer line (minified JavaScript,
+    /// one-line JSON) is cut to a window around the match and marked as
+    /// cut; the match itself is always returned.
+    #[serde(default = "default_max_line_bytes")]
+    pub max_line_bytes: usize,
 }
 
 impl Default for SearchConfig {
@@ -294,6 +301,7 @@ impl Default for SearchConfig {
             max_path_matches: default_max_path_matches(),
             max_timeout_secs: default_max_timeout_secs(),
             max_context_lines: default_max_context_lines(),
+            max_line_bytes: default_max_line_bytes(),
         }
     }
 }
@@ -326,6 +334,9 @@ fn default_max_timeout_secs() -> u64 {
 }
 fn default_max_context_lines() -> usize {
     crate::search::SearchSettings::default().max_context_lines
+}
+fn default_max_line_bytes() -> usize {
+    crate::search::DEFAULT_MAX_LINE_BYTES
 }
 
 /// MCP tool limits (`[mcp]`, for `/mcp` and `fcs mcp`).
@@ -1309,6 +1320,12 @@ max_timeout_secs = 30
 
 # Most context lines around each hit.
 max_context_lines = 10
+
+# Most bytes of one line a result shows, the match line and each context
+# line alike. A longer line (minified JavaScript, one-line JSON) is cut to
+# a window around the match and marked as cut; every match is still
+# returned, and the file viewer shows the whole line. 0 = no cap.
+max_line_bytes = 500
 
 [mcp]
 # Hits search_code returns by default, and the most one call may ask for

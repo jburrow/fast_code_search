@@ -105,6 +105,12 @@ max_timeout_secs = 30
 # Most context lines around each hit.
 max_context_lines = 10
 
+# Most bytes of one line a result shows, the match line and each context
+# line alike. A longer line (minified JavaScript, one-line JSON) is cut to
+# a window around the match and marked as cut; every match is still
+# returned, and the file viewer shows the whole line. 0 = no cap.
+max_line_bytes = 500
+
 [mcp]
 # Hits search_code returns by default, and the most one call may ask for
 # (at most search.max_page_size; agents page further with `offset`).

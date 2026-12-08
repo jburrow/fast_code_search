@@ -350,6 +350,18 @@ mod tests {
     }
 
     #[test]
+    fn limits_carry_the_line_cap() {
+        let req = SearchRequest::default();
+        let s = SearchSettings::default();
+        assert_eq!(req.limits(&s, None).unwrap().max_line_bytes, 500);
+        let off = SearchSettings {
+            max_line_bytes: 0,
+            ..s
+        };
+        assert_eq!(req.limits(&off, None).unwrap().max_line_bytes, 0);
+    }
+
+    #[test]
     fn limits_check_the_offset() {
         let settings = SearchSettings {
             max_offset: 10,

@@ -45,6 +45,9 @@ pub use paths::{PathMatch, PathQuery, PathSearch};
 pub use progress::*;
 pub use scope::{GraphScope, MAX_SCOPE_HOPS};
 use text::*;
+pub use text::{
+    truncate_around_match, truncate_line_head, TruncatedContent, DEFAULT_MAX_LINE_BYTES,
+};
 
 #[derive(Debug, Clone)]
 pub struct SearchMatch {
@@ -58,6 +61,9 @@ pub struct SearchMatch {
     pub match_end: usize,
     /// Whether the content was truncated from the original line
     pub content_truncated: bool,
+    /// Length in bytes of the full line `content` was cut from (equal to
+    /// `content.len()` when the line was not cut).
+    pub line_bytes: usize,
     /// Byte offset of the match start within the FULL (untruncated) line.
     /// For filename hits (`line_number == 0`) this is within the display path.
     pub line_match_start: usize,
@@ -221,6 +227,10 @@ pub struct SearchLimits {
     /// Full ranking: never stop at a file limit. Symbol search then reads
     /// every file holding a matching symbol instead of the best ones.
     pub every_file: bool,
+    /// Most bytes of one line a result carries (`[search] max_line_bytes`;
+    /// 0 = no cap). Longer lines are cut to a window around the match and
+    /// marked `content_truncated`.
+    pub max_line_bytes: usize,
 }
 
 /// How much a search collects to rank a page (`[search]` in the config).
@@ -309,6 +319,7 @@ impl SearchLimits {
             scope: None,
             budget_rule: BudgetRule::DEFAULT,
             every_file: false,
+            max_line_bytes: DEFAULT_MAX_LINE_BYTES,
         };
         limits.match_budget = limits.derived_budget(0, max_results);
         limits
@@ -399,6 +410,12 @@ impl SearchLimits {
         self
     }
 
+    /// Cut returned lines to `max_bytes` (0 = no cap).
+    pub fn with_max_line_bytes(mut self, max_bytes: usize) -> Self {
+        self.max_line_bytes = max_bytes;
+        self
+    }
+
     /// Stop scanning at `deadline`.
     pub fn with_deadline(mut self, deadline: std::time::Instant) -> Self {
         self.deadline = Some(deadline);
@@ -436,6 +453,8 @@ pub struct SearchSettings {
     pub max_timeout: std::time::Duration,
     /// Most context lines around each hit.
     pub max_context_lines: usize,
+    /// Most bytes of one line a result carries (0 = no cap).
+    pub max_line_bytes: usize,
 }
 
 impl Default for SearchSettings {
@@ -450,6 +469,7 @@ impl Default for SearchSettings {
             max_path_matches: 100,
             max_timeout: std::time::Duration::from_secs(30),
             max_context_lines: 10,
+            max_line_bytes: DEFAULT_MAX_LINE_BYTES,
         }
     }
 }
@@ -497,6 +517,7 @@ impl SearchSettings {
                 std::time::Duration::from_secs(s.max_timeout_secs)
             },
             max_context_lines: s.max_context_lines,
+            max_line_bytes: s.max_line_bytes,
         }
     }
 
@@ -537,6 +558,7 @@ impl SearchSettings {
         limits
             .with_budget_rule(self.budget)
             .with_max_files(if n == usize::MAX { 0 } else { n })
+            .with_max_line_bytes(self.max_line_bytes)
     }
 }
 
@@ -551,6 +573,8 @@ pub struct QueryRun {
     /// Most hits one document may contribute. Grows with the page offset so
     /// "load more" can reach a busy file's later lines.
     per_doc_cap: usize,
+    /// Most bytes of one line a match carries (0 = no cap).
+    line_cap: usize,
 }
 
 impl QueryRun {
@@ -560,7 +584,13 @@ impl QueryRun {
             deadline: limits.deadline,
             truncated: std::sync::atomic::AtomicU8::new(0),
             per_doc_cap: limits.doc_cap(),
+            line_cap: limits.max_line_bytes,
         }
+    }
+
+    /// Most bytes of one line a match carries (0 = no cap).
+    pub fn line_cap(&self) -> usize {
+        self.line_cap
     }
 
     /// Reserve one unit of budget for a document that already holds

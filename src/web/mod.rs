@@ -89,6 +89,9 @@ pub struct UiSettings {
     pub max_page_size: usize,
     /// Most context lines a search may ask for (`search.max_context_lines`).
     pub max_context_lines: usize,
+    /// Most bytes of one line a result carries (`search.max_line_bytes`,
+    /// 0 = no cap); the "line cut" badge names it.
+    pub max_line_bytes: usize,
 }
 
 impl Default for UiSettings {
@@ -99,6 +102,7 @@ impl Default for UiSettings {
             theme_picker: true,
             max_page_size: search.max_page_size,
             max_context_lines: search.max_context_lines,
+            max_line_bytes: search.max_line_bytes,
         }
     }
 }
@@ -111,6 +115,7 @@ impl From<&crate::config::Config> for UiSettings {
             theme_picker: c.server.theme_picker,
             max_page_size: search.max_page_size,
             max_context_lines: search.max_context_lines,
+            max_line_bytes: search.max_line_bytes,
         }
     }
 }

@@ -192,17 +192,23 @@ fn render_grouped(
                 if n == r.line_number {
                     let _ = writeln!(
                         out,
-                        "{}{}: {}",
+                        "{}{}: {}{}",
                         style.bold(&format!("{:>5}", n)),
                         style.dim(&kind),
-                        highlight(&r.content, r.match_start, r.match_end, style)
+                        highlight(&r.content, r.match_start, r.match_end, style),
+                        cut_note(r.line_bytes, style)
                     );
                 } else {
+                    let cut = r
+                        .context_line_bytes
+                        .as_ref()
+                        .and_then(|c| c.get(i).copied().flatten());
                     let _ = writeln!(
                         out,
-                        "{}  {}",
+                        "{}  {}{}",
                         style.dim(&format!("{:>5}", n)),
-                        style.dim(line)
+                        style.dim(line),
+                        cut_note(cut, style)
                     );
                 }
             }
@@ -212,14 +218,22 @@ fn render_grouped(
         } else {
             let _ = writeln!(
                 out,
-                "{}{}: {}",
+                "{}{}: {}{}",
                 style.bold(&format!("{:>5}", r.line_number)),
                 style.dim(&kind),
-                highlight(&r.content, r.match_start, r.match_end, style)
+                highlight(&r.content, r.match_start, r.match_end, style),
+                cut_note(r.line_bytes, style)
             );
         }
     }
     out
+}
+
+/// ` [line cut: N bytes in full]` after a line cut to `search.max_line_bytes`.
+fn cut_note(full_bytes: Option<usize>, style: &Style) -> String {
+    full_bytes.map_or_else(String::new, |n| {
+        format!(" {}", style.dim(&crate::utils::line_cut_note(n)))
+    })
 }
 
 /// One-line summary for stderr (grouped output on a terminal).
@@ -313,6 +327,7 @@ mod tests {
             match_start: s,
             match_end: e,
             content_truncated: false,
+            line_bytes: None,
             line_match_start: s,
             line_match_end: e,
             match_column: content[..s].chars().count(),
@@ -323,6 +338,7 @@ mod tests {
             file_hits: 1,
             file_hits_capped: false,
             context_lines: None,
+            context_line_bytes: None,
             context_start_line: None,
             hops: None,
             branch: None,

@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Long lines no longer put megabytes into results.** A hit in a minified
+  or generated file (one line of several MB) came back with the whole line
+  whenever context was asked for, which the web UI does by default: 4 hits
+  in minified files made a 17 MB response and took the web UI 2.1 s to
+  show. Every line a result carries, match and context alike, is now cut
+  to 500 bytes (`[search] max_line_bytes`, 0 = no cap), the match line to
+  a window around the match. Every match is still returned. The cut is
+  visible: the web UI marks the line "line cut" with its full size, `fcs`
+  and MCP add `[line cut: N bytes in full]`, and the API and gRPC give
+  `line_bytes` (`context_line_bytes` for context lines, `line_bytes` on
+  `/api/context`). The same search is now 4.8 KB and 0.18 s. A regex match
+  longer than the window is cut too. The file viewer still shows the whole
+  line. Measurements and why 500: [Search
+  limits](docs/book/src/benchmarks/search-limits.md#line-length-max_line_bytes).
+
 ## [0.24.0] - 2026-12-04
 
 Branch folders: one server can index a base tree plus a folder of branch

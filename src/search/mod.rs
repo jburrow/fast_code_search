@@ -29,6 +29,9 @@ pub use engine::{
     SearchMatch, SearchRankingInfo, SearchSettings, SearchStats, SharedIndexingProgress,
     SymbolQuery, WatchBacklog,
 };
+pub use engine::{
+    truncate_around_match, truncate_line_head, TruncatedContent, DEFAULT_MAX_LINE_BYTES,
+};
 pub use file_discovery::{
     discover_files, EligibilityProbe, FileDiscoveryConfig, FileDiscoveryIterator,
 };

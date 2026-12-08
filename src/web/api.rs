@@ -209,6 +209,10 @@ pub struct SearchResultJson {
     pub match_end: usize,
     /// Whether content was truncated from original line
     pub content_truncated: bool,
+    /// When the line was cut (`content_truncated`): its full length in
+    /// bytes. `search.max_line_bytes` sets the cut.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_bytes: Option<usize>,
     /// Byte offset of the match start within the FULL line (not the possibly
     /// truncated `content`); within the display path for filename hits.
     pub line_match_start: usize,
@@ -234,6 +238,12 @@ pub struct SearchResultJson {
     /// Context lines before and after the match (only present when context > 0)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_lines: Option<Vec<String>>,
+    /// Present when a context line was cut to `search.max_line_bytes`: one
+    /// entry per context line, the full length in bytes of each cut line
+    /// and `null` for the others. The match line in `context_lines` is then
+    /// the same window as `content` (use `match_start`/`match_end` on it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_line_bytes: Option<Vec<Option<usize>>>,
     /// 1-based line number of the first context line (only present when context > 0)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_start_line: Option<usize>,
@@ -683,6 +693,7 @@ pub async fn search_handler(
             &engine,
             outcome.matches,
             context_lines,
+            settings.max_line_bytes,
             outcome.scope.as_deref(),
         );
         let total_results = results.len();
@@ -741,41 +752,56 @@ pub fn file_matches_to_json(matches: Vec<crate::search::PathMatch>) -> Vec<FileM
 
 /// Turn engine matches into the API's result shape, attaching `context_lines`
 /// lines of context around each hit (read from the engine's file store),
-/// and each hit's hops when the search was graph-scoped.
+/// and each hit's hops when the search was graph-scoped. Every context line
+/// is cut to `max_line_bytes` (0 = no cap) as the match line already is, so
+/// one minified file cannot put megabytes into a response.
 pub fn results_to_json(
     engine: &SearchEngine,
     matches: Vec<crate::search::SearchMatch>,
     context_lines: usize,
+    max_line_bytes: usize,
     scope: Option<&crate::search::GraphScope>,
 ) -> Vec<SearchResultJson> {
-    let mut line_cache: HashMap<u32, Option<Vec<String>>> = HashMap::new();
+    // Each file is read and split into line ranges once per request.
+    let mut line_cache: HashMap<u32, Option<FileLines>> = HashMap::new();
     matches
         .into_iter()
         .map(|m| {
-            let (ctx_lines, ctx_start) = if context_lines > 0 && m.line_number > 0 {
+            let (ctx_lines, ctx_bytes, ctx_start) = if context_lines > 0 && m.line_number > 0 {
                 let lines = line_cache.entry(m.file_id).or_insert_with(|| {
-                    engine.file_store.get(m.file_id).and_then(|f| {
-                        f.as_str()
-                            .ok()
-                            .map(|c| c.lines().map(str::to_string).collect())
-                    })
+                    engine
+                        .file_store
+                        .get(m.file_id)
+                        .and_then(|f| f.as_str().ok().map(|c| FileLines::new(c.into_owned())))
                 });
                 match lines {
-                    Some(all_lines) => {
-                        let total = all_lines.len();
+                    Some(file) if file.len() > 0 => {
+                        let total = file.len();
                         let match_idx =
                             m.line_number.saturating_sub(1).min(total.saturating_sub(1));
                         let start_idx = match_idx.saturating_sub(context_lines);
                         let end_idx = (match_idx + context_lines + 1).min(total);
-                        (
-                            Some(all_lines[start_idx..end_idx].to_vec()),
-                            Some(start_idx + 1),
-                        )
+                        let mut texts = Vec::with_capacity(end_idx - start_idx);
+                        let mut cut = Vec::with_capacity(end_idx - start_idx);
+                        for i in start_idx..end_idx {
+                            let line = file.line(i);
+                            if i == match_idx && m.content_truncated {
+                                // The engine's window around the hit.
+                                texts.push(m.content.clone());
+                                cut.push(Some(m.line_bytes));
+                            } else {
+                                let t = crate::search::truncate_line_head(line, max_line_bytes);
+                                cut.push(t.was_truncated.then_some(line.len()));
+                                texts.push(t.content);
+                            }
+                        }
+                        let any_cut = cut.iter().any(Option::is_some);
+                        (Some(texts), any_cut.then_some(cut), Some(start_idx + 1))
                     }
-                    None => (None, None),
+                    _ => (None, None, None),
                 }
             } else {
-                (None, None)
+                (None, None, None)
             };
 
             SearchResultJson {
@@ -785,6 +811,7 @@ pub fn results_to_json(
                 match_start: m.match_start,
                 match_end: m.match_end,
                 content_truncated: m.content_truncated,
+                line_bytes: m.content_truncated.then_some(m.line_bytes),
                 line_match_start: m.line_match_start,
                 line_match_end: m.line_match_end,
                 match_column: m.match_column,
@@ -803,12 +830,41 @@ pub fn results_to_json(
                 file_hits: m.file_hits,
                 file_hits_capped: m.file_hits_capped,
                 context_lines: ctx_lines,
+                context_line_bytes: ctx_bytes,
                 context_start_line: ctx_start,
                 hops: scope.and_then(|s| s.hops(m.file_id)),
                 branch: engine.branch_of(m.file_id).map(|(b, _)| b.to_string()),
             }
         })
         .collect()
+}
+
+/// A file's text and the byte range of each line (as `str::lines` splits
+/// them: `\n` or `\r\n`), so context around many hits in one file costs one
+/// read and no per-line copies.
+struct FileLines {
+    text: String,
+    lines: Vec<(usize, usize)>,
+}
+
+impl FileLines {
+    fn new(text: String) -> Self {
+        let base = text.as_ptr() as usize;
+        let lines = text
+            .lines()
+            .map(|l| (l.as_ptr() as usize - base, l.len()))
+            .collect();
+        Self { text, lines }
+    }
+
+    fn len(&self) -> usize {
+        self.lines.len()
+    }
+
+    fn line(&self, i: usize) -> &str {
+        let (start, len) = self.lines[i];
+        &self.text[start..start + len]
+    }
 }
 
 /// Handle stats requests
@@ -1153,6 +1209,11 @@ pub struct ContextResponse {
     pub file: String,
     pub start_line: usize,
     pub lines: Vec<String>,
+    /// Present when a line was cut to `search.max_line_bytes`: one entry
+    /// per line, the full length in bytes of each cut line and `null` for
+    /// the others. `/api/file` returns the whole file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line_bytes: Option<Vec<Option<usize>>>,
     pub match_line: usize,
 }
 
@@ -1201,10 +1262,16 @@ pub async fn context_handler(
             .saturating_add(1)
             .min(total);
 
-        let lines: Vec<String> = all_lines[start_idx..end_idx]
+        let max_line_bytes = state.search_settings.max_line_bytes;
+        let (lines, cut): (Vec<String>, Vec<Option<usize>>) = all_lines[start_idx..end_idx]
             .iter()
-            .map(|l| l.to_string())
-            .collect();
+            .map(|l| {
+                let t = crate::search::truncate_line_head(l, max_line_bytes);
+                let cut = t.was_truncated.then_some(l.len());
+                (t.content, cut)
+            })
+            .unzip();
+        let line_bytes = cut.iter().any(Option::is_some).then_some(cut);
         let start_line = start_idx + 1; // 1-based
 
         Ok(Json(ContextResponse {
@@ -1213,6 +1280,7 @@ pub async fn context_handler(
             file: engine.make_display_path(&mapped.path),
             start_line,
             lines,
+            line_bytes,
             match_line: params.line,
         }))
     })

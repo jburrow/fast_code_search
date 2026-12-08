@@ -50,6 +50,7 @@ message SearchResult {
   uint32 file_hits = 14;        // Hits the search found in this file across all pages
   bool file_hits_capped = 15;   // The file may hold more hits than file_hits
   optional string branch = 16;  // Branch layout: the branch whose folder holds the file (absent elsewhere)
+  optional uint64 line_bytes = 17;  // When content_truncated: the full line's length in bytes (search.max_line_bytes sets the cut)
 }
 
 enum MatchType {
