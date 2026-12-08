@@ -4966,7 +4966,7 @@ async fn test_mcp_long_lines_are_cut_and_marked() -> Result<()> {
         if context > 0 {
             assert!(text.contains("[line cut: 2000013 bytes in full]"), "{text}");
         }
-        assert_eq!(text.matches("long_needle").count() >= 3, true, "{text}");
+        assert!(text.matches("long_needle").count() >= 3, "{text}");
     }
     Ok(())
 }
