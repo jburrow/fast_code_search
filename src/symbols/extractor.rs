@@ -326,8 +326,10 @@ fn parse_with_reused_parser(
         let mut parser = cell.borrow_mut();
         parser.set_language(&language.into())?;
         let started = std::time::Instant::now();
+        let mut ticks: u32 = 0;
         let mut progress = |_: &tree_sitter::ParseState| {
-            if started.elapsed() > PARSE_TIMEOUT {
+            ticks = ticks.wrapping_add(1);
+            if (ticks & 127) == 0 && started.elapsed() > PARSE_TIMEOUT {
                 std::ops::ControlFlow::Break(())
             } else {
                 std::ops::ControlFlow::Continue(())
@@ -680,6 +682,20 @@ impl SymbolExtractor {
         source: &str,
     ) -> (Vec<Symbol>, Vec<SymbolRef>) {
         let root_node = tree.root_node();
+        if self.extension == "rs" {
+            return super::fast_walk::extract_rust(root_node, source, None, None);
+        }
+        if matches!(self.extension.as_str(), "py" | "pyi" | "pyw") {
+            return super::fast_walk::extract_python(root_node, source, None);
+        }
+        self.symbols_and_refs_generic(root_node, source)
+    }
+
+    fn symbols_and_refs_generic(
+        &self,
+        root_node: tree_sitter::Node,
+        source: &str,
+    ) -> (Vec<Symbol>, Vec<SymbolRef>) {
         let mut symbols = Vec::new();
         let mut refs = Vec::new();
         if let Some(query) = self.tags_query() {
@@ -690,7 +706,7 @@ impl SymbolExtractor {
         }
         let mut walker_symbols = Vec::new();
         Self::extract_functions(&root_node, source, &mut walker_symbols);
-        let mut seen: std::collections::HashSet<(usize, String)> =
+        let mut seen: rustc_hash::FxHashSet<(usize, String)> =
             symbols.iter().map(|s| (s.line, s.name.clone())).collect();
         for s in walker_symbols {
             if seen.insert((s.line, s.name.clone())) {
@@ -721,77 +737,81 @@ impl SymbolExtractor {
         refs: &mut Vec<SymbolRef>,
     ) {
         use tree_sitter::StreamingIterator;
+        thread_local! {
+            static QUERY_CURSOR: std::cell::RefCell<tree_sitter::QueryCursor> =
+                std::cell::RefCell::new(tree_sitter::QueryCursor::new());
+        }
         let names = query.capture_names();
-        let mut cursor = tree_sitter::QueryCursor::new();
-        let mut matches = cursor.matches(query, *root, source.as_bytes());
-        let mut seen_defs: std::collections::HashSet<(usize, usize)> =
-            std::collections::HashSet::new();
+        let mut seen_defs: rustc_hash::FxHashSet<(usize, usize)> = Default::default();
         // Index in `refs` of the reference at each byte range, so a second
         // pattern capturing the same name can only make its kind more
         // specific (see `RefKind::rank`).
-        let mut seen_refs: std::collections::HashMap<(usize, usize), usize> =
-            std::collections::HashMap::new();
+        let mut seen_refs: rustc_hash::FxHashMap<(usize, usize), usize> = Default::default();
         // Byte range of each reference pushed below, so references that
         // coincide with a definition's name (a bare `(type_identifier)`
         // pattern also matches `struct Foo`) can be dropped afterwards,
         // whatever order the two patterns matched in.
         let mut ref_ranges: Vec<(usize, usize)> = Vec::new();
         let first_ref = refs.len();
-        while let Some(m) = matches.next() {
-            let mut name_node: Option<tree_sitter::Node> = None;
-            let mut def: Option<(&str, tree_sitter::Node)> = None;
-            let mut ref_kind: Option<RefKind> = None;
-            for cap in m.captures() {
-                let cap_name = names[cap.index as usize];
-                if cap_name == "name" {
-                    name_node = Some(cap.node);
-                } else if let Some(kind) = cap_name.strip_prefix("definition.") {
-                    def = Some((kind, cap.node));
-                } else if let Some(kind) = cap_name.strip_prefix("reference.") {
-                    ref_kind = Some(RefKind::from_capture(kind));
-                }
-            }
-            let Some(name_node) = name_node else {
-                continue;
-            };
-            let range = name_node.byte_range();
-            let Some(name) = source.get(range.clone()) else {
-                continue;
-            };
-            if name.is_empty() {
-                continue;
-            }
-            let start = name_node.start_position();
-            if let Some((kind, def_node)) = def {
-                if !seen_defs.insert((range.start, range.end)) {
-                    continue;
-                }
-                symbols.push(Symbol {
-                    name: name.to_string(),
-                    symbol_type: symbol_type_for(kind, def_node),
-                    line: start.row,
-                    column: start.column,
-                    is_definition: true,
-                    container: None,
-                    span: None,
-                });
-            } else if let Some(kind) = ref_kind {
-                if let Some(&i) = seen_refs.get(&(range.start, range.end)) {
-                    if kind.rank() > refs[i].kind.rank() {
-                        refs[i].kind = kind;
+        QUERY_CURSOR.with(|cell| {
+            let mut cursor = cell.borrow_mut();
+            let mut matches = cursor.matches(query, *root, source.as_bytes());
+            while let Some(m) = matches.next() {
+                let mut name_node: Option<tree_sitter::Node> = None;
+                let mut def: Option<(&str, tree_sitter::Node)> = None;
+                let mut ref_kind: Option<RefKind> = None;
+                for cap in m.captures() {
+                    let cap_name = names[cap.index as usize];
+                    if cap_name == "name" {
+                        name_node = Some(cap.node);
+                    } else if let Some(kind) = cap_name.strip_prefix("definition.") {
+                        def = Some((kind, cap.node));
+                    } else if let Some(kind) = cap_name.strip_prefix("reference.") {
+                        ref_kind = Some(RefKind::from_capture(kind));
                     }
+                }
+                let Some(name_node) = name_node else {
+                    continue;
+                };
+                let range = name_node.byte_range();
+                let Some(name) = source.get(range.clone()) else {
+                    continue;
+                };
+                if name.is_empty() {
                     continue;
                 }
-                seen_refs.insert((range.start, range.end), refs.len());
-                ref_ranges.push((range.start, range.end));
-                refs.push(SymbolRef {
-                    name: name.to_string(),
-                    line: start.row as u32,
-                    column: start.column as u32,
-                    kind,
-                });
+                let start = name_node.start_position();
+                if let Some((kind, def_node)) = def {
+                    if !seen_defs.insert((range.start, range.end)) {
+                        continue;
+                    }
+                    symbols.push(Symbol {
+                        name: name.to_string(),
+                        symbol_type: symbol_type_for(kind, def_node),
+                        line: start.row,
+                        column: start.column,
+                        is_definition: true,
+                        container: None,
+                        span: None,
+                    });
+                } else if let Some(kind) = ref_kind {
+                    if let Some(&i) = seen_refs.get(&(range.start, range.end)) {
+                        if kind.rank() > refs[i].kind.rank() {
+                            refs[i].kind = kind;
+                        }
+                        continue;
+                    }
+                    seen_refs.insert((range.start, range.end), refs.len());
+                    ref_ranges.push((range.start, range.end));
+                    refs.push(SymbolRef {
+                        name: name.to_string(),
+                        line: start.row as u32,
+                        column: start.column as u32,
+                        kind,
+                    });
+                }
             }
-        }
+        });
         // A definition's name is never a reference to itself.
         if ref_ranges.iter().any(|r| seen_defs.contains(r)) {
             let tail: Vec<SymbolRef> = refs.drain(first_ref..).collect();
@@ -805,16 +825,19 @@ impl SymbolExtractor {
     }
 
     fn extract_functions(node: &tree_sitter::Node, source: &str, symbols: &mut Vec<Symbol>) {
-        // Single-cursor depth-first walk: no per-node cursor allocation and
-        // no explicit stack, which halves the walker's cost on large trees.
+        // Single-cursor depth-first walk skipping anonymous tokens: no per-node
+        // cursor allocation and no `node.kind()` UTF-8 checks on punctuation.
         let mut cursor = node.walk();
         if !cursor.goto_first_child() {
             return;
         }
         loop {
-            Self::visit_definition_node(cursor.node(), source, symbols);
-            if cursor.goto_first_child() {
-                continue;
+            let cur = cursor.node();
+            if cur.is_named() {
+                Self::visit_definition_node(cur, source, symbols);
+                if cursor.goto_first_child() {
+                    continue;
+                }
             }
             loop {
                 if cursor.goto_next_sibling() {
@@ -1374,9 +1397,11 @@ impl SymbolExtractor {
         let root_node = tree.root_node();
 
         match self.extension.as_str() {
-            "rs" => Self::extract_rust_imports(&root_node, source, &mut imports),
+            "rs" => super::fast_walk::extract_rust_imports_fast(root_node, source, &mut imports),
             // Include stub files (.pyi) and Windows-specific (.pyw) as Python
-            "py" | "pyi" | "pyw" => Self::extract_python_imports(&root_node, source, &mut imports),
+            "py" | "pyi" | "pyw" => {
+                super::fast_walk::extract_python_imports_fast(root_node, source, &mut imports)
+            }
             // Include ESM/CJS variants and TypeScript module variants
             "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts" => {
                 Self::extract_js_imports(&root_node, source, &mut imports)
@@ -1413,29 +1438,44 @@ impl SymbolExtractor {
             return Ok((Vec::new(), Vec::new(), Vec::new()));
         };
         let root_node = tree.root_node();
-        let (mut symbols, mut refs) = self.symbols_and_refs_from_tree(&tree, source);
-        if self.extension == "rs" {
-            self.extract_from_macro_bodies(
-                language,
-                &root_node,
-                source,
-                &mut symbols,
-                &mut refs,
-                0,
-            );
-            // Definitions in macro bodies inside an `impl` or `mod`.
-            super::scope::link(&mut symbols);
-        }
-
         let mut imports = Vec::new();
-        match self.extension.as_str() {
-            "rs" => Self::extract_rust_imports(&root_node, source, &mut imports),
-            "py" | "pyi" | "pyw" => Self::extract_python_imports(&root_node, source, &mut imports),
-            "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts" => {
-                Self::extract_js_imports(&root_node, source, &mut imports)
+        let (symbols, refs) = match self.extension.as_str() {
+            "rs" => {
+                let mut macro_bodies = Vec::new();
+                let (mut symbols, mut refs) = super::fast_walk::extract_rust(
+                    root_node,
+                    source,
+                    Some(&mut imports),
+                    Some(&mut macro_bodies),
+                );
+                if !macro_bodies.is_empty() {
+                    self.parse_rust_macro_bodies(
+                        language,
+                        source,
+                        macro_bodies,
+                        &mut symbols,
+                        &mut refs,
+                        0,
+                    );
+                    // Definitions in macro bodies inside an `impl` or `mod`.
+                    super::scope::link(&mut symbols);
+                }
+                (symbols, refs)
             }
-            _ => {}
-        }
+            "py" | "pyi" | "pyw" => {
+                super::fast_walk::extract_python(root_node, source, Some(&mut imports))
+            }
+            _ => {
+                let pair = self.symbols_and_refs_generic(root_node, source);
+                if matches!(
+                    self.extension.as_str(),
+                    "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts"
+                ) {
+                    Self::extract_js_imports(&root_node, source, &mut imports);
+                }
+                pair
+            }
+        };
         imports.sort_by_key(|i| i.line);
 
         Ok((symbols, imports, refs))
@@ -1449,16 +1489,13 @@ impl SymbolExtractor {
         Ok(self.extract_all_with_refs(source)?.0)
     }
 
-    /// Items wrapped in a brace-delimited macro invocation (tokio's
-    /// `cfg_rt! { pub struct JoinHandle … }`, `cfg_if!`, …) are a token tree
-    /// to tree-sitter, not items, so their definitions and references were
-    /// invisible. Re-parse each such body as Rust source and shift the
-    /// rows; nested wrappers are followed two levels deep.
-    fn extract_from_macro_bodies(
+    /// Re-parse candidate brace-delimited macro bodies discovered during
+    /// `fast_walk::extract_rust`, following nested wrappers two levels deep.
+    fn parse_rust_macro_bodies(
         &self,
         language: LanguageFn,
-        node: &tree_sitter::Node,
         source: &str,
+        bodies: Vec<super::fast_walk::MacroBody>,
         symbols: &mut Vec<Symbol>,
         refs: &mut Vec<SymbolRef>,
         depth: u8,
@@ -1466,280 +1503,68 @@ impl SymbolExtractor {
         if depth > 2 {
             return;
         }
-        let mut stack = vec![*node];
-        while let Some(current) = stack.pop() {
-            let mut cursor = current.walk();
-            for child in current.children(&mut cursor) {
-                if child.kind() == "macro_invocation" {
-                    let Some(body) = child
-                        .children(&mut child.walk())
-                        .find(|c| c.kind() == "token_tree")
-                    else {
-                        continue;
-                    };
-                    let text = &source[body.byte_range()];
-                    if !(text.starts_with('{') && text.ends_with('}')) {
-                        continue;
-                    }
-                    let inner = &text[1..text.len() - 1];
-                    if ![
-                        "fn ", "struct ", "enum ", "trait ", "impl ", "type ", "const ", "static ",
-                        "mod ",
-                    ]
-                    .iter()
-                    .any(|kw| inner.contains(kw))
-                    {
-                        continue;
-                    }
-                    // Keep the body's original column/row layout: replace the
-                    // braces by spaces so byte and row offsets line up with
-                    // the real file (rows are what we store).
-                    let padded = format!(" {inner} ");
-                    let row_offset = body.start_position().row as u32;
-                    if let Ok(Some(sub)) = parse_with_reused_parser(language, &padded) {
-                        let (mut inner_symbols, mut inner_refs) =
-                            self.symbols_and_refs_from_tree(&sub, &padded);
-                        // Nested wrappers (rows relative to `padded`, like
-                        // the direct ones), then shift everything at once.
-                        let sub_root = sub.root_node();
-                        self.extract_from_macro_bodies(
-                            language,
-                            &sub_root,
-                            &padded,
-                            &mut inner_symbols,
-                            &mut inner_refs,
-                            depth + 1,
-                        );
-                        for s in &mut inner_symbols {
-                            s.line += row_offset as usize;
-                            if let Some(span) = &mut s.span {
-                                span.start_line += row_offset as usize;
-                                span.end_line += row_offset as usize;
-                            }
-                        }
-                        for r in &mut inner_refs {
-                            r.line += row_offset;
-                        }
-                        symbols.extend(inner_symbols);
-                        refs.extend(inner_refs);
-                    }
-                } else if child.child_count() > 0 {
-                    stack.push(child);
+        for body in bodies {
+            let text = &source[body.range];
+            let inner = &text[1..text.len() - 1];
+            // Keep the body's original column/row layout: replace the
+            // braces by spaces so byte and row offsets line up with
+            // the real file (rows are what we store).
+            let mut padded = String::with_capacity(inner.len() + 2);
+            padded.push(' ');
+            padded.push_str(inner);
+            padded.push(' ');
+            if let Ok(Some(sub)) = parse_with_reused_parser(language, &padded) {
+                let mut nested_bodies = Vec::new();
+                let sub_root = sub.root_node();
+                let (mut inner_symbols, mut inner_refs) = super::fast_walk::extract_rust(
+                    sub_root,
+                    &padded,
+                    None,
+                    if depth < 2 {
+                        Some(&mut nested_bodies)
+                    } else {
+                        None
+                    },
+                );
+                if !nested_bodies.is_empty() {
+                    self.parse_rust_macro_bodies(
+                        language,
+                        &padded,
+                        nested_bodies,
+                        &mut inner_symbols,
+                        &mut inner_refs,
+                        depth + 1,
+                    );
                 }
+                for s in &mut inner_symbols {
+                    s.line += body.row_offset as usize;
+                    if let Some(span) = &mut s.span {
+                        span.start_line += body.row_offset as usize;
+                        span.end_line += body.row_offset as usize;
+                    }
+                }
+                for r in &mut inner_refs {
+                    r.line += body.row_offset;
+                }
+                symbols.extend(inner_symbols);
+                refs.extend(inner_refs);
             }
         }
     }
 
-    /// Extract Rust use statements and mod declarations, plus inline paths
-    /// into the crate (`crate::a::b::f(…)`, `super::x::Y`) used without a
-    /// `use`: each is an import of the module it names, once per file.
-    fn extract_rust_imports(
-        node: &tree_sitter::Node,
-        source: &str,
-        imports: &mut Vec<ImportStatement>,
-    ) {
-        // Use iterative traversal with explicit stack to avoid stack overflow
-        let mut stack = vec![*node];
-        let mut inline_seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
-
-        while let Some(current) = stack.pop() {
-            let mut cursor = current.walk();
-
-            for child in current.children(&mut cursor) {
-                match child.kind() {
-                    "use_declaration" => {
-                        // Extract the use path
-                        if let Some(path_node) = child.child_by_field_name("argument") {
-                            let path = &source[path_node.byte_range()];
-                            imports.push(ImportStatement {
-                                path: path.to_string(),
-                                line: child.start_position().row,
-                                import_type: ImportType::Rust,
-                            });
-                        } else {
-                            // Fallback: get full text minus 'use' and ';'
-                            let text = &source[child.byte_range()];
-                            let path = text.trim_start_matches("use").trim_end_matches(';').trim();
-                            if !path.is_empty() {
-                                imports.push(ImportStatement {
-                                    path: path.to_string(),
-                                    line: child.start_position().row,
-                                    import_type: ImportType::Rust,
-                                });
-                            }
-                        }
-                        // Its paths are the import itself, not inline uses.
-                        continue;
-                    }
-                    "scoped_identifier" | "scoped_type_identifier"
-                        if !matches!(
-                            current.kind(),
-                            "scoped_identifier" | "scoped_type_identifier"
-                        ) =>
-                    {
-                        let path = &source[child.byte_range()];
-                        let local = ["crate::", "super::", "self::"]
-                            .iter()
-                            .any(|p| path.starts_with(p));
-                        if local && !path.contains(char::is_whitespace) && inline_seen.insert(path)
-                        {
-                            imports.push(ImportStatement {
-                                path: path.to_string(),
-                                line: child.start_position().row,
-                                import_type: ImportType::Rust,
-                            });
-                        }
-                    }
-                    "mod_item" => {
-                        // mod foo; declarations
-                        if let Some(name_node) = child.child_by_field_name("name") {
-                            let name = &source[name_node.byte_range()];
-                            imports.push(ImportStatement {
-                                path: name.to_string(),
-                                line: child.start_position().row,
-                                import_type: ImportType::Rust,
-                            });
-                        }
-                    }
-                    _ => {}
-                }
-
-                // Add child to stack for iterative processing
-                stack.push(child);
-            }
-        }
-    }
-
-    /// Extract Python import statements
-    fn extract_python_imports(
-        node: &tree_sitter::Node,
-        source: &str,
-        imports: &mut Vec<ImportStatement>,
-    ) {
-        // Use iterative traversal with explicit stack to avoid stack overflow
-        let mut stack = vec![*node];
-
-        while let Some(current) = stack.pop() {
-            let mut cursor = current.walk();
-
-            for child in current.children(&mut cursor) {
-                match child.kind() {
-                    // `import a, b as c` — one `name` field per imported module
-                    // (a `dotted_name` or an `aliased_import` wrapping one).
-                    "import_statement" => {
-                        let mut import_cursor = child.walk();
-                        let mut found = false;
-                        for part in child.children_by_field_name("name", &mut import_cursor) {
-                            let module_node = if part.kind() == "aliased_import" {
-                                part.child_by_field_name("name")
-                            } else {
-                                Some(part)
-                            };
-                            if let Some(module_node) = module_node {
-                                found = true;
-                                imports.push(ImportStatement {
-                                    path: source[module_node.byte_range()].to_string(),
-                                    line: child.start_position().row,
-                                    import_type: ImportType::Python,
-                                });
-                            }
-                        }
-                        if !found {
-                            let text = &source[child.byte_range()];
-                            if let Some(path) = Self::parse_python_import_text(text) {
-                                imports.push(ImportStatement {
-                                    path,
-                                    line: child.start_position().row,
-                                    import_type: ImportType::Python,
-                                });
-                            }
-                        }
-                    }
-                    "import_from_statement" => {
-                        if let Some(module_node) = child.child_by_field_name("module_name") {
-                            let module = &source[module_node.byte_range()];
-                            // `from pkg import a, b as c`: one entry per name,
-                            // `pkg.a`, so a name that is a submodule resolves to
-                            // its own file (as Python and grimp do); a name that
-                            // is not falls back to `pkg` itself. `from . import
-                            // a` gives `.a`. A `*` import is `pkg`.
-                            let mut names = Vec::new();
-                            let mut name_cursor = child.walk();
-                            for part in child.children_by_field_name("name", &mut name_cursor) {
-                                let name_node = if part.kind() == "aliased_import" {
-                                    part.child_by_field_name("name")
-                                } else {
-                                    Some(part)
-                                };
-                                if let Some(n) = name_node {
-                                    names.push(&source[n.byte_range()]);
-                                }
-                            }
-                            let sep = if module.ends_with('.') { "" } else { "." };
-                            let paths: Vec<String> = if names.is_empty() {
-                                vec![module.to_string()]
-                            } else {
-                                names.iter().map(|n| format!("{module}{sep}{n}")).collect()
-                            };
-                            for path in paths {
-                                imports.push(ImportStatement {
-                                    path,
-                                    line: child.start_position().row,
-                                    import_type: ImportType::Python,
-                                });
-                            }
-                        } else {
-                            // Fallback: extract from full text
-                            let text = &source[child.byte_range()];
-                            if let Some(path) = Self::parse_python_import_text(text) {
-                                imports.push(ImportStatement {
-                                    path,
-                                    line: child.start_position().row,
-                                    import_type: ImportType::Python,
-                                });
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-
-                // Add child to stack for iterative processing
-                stack.push(child);
-            }
-        }
-    }
-
-    /// Parse Python import text to extract module path
-    fn parse_python_import_text(text: &str) -> Option<String> {
-        let text = text.trim();
-        if text.starts_with("from ") {
-            // from foo.bar import baz
-            let rest = text.strip_prefix("from ")?.trim();
-            let module = rest.split_whitespace().next()?;
-            Some(module.to_string())
-        } else if text.starts_with("import ") {
-            // import foo.bar
-            let rest = text.strip_prefix("import ")?.trim();
-            let module = rest.split([',', ' ']).next()?;
-            Some(module.to_string())
-        } else {
-            None
-        }
-    }
-
-    /// Extract JavaScript/TypeScript import statements
+    /// Extract JavaScript/TypeScript import statements using a single TreeCursor.
     fn extract_js_imports(
         node: &tree_sitter::Node,
         source: &str,
         imports: &mut Vec<ImportStatement>,
     ) {
-        // Use iterative traversal with explicit stack to avoid stack overflow
-        let mut stack = vec![*node];
-
-        while let Some(current) = stack.pop() {
-            let mut cursor = current.walk();
-
-            for child in current.children(&mut cursor) {
+        let mut cursor = node.walk();
+        if !cursor.goto_first_child() {
+            return;
+        }
+        loop {
+            let child = cursor.node();
+            if child.is_named() {
                 match child.kind() {
                     // `import x from './bar'` and re-exports `export { x } from './bar'`
                     // (barrel index files) both carry a `source` field.
@@ -1811,9 +1636,17 @@ impl SymbolExtractor {
                     }
                     _ => {}
                 }
-
-                // Add child to stack for iterative processing
-                stack.push(child);
+                if cursor.goto_first_child() {
+                    continue;
+                }
+            }
+            loop {
+                if cursor.goto_next_sibling() {
+                    break;
+                }
+                if !cursor.goto_parent() {
+                    return;
+                }
             }
         }
     }

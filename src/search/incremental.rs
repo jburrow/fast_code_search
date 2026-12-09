@@ -139,30 +139,32 @@ pub fn plan_changes(
     }
 
     // Each path is planned on its own (stats, directory walks), in
-    // parallel; removals are applied before additions whatever the order.
+    // parallel for bursts (avoid Rayon dispatch overhead for a single file).
     let probe = EligibilityProbe::new(&discovery_config(config, config.paths.clone()));
-    let parts: Vec<(ChangePlan, Option<PathBuf>)> = order
-        .par_iter()
-        .map(|path| {
-            crate::diagnostics::capture::watcher_progress(1);
-            let mut part = ChangePlan::default();
-            let is_dir = path.is_dir();
-            match ops[path] {
-                Op::Delete => part.remove.extend(path_ids(engine, path)),
-                Op::Modify => plan_path(engine, path, is_dir, config, &probe, &mut part),
-            }
-            let dir = if is_dir {
-                Some(path.clone())
-            } else {
-                path.parent().map(Path::to_path_buf)
-            };
-            (part, dir)
-        })
-        .collect();
+    let plan_one = |path: &PathBuf| {
+        crate::diagnostics::capture::watcher_progress(1);
+        let mut part = ChangePlan::default();
+        let is_dir = path.is_dir();
+        match ops[path] {
+            Op::Delete => part.remove.extend(path_ids(engine, path)),
+            Op::Modify => plan_path(engine, path, is_dir, config, &probe, &mut part),
+        }
+        let dir = if is_dir {
+            Some(path.clone())
+        } else {
+            path.parent().map(Path::to_path_buf)
+        };
+        (part, dir)
+    };
+    let parts: Vec<(ChangePlan, Option<PathBuf>)> = if order.len() <= 1 {
+        order.iter().map(plan_one).collect()
+    } else {
+        order.par_iter().map(plan_one).collect()
+    };
 
     let mut plan = ChangePlan::default();
     let mut dirs: Vec<PathBuf> = Vec::new();
-    let mut seen_dirs = std::collections::HashSet::new();
+    let mut seen_dirs = rustc_hash::FxHashSet::default();
     for (part, dir) in parts {
         plan.remove.extend(part.remove);
         plan.index.extend(part.index);
@@ -200,17 +202,18 @@ pub fn parse_planned_checked(
     parser: crate::search::engine::FileParser,
     plan: &ChangePlan,
 ) -> (ParsedFiles, Vec<(PathBuf, std::io::Error)>) {
+    let parse_one = |p: &PathBuf| {
+        crate::diagnostics::capture::watcher_progress(1);
+        (p.clone(), parser.parse_checked(p))
+    };
     let results: Vec<(
         PathBuf,
         std::io::Result<Option<crate::search::PreIndexedFile>>,
-    )> = plan
-        .index
-        .par_iter()
-        .map(|p| {
-            crate::diagnostics::capture::watcher_progress(1);
-            (p.clone(), parser.parse_checked(p))
-        })
-        .collect();
+    )> = if plan.index.len() <= 1 {
+        plan.index.iter().map(parse_one).collect()
+    } else {
+        plan.index.par_iter().map(parse_one).collect()
+    };
     let mut parsed = Vec::with_capacity(results.len());
     let mut unreadable = Vec::new();
     for (path, result) in results {

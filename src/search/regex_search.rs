@@ -38,6 +38,10 @@ pub struct RegexAnalysis {
     /// Whether the pattern is matched against whole file content rather than
     /// line by line. See [`needs_multiline`].
     pub multiline: bool,
+    /// Whether the pattern contains a start anchor (`^`, `\A`) or word boundary
+    /// (`\b`, `\B`) that could match at offset 0 of a trimmed line even when the
+    /// leftmost match in the untrimmed line started later.
+    pub has_start_look: bool,
 }
 
 /// Does `pattern` ask to match across lines?
@@ -161,17 +165,21 @@ impl RegexAnalysis {
             .build()
             .map_err(|e| anyhow::anyhow!("Invalid regex pattern: {e}"))?;
 
-        let constraints = extract_constraints(&hir);
+        let constraints = extract_constraints(&hir, multiline);
 
         // Accelerated only when we have at least one SOUND constraint (a literal
         // that must appear, or an alternation where every branch contributes one).
         let is_accelerated = !constraints.is_empty();
+        let look = hir.properties().look_set();
+        let has_start_look =
+            look.contains_anchor_line() || look.contains_anchor_haystack() || look.contains_word();
 
         Ok(Self {
             regex,
             constraints,
             is_accelerated,
             multiline,
+            has_start_look,
         })
     }
 }
@@ -182,9 +190,12 @@ impl RegexAnalysis {
 /// candidate set is the intersection of all constraints. Only literals that MUST
 /// appear in any matching string are used, so the pre-filter never drops a real
 /// match (unlike picking a single "best" literal across alternation branches).
-fn extract_constraints(hir: &Hir) -> Vec<Vec<String>> {
+fn extract_constraints(hir: &Hir, multiline: bool) -> Vec<Vec<String>> {
     let mut out = Vec::new();
     collect_constraints(hir, &mut out);
+    if out.is_empty() {
+        collect_short_class_fallback(hir, multiline, &mut out);
+    }
     out
 }
 
@@ -345,6 +356,151 @@ fn collect_constraints(hir: &Hir, out: &mut Vec<Vec<String>>) {
                 if s.len() >= 3 {
                     out.push(vec![s]);
                 }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Maximum number of distinct case-folded characters in a character class that
+/// we expand next to a short (1-2 byte) literal to form a >= 3-byte trigram
+/// constraint (e.g. `fn\s+` -> `"fn "`, `"fn\t"`, ...). `\s` has 25 Unicode
+/// whitespace chars; `[0-9]` has 10; `[a-z]` has 26.
+const MAX_CLASS_EXPANSION: usize = 32;
+
+/// If `hir` must match at least one character drawn from a small character
+/// class (at most [`MAX_CLASS_EXPANSION`] distinct case-folded characters),
+/// return those folded characters. In line mode (`!multiline`), `\n` and `\r`
+/// cannot appear in a line and are omitted.
+fn small_class_folded_chars(hir: &Hir, multiline: bool) -> Option<Vec<char>> {
+    use crate::search::fold::fold_char;
+    use regex_syntax::hir::Class;
+    match hir.kind() {
+        HirKind::Capture(c) => small_class_folded_chars(&c.sub, multiline),
+        HirKind::Repetition(rep) if rep.min >= 1 => small_class_folded_chars(&rep.sub, multiline),
+        HirKind::Class(class) => {
+            let mut chars = Vec::new();
+            let mut raw_count = 0u32;
+            match class {
+                Class::Unicode(u) => {
+                    for r in u.ranges() {
+                        let span = (r.end() as u32) - (r.start() as u32) + 1;
+                        raw_count = raw_count.saturating_add(span);
+                        if raw_count > 64 {
+                            return None;
+                        }
+                        for c in r.start()..=r.end() {
+                            if !multiline && (c == '\n' || c == '\r') {
+                                continue;
+                            }
+                            chars.push(fold_char(c));
+                        }
+                    }
+                }
+                Class::Bytes(b) => {
+                    for r in b.ranges() {
+                        if r.end() > 0x7F {
+                            return None;
+                        }
+                        let span = u32::from(r.end() - r.start()) + 1;
+                        raw_count = raw_count.saturating_add(span);
+                        if raw_count > 64 {
+                            return None;
+                        }
+                        for byte in r.start()..=r.end() {
+                            let c = byte as char;
+                            if !multiline && (c == '\n' || c == '\r') {
+                                continue;
+                            }
+                            chars.push(fold_char(c));
+                        }
+                    }
+                }
+            }
+            chars.sort_unstable();
+            chars.dedup();
+            if chars.is_empty() || chars.len() > MAX_CLASS_EXPANSION {
+                None
+            } else {
+                Some(chars)
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Fallback when [`collect_constraints`] finds no >= 3-byte literal: look for
+/// a mandatory 1-2 byte literal immediately adjacent to a small mandatory
+/// character class (such as `fn\s+` or `0x[0-9a-f]+`) and expand it into a
+/// sound union of >= 3-byte folded literals.
+fn collect_short_class_fallback(hir: &Hir, multiline: bool, out: &mut Vec<Vec<String>>) {
+    use crate::search::fold::fold_str;
+    match hir.kind() {
+        HirKind::Capture(c) => collect_short_class_fallback(&c.sub, multiline, out),
+        HirKind::Repetition(rep) if rep.min >= 1 => {
+            collect_short_class_fallback(&rep.sub, multiline, out);
+        }
+        HirKind::Concat(subs) => {
+            let mut best: Option<Vec<String>> = None;
+            let mut consider = |group: Vec<String>| {
+                if !group.is_empty()
+                    && group.iter().all(|s| s.len() >= 3)
+                    && best.as_ref().is_none_or(|b| group.len() < b.len())
+                {
+                    best = Some(group);
+                }
+            };
+
+            // Track the contiguous mandatory literal immediately preceding the
+            // current child, and any small class immediately preceding the
+            // current mandatory literal run.
+            let mut cur_lit = String::new();
+            let mut prev_class: Option<Vec<char>> = None;
+
+            for sub in subs {
+                if matches!(sub.kind(), HirKind::Empty | HirKind::Look(_)) {
+                    continue;
+                }
+                if let Some(text) = mandatory_text(sub) {
+                    cur_lit.push_str(&text);
+                    if let Some(chars) = &prev_class {
+                        let folded = fold_str(&cur_lit);
+                        let group: Vec<String> =
+                            chars.iter().map(|&c| format!("{c}{folded}")).collect();
+                        consider(group);
+                    }
+                    continue;
+                }
+                if let HirKind::Repetition(rep) = sub.kind() {
+                    if let Some(text) = repetition_text(rep) {
+                        if let Some(chars) = &prev_class {
+                            let combined = format!("{cur_lit}{text}");
+                            let folded = fold_str(&combined);
+                            let group: Vec<String> =
+                                chars.iter().map(|&c| format!("{c}{folded}")).collect();
+                            consider(group);
+                        }
+                        cur_lit = text;
+                        prev_class = None;
+                        continue;
+                    }
+                }
+                if let Some(chars) = small_class_folded_chars(sub, multiline) {
+                    if !cur_lit.is_empty() {
+                        let folded = fold_str(&cur_lit);
+                        let group: Vec<String> =
+                            chars.iter().map(|&c| format!("{folded}{c}")).collect();
+                        consider(group);
+                    }
+                    cur_lit.clear();
+                    prev_class = Some(chars);
+                } else {
+                    cur_lit.clear();
+                    prev_class = None;
+                }
+            }
+            if let Some(group) = best {
+                out.push(group);
             }
         }
         _ => {}
@@ -643,5 +799,32 @@ mod tests {
         assert!(analysis.regex.is_match("fn main"));
         assert!(analysis.regex.is_match("fn   test"));
         assert!(!analysis.regex.is_match("function main"));
+    }
+
+    #[test]
+    fn test_short_literal_class_fallback() {
+        for (pattern, samples) in [
+            (
+                r"fn\s+\w+\(",
+                &["fn foo(", "fn\tbar(", "fn\u{00A0}baz("][..],
+            ),
+            (r"(?i)fn\s+\w+\(", &["FN foo(", "Fn\tbar("][..]),
+            (r"0x[0-9a-fA-F]+", &["0x0", "0xFF", "0xdeadbeef"][..]),
+            (r"[0-9]\.0", &["1.0", "9.0"][..]),
+        ] {
+            let a = RegexAnalysis::analyze(pattern).unwrap();
+            assert!(a.is_accelerated, "{pattern} should be accelerated");
+            assert_eq!(a.constraints.len(), 1, "{pattern}: {:?}", a.constraints);
+            for sample in samples {
+                assert!(a.regex.is_match(sample), "{pattern} vs {sample}");
+                let folded = crate::search::fold::fold_str(sample);
+                for group in &a.constraints {
+                    assert!(
+                        group.iter().any(|lit| folded.contains(lit.as_str())),
+                        "{pattern}: {sample:?} lacks every literal of {group:?}"
+                    );
+                }
+            }
+        }
     }
 }

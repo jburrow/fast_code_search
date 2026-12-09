@@ -7,8 +7,8 @@ pub use persistence::{
     DirStamp, DirStamps, PersistedFileMetadata, PersistedIndex, PersistedSymbolNames,
 };
 pub use trigram::{
-    extract_trigrams, extract_unique_trigrams, extract_unique_trigrams_lowercase, Trigram,
-    TrigramIndex,
+    extract_trigrams, extract_unique_trigrams, extract_unique_trigrams_lowercase,
+    extract_unique_trigrams_lowercase_vec, Trigram, TrigramIndex,
 };
 
 // Re-export commonly used persistence types for benchmarks and tests

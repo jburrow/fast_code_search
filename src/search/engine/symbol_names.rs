@@ -267,11 +267,16 @@ impl SymbolNameIndex {
         // the name that starts at or before it.
         let mut hits = Vec::new();
         let mut last = usize::MAX;
+        let mut lo = 0usize;
+        let n_starts = self.starts.len();
         for pos in memmem::find_iter(self.text.as_bytes(), query_lower.as_bytes()) {
-            let id = self.starts.partition_point(|&s| s as usize <= pos) - 1;
-            if id == last {
+            // Fast path: match lies inside the same name as the previous hit.
+            if last != usize::MAX && (last + 1 >= n_starts || self.starts[last + 1] as usize > pos)
+            {
                 continue;
             }
+            let id = lo + self.starts[lo..].partition_point(|&s| s as usize <= pos) - 1;
+            lo = id;
             last = id;
             let range = self.file_ranges[id] as usize..self.file_ranges[id + 1] as usize;
             hits.push(NameHit {

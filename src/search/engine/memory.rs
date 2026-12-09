@@ -99,6 +99,8 @@ impl SearchEngine {
                 .iter()
                 .map(|(k, v)| h::string(k) + h::vec(v))
                 .sum::<u64>()
+            + h::map(&self.waiting_by_file)
+            + self.waiting_by_file.values().map(h::vec).sum::<u64>()
             + h::vec(&self.waiting_local);
         let mut parts: Vec<MemoryPart> = [
             (

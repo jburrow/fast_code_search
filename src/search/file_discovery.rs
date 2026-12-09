@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use walkdir::WalkDir;
 
 /// Configuration for file discovery.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileDiscoveryConfig {
     /// Paths to search for files.
     pub paths: Vec<String>,
@@ -130,6 +130,66 @@ pub struct FileDiscoveryIterator {
 /// Saved folders a walker does not enter (see [`crate::search::dir_stamps`]).
 type Known = Arc<rustc_hash::FxHashSet<PathBuf>>;
 
+/// Immutable compiled part of [`EligibilityProbe`], cached by
+/// [`FileDiscoveryConfig`] so per-event incremental planning does not recompile
+/// `GlobSet` regexes or rebuild the binary-extension set on every file edit.
+struct CompiledEligibilityRules {
+    respect_gitignore: bool,
+    roots: Vec<PathBuf>,
+    exclude_filter: PathFilter,
+    include_extensions: Vec<String>,
+    binary_extensions: HashSet<String>,
+    max_file_size: Option<u64>,
+}
+
+type RulesCacheEntry = (FileDiscoveryConfig, Arc<CompiledEligibilityRules>);
+
+fn compiled_rules_for(config: &FileDiscoveryConfig) -> Arc<CompiledEligibilityRules> {
+    static CACHE: OnceLock<Mutex<Vec<RulesCacheEntry>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
+    if let Ok(mut entries) = cache.lock() {
+        if let Some(pos) = entries.iter().position(|(c, _)| c == config) {
+            if pos > 0 {
+                let entry = entries.remove(pos);
+                entries.insert(0, entry);
+            }
+            return entries[0].1.clone();
+        }
+    }
+
+    let exclude_filter = PathFilter::new(&[], &config.exclude_patterns).unwrap_or_else(|e| {
+        tracing::warn!("Invalid exclude pattern(s): {}; exclusions disabled", e);
+        PathFilter::default()
+    });
+    let compiled = Arc::new(CompiledEligibilityRules {
+        respect_gitignore: config.respect_gitignore,
+        roots: config
+            .paths
+            .iter()
+            .flat_map(|p| {
+                let p = PathBuf::from(p);
+                let canonical = p.canonicalize().ok().filter(|c| *c != p);
+                std::iter::once(p).chain(canonical)
+            })
+            .collect(),
+        exclude_filter,
+        include_extensions: config
+            .include_extensions
+            .iter()
+            .map(|e| e.trim_start_matches('.').to_lowercase())
+            .collect(),
+        binary_extensions: config.get_all_binary_extensions(),
+        max_file_size: config.max_file_size,
+    });
+    if let Ok(mut entries) = cache.lock() {
+        if entries.len() >= 8 {
+            entries.pop();
+        }
+        entries.insert(0, (config.clone(), compiled.clone()));
+    }
+    compiled
+}
+
 /// The single eligibility rule set — exclude patterns, include-extension
 /// whitelist, binary extensions, size cap, and `.gitignore` when enabled —
 /// without any directory walk. Discovery applies it to every file it finds;
@@ -138,8 +198,8 @@ type Known = Arc<rustc_hash::FxHashSet<PathBuf>>;
 /// share across threads; build once per config.
 #[derive(Clone)]
 pub struct EligibilityProbe {
-    /// Whether single-path eligibility checks consult `.gitignore` files.
-    respect_gitignore: bool,
+    /// Compiled static rules shared across probes with the same config.
+    compiled: Arc<CompiledEligibilityRules>,
 
     /// Ignore matchers per directory (nearest first, up to the `.git`
     /// root), built once per directory for the life of the probe. Checking
@@ -151,23 +211,6 @@ pub struct EligibilityProbe {
     /// Whether each folder is ignored, as a walk decides it (an ignored
     /// folder is never entered), cached per folder like `ignore_chains`.
     dirs_ignored: Arc<std::sync::RwLock<rustc_hash::FxHashMap<PathBuf, bool>>>,
-
-    /// The indexed roots (as given and canonical). A walk starts at a root
-    /// and never checks the root itself against ignore files, so folder
-    /// checks stop there too.
-    roots: Vec<PathBuf>,
-
-    /// Compiled exclude glob filter.
-    exclude_filter: PathFilter,
-
-    /// Allowed file extensions (lowercased, no leading dot; empty = allow all).
-    include_extensions: Vec<String>,
-
-    /// Binary extensions to skip.
-    binary_extensions: HashSet<String>,
-
-    /// Maximum file size (None = no limit).
-    max_file_size: Option<u64>,
 }
 
 impl EligibilityProbe {
@@ -176,42 +219,17 @@ impl EligibilityProbe {
     /// from a root never checks them. Without roots, folders are checked up
     /// to the repository root (the first folder holding `.git`).
     pub fn new(config: &FileDiscoveryConfig) -> Self {
-        // Build a PathFilter from the exclude patterns. Patterns are matched against
-        // the full OS path of each discovered file so that patterns like
-        // `**/node_modules/**` are evaluated with proper glob semantics instead of
-        // the old substring-contains approach.
-        let exclude_filter = PathFilter::new(&[], &config.exclude_patterns).unwrap_or_else(|e| {
-            tracing::warn!("Invalid exclude pattern(s): {}; exclusions disabled", e);
-            PathFilter::default()
-        });
         Self {
-            respect_gitignore: config.respect_gitignore,
+            compiled: compiled_rules_for(config),
             ignore_chains: Arc::new(std::sync::RwLock::new(Default::default())),
             dirs_ignored: Arc::new(std::sync::RwLock::new(Default::default())),
-            roots: config
-                .paths
-                .iter()
-                .flat_map(|p| {
-                    let p = PathBuf::from(p);
-                    let canonical = p.canonicalize().ok().filter(|c| *c != p);
-                    std::iter::once(p).chain(canonical)
-                })
-                .collect(),
-            exclude_filter,
-            include_extensions: config
-                .include_extensions
-                .iter()
-                .map(|e| e.trim_start_matches('.').to_lowercase())
-                .collect(),
-            binary_extensions: config.get_all_binary_extensions(),
-            max_file_size: config.max_file_size,
         }
     }
 
     /// Would discovery index `path`? `known_size` avoids a stat when the
     /// caller already has it.
     pub fn is_eligible_path(&self, path: &Path, known_size: Option<u64>) -> bool {
-        if self.respect_gitignore && self.is_gitignored_cached(path) {
+        if self.compiled.respect_gitignore && self.is_gitignored_cached(path) {
             return false;
         }
         self.accepts_with_size(path, known_size)
@@ -223,7 +241,7 @@ impl EligibilityProbe {
     /// to index everything in an ignored folder that was created, renamed
     /// in, or had an ignore file of its own written.
     pub fn is_dir_ignored(&self, dir: &Path) -> bool {
-        self.respect_gitignore && self.dir_ignored(dir)
+        self.compiled.respect_gitignore && self.dir_ignored(dir)
     }
 
     /// Is `path` ignored, as a walk decides it: every folder between the
@@ -256,8 +274,8 @@ impl EligibilityProbe {
     fn dir_ignored(&self, dir: &Path) -> bool {
         // Where a walk starts: an indexed root, or without one the
         // repository root. It is never checked itself.
-        if self.roots.iter().any(|r| r == dir)
-            || (self.roots.is_empty() && dir.join(".git").exists())
+        if self.compiled.roots.iter().any(|r| r == dir)
+            || (self.compiled.roots.is_empty() && dir.join(".git").exists())
         {
             return false;
         }
@@ -269,7 +287,8 @@ impl EligibilityProbe {
                 return ignored;
             }
         }
-        let under_root = self.roots.is_empty() || self.roots.iter().any(|r| dir.starts_with(r));
+        let under_root = self.compiled.roots.is_empty()
+            || self.compiled.roots.iter().any(|r| dir.starts_with(r));
         let ignored = if under_root {
             self.dir_ignored(parent) || self.decides(dir, true)
         } else {
@@ -353,7 +372,7 @@ impl FileDiscoveryIterator {
     /// folders below it.
     fn walking(config: &FileDiscoveryConfig, starts: Vec<(PathBuf, Option<Known>)>) -> Self {
         let rules = EligibilityProbe::new(config);
-        let dir_filter = Arc::new(rules.exclude_filter.clone());
+        let dir_filter = Arc::new(rules.compiled.exclude_filter.clone());
 
         let (walkers, roots): (Vec<Walker>, Vec<PathBuf>) = starts
             .into_iter()
@@ -532,14 +551,14 @@ impl EligibilityProbe {
         // PathFilter::matches() returns true when the path is *not* excluded by
         // any exclude pattern (i.e. the file should be kept).  We negate it here
         // to satisfy the `is_excluded` contract expected by the call-site.
-        !self.exclude_filter.matches(&normalized)
+        !self.compiled.exclude_filter.matches(&normalized)
     }
 
     /// Check if a file has a binary extension.
     fn has_binary_ext(&self, path: &Path) -> bool {
         if let Some(ext) = path.extension() {
             let ext = ext.to_string_lossy().to_lowercase();
-            self.binary_extensions.contains(&ext)
+            self.compiled.binary_extensions.contains(&ext)
         } else {
             false
         }
@@ -547,7 +566,7 @@ impl EligibilityProbe {
 
     /// Check if a file exceeds the size limit.
     fn exceeds_size_limit(&self, path: &Path) -> bool {
-        if let Some(max_size) = self.max_file_size {
+        if let Some(max_size) = self.compiled.max_file_size {
             if let Ok(metadata) = path.metadata() {
                 return metadata.len() > max_size;
             }
@@ -568,11 +587,11 @@ impl EligibilityProbe {
         if self.is_excluded(path) {
             return false;
         }
-        if !self.include_extensions.is_empty() {
+        if !self.compiled.include_extensions.is_empty() {
             match path.extension() {
                 Some(ext) => {
                     let ext_lower = ext.to_string_lossy().to_lowercase();
-                    if !self.include_extensions.contains(&ext_lower) {
+                    if !self.compiled.include_extensions.contains(&ext_lower) {
                         return false;
                     }
                 }
@@ -582,7 +601,7 @@ impl EligibilityProbe {
         if self.has_binary_ext(path) || has_binary_extension(path) {
             return false;
         }
-        let too_large = match (known_size, self.max_file_size) {
+        let too_large = match (known_size, self.compiled.max_file_size) {
             (Some(size), Some(max)) => size > max,
             _ => self.exceeds_size_limit(path),
         };
