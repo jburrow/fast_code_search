@@ -776,27 +776,15 @@ impl TrigramIndex {
         let Some(base) = self.base() else {
             return save(heap.map(|(t, docs)| (*t, Posting::from(docs))).collect());
         };
-        let small_void: Option<Vec<u32>> =
-            (!base.void.is_empty() && base.void.len() <= 32).then(|| base.void.iter().collect());
         let mapped = base.postings.entries().par_iter().map(|e| {
             let heap = self.shards[shard_of(&e.trigram)].get(&e.trigram);
             let posting = if heap.is_none() && base.void.is_empty() {
                 Posting::Bytes(base.postings.bitmap_bytes(e))
-            } else if let Some(void_ids) = &small_void {
-                let mut raw = base.postings.decode(e);
-                let mut changed = false;
-                for &id in void_ids {
-                    changed |= raw.remove(id);
-                }
-                if heap.is_none() && !changed {
-                    Posting::Bytes(base.postings.bitmap_bytes(e))
-                } else {
-                    if let Some(heap) = heap {
-                        raw |= heap;
-                    }
-                    Posting::from(raw)
-                }
             } else {
+                // One `is_disjoint` against the void costs less than looking
+                // each void id up in the list, even for a handful of ids: a
+                // per-id `remove` made `index_save` 8% dearer after 20 watcher
+                // updates on tokio + Django (callgrind, 2026-12-09).
                 let mut raw = base.postings.decode(e);
                 if heap.is_none() && raw.is_disjoint(&base.void) {
                     Posting::Bytes(base.postings.bitmap_bytes(e))

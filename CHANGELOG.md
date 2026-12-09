@@ -19,6 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   matching, sound short-literal + small-class regex trigram acceleration,
   and file-grouped result paging.
 
+### Security
+
+- serde_json 1.0.157, for RUSTSEC-2026-0649, RUSTSEC-2026-0650 and
+  RUSTSEC-2026-0659.
+
 ## [0.24.0] - 2026-12-04
 
 Branch folders: one server can index a base tree plus a folder of branch
