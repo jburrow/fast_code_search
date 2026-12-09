@@ -84,11 +84,20 @@ pub fn fold_str(s: &str) -> Cow<'_, str> {
 /// `s` or `k` or the haystack has no `ſ` or Kelvin sign.
 #[inline]
 pub fn ascii_fold_suffices(haystack: &str, needle: &str) -> bool {
-    needle.is_ascii()
-        && (haystack.is_ascii()
-            || !needle.bytes().any(|b| b == b's' || b == b'k')
-            || (memchr::memmem::find(haystack.as_bytes(), "ſ".as_bytes()).is_none()
-                && memchr::memmem::find(haystack.as_bytes(), "\u{212A}".as_bytes()).is_none()))
+    if !needle.is_ascii() {
+        return false;
+    }
+    let nb = needle.as_bytes();
+    let has_s = memchr::memchr(b's', nb).is_some();
+    let has_k = memchr::memchr(b'k', nb).is_some();
+    if !has_s && !has_k {
+        return true;
+    }
+    if haystack.is_ascii() {
+        return true;
+    }
+    (!has_s || memchr::memmem::find(haystack.as_bytes(), "ſ".as_bytes()).is_none())
+        && (!has_k || memchr::memmem::find(haystack.as_bytes(), "\u{212A}".as_bytes()).is_none())
 }
 
 #[cfg(test)]

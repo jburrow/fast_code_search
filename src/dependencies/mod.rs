@@ -52,6 +52,10 @@ pub struct DependencyIndex {
     /// crate's own binaries and tests `use` it by, or `None` when the
     /// manifest names no package. Read once per crate.
     rust_crate_names: std::sync::RwLock<FxHashMap<PathBuf, Option<String>>>,
+    /// Directory of a Rust source file -> `src/` (or crate root) of its
+    /// nearest enclosing crate. Cached to avoid repeated filesystem `is_file`/`is_dir`
+    /// probes on every `use crate::` import.
+    rust_crate_srcs: std::sync::RwLock<FxHashMap<PathBuf, PathBuf>>,
     /// tsconfig.json / jsconfig.json `baseUrl` and `paths`, read on demand.
     js_configs: std::sync::RwLock<JsConfigCache>,
     /// Workspace packages: `name` of each indexed package.json -> the
@@ -423,6 +427,10 @@ impl DependencyIndex {
                     .unwrap_or_else(|e| e.into_inner())
                     .remove(root);
             }
+            self.rust_crate_srcs
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
         }
         if name.is_some_and(is_js_config_name) {
             // An edited config can change any directory's resolution
@@ -511,6 +519,43 @@ impl DependencyIndex {
         self.import_counts.insert(to_file, count as u32);
     }
 
+    /// Whether `path` is a manifest/config file whose contents affect how
+    /// other files' imports resolve (`Cargo.toml`, `package.json`,
+    /// `jsconfig.json`, `tsconfig*.json`).
+    pub fn is_config_file(path: &Path) -> bool {
+        matches!(
+            path.file_name().and_then(|s| s.to_str()),
+            Some("Cargo.toml" | "package.json")
+        ) || path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(is_js_config_name)
+    }
+
+    /// Drop cached manifest/config data if `path` is a config file edited in
+    /// place (where its path stays registered under the same id).
+    pub fn invalidate_config_if_needed(&self, path: &Path) {
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+            return;
+        };
+        if name == "Cargo.toml" {
+            if let Some(root) = path.parent() {
+                self.rust_crate_names
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(root);
+            }
+            self.rust_crate_srcs
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
+        } else if is_js_config_name(name) {
+            *self.js_configs.write().unwrap_or_else(|e| e.into_inner()) = JsConfigCache::default();
+        } else if name == "package.json" {
+            *self.js_packages.write().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+
     /// Add import from raw import path string, resolving it relative to the source file
     pub fn add_import_from_path(
         &mut self,
@@ -518,10 +563,61 @@ impl DependencyIndex {
         from_file_path: &Path,
         import_path: &str,
     ) -> Option<u32> {
-        let resolved = self.resolve_import_path(from_file_path, import_path)?;
-        let to_file_id = self.path_to_id.get(resolved.as_path()).copied()?;
+        let to_file_id = self.resolve_import_to_id(from_file_path, import_path)?;
         self.add_import(from_file_id, to_file_id);
         Some(to_file_id)
+    }
+
+    /// Resolve an import path directly to the target file's indexed ID,
+    /// avoiding a `PathBuf` allocation and a second `path_to_id` lookup.
+    pub fn resolve_import_to_id(&self, from_file: &Path, import_path: &str) -> Option<u32> {
+        let literal = Path::new(import_path);
+        if literal.is_absolute() {
+            return self.indexed_id(literal);
+        }
+        let canonical;
+        let from_file = if self.path_to_id.contains_key(from_file) {
+            from_file
+        } else {
+            match from_file.canonicalize() {
+                Ok(c) => {
+                    canonical = c;
+                    &canonical
+                }
+                Err(_) => from_file,
+            }
+        };
+        let ext = from_file.extension().and_then(|e| e.to_str()).unwrap_or("");
+        match ext {
+            "rs" => self.resolve_rust_id(from_file, import_path),
+            "py" | "pyi" | "pyw" => self.resolve_python_id(from_file, import_path),
+            "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts" => self
+                .resolve_js(from_file, import_path)
+                .and_then(|p| self.path_to_id.get(p.as_path()).copied()),
+            _ => {
+                if ext.eq_ignore_ascii_case("rs") {
+                    self.resolve_rust_id(from_file, import_path)
+                } else if ext.eq_ignore_ascii_case("py")
+                    || ext.eq_ignore_ascii_case("pyi")
+                    || ext.eq_ignore_ascii_case("pyw")
+                {
+                    self.resolve_python_id(from_file, import_path)
+                } else if ext.eq_ignore_ascii_case("js")
+                    || ext.eq_ignore_ascii_case("jsx")
+                    || ext.eq_ignore_ascii_case("mjs")
+                    || ext.eq_ignore_ascii_case("cjs")
+                    || ext.eq_ignore_ascii_case("ts")
+                    || ext.eq_ignore_ascii_case("tsx")
+                    || ext.eq_ignore_ascii_case("mts")
+                    || ext.eq_ignore_ascii_case("cts")
+                {
+                    self.resolve_js(from_file, import_path)
+                        .and_then(|p| self.path_to_id.get(p.as_path()).copied())
+                } else {
+                    None
+                }
+            }
+        }
     }
 
     /// Resolve an import path to an indexed file, using the *importing* file's
@@ -542,40 +638,38 @@ impl DependencyIndex {
     ///
     /// This method is thread-safe and only requires `&self`.
     pub fn resolve_import_path(&self, from_file: &Path, import_path: &str) -> Option<PathBuf> {
-        let literal = Path::new(import_path);
-        if literal.is_absolute() {
-            return self.indexed(literal);
+        let id = self.resolve_import_to_id(from_file, import_path)?;
+        self.id_to_path.get(&id).map(|p| p.to_path_buf())
+    }
+
+    /// Is `candidate` an indexed file? Returns its file ID without allocating
+    /// a `PathBuf` on hit.
+    #[inline]
+    fn indexed_id(&self, candidate: &Path) -> Option<u32> {
+        if let Some(&id) = self.path_to_id.get(candidate) {
+            return Some(id);
         }
-        // Candidates are joined onto `from_file` and looked up lexically, so
-        // it must be in the canonical form the index is keyed by. The engine
-        // passes canonical paths; a caller that does not (a path through a
-        // symlinked temp dir on macOS, a non-verbatim path on Windows) costs
-        // one realpath walk per importing file, never per candidate.
-        let canonical;
-        let from_file = if self.path_to_id.contains_key(from_file) {
-            from_file
-        } else {
-            match from_file.canonicalize() {
-                Ok(c) => {
-                    canonical = c;
-                    &canonical
-                }
-                Err(_) => from_file,
-            }
-        };
-        let ext = from_file
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| e.to_ascii_lowercase())
-            .unwrap_or_default();
-        match ext.as_str() {
-            "rs" => self.resolve_rust(from_file, import_path),
-            "py" | "pyi" | "pyw" => self.resolve_python(from_file, import_path),
-            "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts" => {
-                self.resolve_js(from_file, import_path)
-            }
-            _ => None,
+        let needs_normalizing = candidate.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::CurDir | std::path::Component::ParentDir
+            )
+        });
+        if !needs_normalizing {
+            return None;
         }
+        let normalized = normalize_lexically(candidate);
+        if normalized != candidate {
+            return self.path_to_id.get(normalized.as_path()).copied();
+        }
+        None
+    }
+
+    /// Fast lookup for a candidate built from a canonical directory plus
+    /// plain identifier segments (never containing `.` or `..`).
+    #[inline]
+    fn indexed_clean_id(&self, candidate: &Path) -> Option<u32> {
+        self.path_to_id.get(candidate).copied()
     }
 
     /// Is `candidate` an indexed file?
@@ -588,26 +682,8 @@ impl DependencyIndex {
     /// Python's ancestor search alone probes dozens of paths per import:
     /// a 6k-file corpus made 17 million `readlink` calls during its build.
     fn indexed(&self, candidate: &Path) -> Option<PathBuf> {
-        if self.path_to_id.contains_key(candidate) {
-            return Some(candidate.to_path_buf());
-        }
-        // Only `.` / `..` can make a candidate differ from its key; most
-        // probes have neither and miss, and normalizing those allocated a
-        // second path for nothing.
-        let needs_normalizing = candidate.components().any(|c| {
-            matches!(
-                c,
-                std::path::Component::CurDir | std::path::Component::ParentDir
-            )
-        });
-        if !needs_normalizing {
-            return None;
-        }
-        let normalized = normalize_lexically(candidate);
-        if normalized != candidate && self.path_to_id.contains_key(normalized.as_path()) {
-            return Some(normalized);
-        }
-        None
+        let id = self.indexed_id(candidate)?;
+        self.id_to_path.get(&id).map(|p| p.to_path_buf())
     }
 
     // ---------------------------------------------------------------- Rust
@@ -625,17 +701,36 @@ impl DependencyIndex {
     }
 
     /// `src/` of the nearest enclosing crate (directory with `Cargo.toml`),
-    /// falling back to the file's own directory.
-    fn rust_crate_src(file: &Path) -> PathBuf {
-        let mut dir = file.parent();
+    /// falling back to the file's own directory. Cached per directory to avoid
+    /// repeating `stat` syscalls on every `use crate::` import.
+    fn rust_crate_src(&self, file: &Path) -> PathBuf {
+        let Some(parent) = file.parent() else {
+            return PathBuf::new();
+        };
+        if let Some(cached) = self
+            .rust_crate_srcs
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(parent)
+        {
+            return cached.clone();
+        }
+        let mut found = None;
+        let mut dir = Some(parent);
         while let Some(d) = dir {
             if d.join("Cargo.toml").is_file() {
                 let src = d.join("src");
-                return if src.is_dir() { src } else { d.to_path_buf() };
+                found = Some(if src.is_dir() { src } else { d.to_path_buf() });
+                break;
             }
             dir = d.parent();
         }
-        file.parent().map(Path::to_path_buf).unwrap_or_default()
+        let result = found.unwrap_or_else(|| parent.to_path_buf());
+        self.rust_crate_srcs
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(parent.to_path_buf(), result.clone());
+        result
     }
 
     /// The name a crate's binaries, tests and examples import its library
@@ -644,11 +739,16 @@ impl DependencyIndex {
     /// The crate root is found through the *indexed* `Cargo.toml` (no
     /// file-system walk: this runs for every external `use serde::…`), and
     /// each manifest is read once.
-    fn rust_library_name(&self, file: &Path) -> Option<String> {
-        let root = file
-            .ancestors()
-            .skip(1)
-            .find(|d| self.path_to_id.contains_key(d.join("Cargo.toml").as_path()))?;
+    fn rust_library_name(&self, file: &Path, buf: &mut PathBuf) -> Option<String> {
+        let root = file.ancestors().skip(1).find(|d| {
+            if !self.files_per_dir.contains_key(*d) {
+                return false;
+            }
+            buf.clear();
+            buf.push(d);
+            buf.push("Cargo.toml");
+            self.path_to_id.contains_key(buf.as_path())
+        })?;
         if let Some(cached) = self
             .rust_crate_names
             .read()
@@ -674,7 +774,7 @@ impl DependencyIndex {
         name
     }
 
-    fn resolve_rust(&self, from_file: &Path, import_path: &str) -> Option<PathBuf> {
+    fn resolve_rust_id(&self, from_file: &Path, import_path: &str) -> Option<u32> {
         // `use a::b::{c, d};` / `use a::*;` -> drop the group / glob tail.
         let cleaned = import_path
             .split('{')
@@ -695,11 +795,12 @@ impl DependencyIndex {
             return None;
         }
 
+        let mut buf = PathBuf::with_capacity(from_file.as_os_str().len() + 64);
         // Base directory the remaining segments are resolved against.
         let base = match segments[0] {
             "crate" => {
                 segments.remove(0);
-                Self::rust_crate_src(from_file)
+                self.rust_crate_src(from_file)
             }
             "self" => {
                 segments.remove(0);
@@ -719,42 +820,77 @@ impl DependencyIndex {
             // nothing.
             _ => {
                 let dir = Self::rust_module_dir(from_file)?;
-                if let Some(found) = self.resolve_rust_segments(&dir, &segments) {
+                if let Some(found) = self.resolve_rust_segments_id(&dir, &segments, &mut buf) {
                     return Some(found);
                 }
-                if self.rust_library_name(from_file).as_deref() != Some(segments[0]) {
+                if self.rust_library_name(from_file, &mut buf).as_deref() != Some(segments[0]) {
                     return None;
                 }
                 segments.remove(0);
-                let src = Self::rust_crate_src(from_file);
+                let src = self.rust_crate_src(from_file);
                 if segments.is_empty() {
-                    return self.indexed(&src.join("lib.rs"));
+                    buf.clear();
+                    buf.push(&src);
+                    buf.push("lib.rs");
+                    return self.indexed_id(&buf);
                 }
                 src
             }
         };
-        self.resolve_rust_segments(&base, &segments)
+        self.resolve_rust_segments_id(&base, &segments, &mut buf)
     }
 
     /// Module path `segments` under the module directory `base`.
-    fn resolve_rust_segments(&self, base: &Path, segments: &[&str]) -> Option<PathBuf> {
+    fn resolve_rust_segments_id(
+        &self,
+        base: &Path,
+        segments: &[&str],
+        buf: &mut PathBuf,
+    ) -> Option<u32> {
         if segments.is_empty() {
             // `use crate;` / `use super::*;` etc. — the module file itself.
-            let candidates = [base.join("mod.rs"), base.with_extension("rs")];
-            return candidates.iter().find_map(|c| self.indexed(c));
+            buf.clear();
+            buf.push(base);
+            buf.push("mod.rs");
+            if let Some(id) = self.indexed_id(buf) {
+                return Some(id);
+            }
+            buf.clear();
+            buf.push(base);
+            buf.set_extension("rs");
+            return self.indexed_id(buf);
         }
         // Try the longest module prefix first: `crate::a::b::Item` is the
         // file `a/b.rs` (or `a/b/mod.rs`); `Item` is a symbol, not a file.
+        let clean = segments.iter().all(|s| *s != "." && *s != "..");
         for k in (1..=segments.len()).rev() {
-            let mut dir = base.to_path_buf();
+            buf.clear();
+            buf.push(base);
             for seg in &segments[..k - 1] {
-                dir.push(seg);
+                buf.push(seg);
             }
             let last = segments[k - 1];
-            let as_file = dir.join(format!("{last}.rs"));
-            let as_mod = dir.join(last).join("mod.rs");
-            if let Some(p) = self.indexed(&as_file).or_else(|| self.indexed(&as_mod)) {
-                return Some(p);
+            buf.push(last);
+            buf.as_mut_os_string().push(".rs");
+            if let Some(id) = if clean {
+                self.indexed_clean_id(buf)
+            } else {
+                self.indexed_id(buf)
+            } {
+                return Some(id);
+            }
+            buf.clear();
+            buf.push(base);
+            for seg in &segments[..k] {
+                buf.push(seg);
+            }
+            buf.push("mod.rs");
+            if let Some(id) = if clean {
+                self.indexed_clean_id(buf)
+            } else {
+                self.indexed_id(buf)
+            } {
+                return Some(id);
             }
         }
         None
@@ -762,26 +898,32 @@ impl DependencyIndex {
 
     // -------------------------------------------------------------- Python
 
-    fn resolve_python(&self, from_file: &Path, import_path: &str) -> Option<PathBuf> {
-        let dots = import_path.chars().take_while(|&c| c == '.').count();
+    fn resolve_python_id(&self, from_file: &Path, import_path: &str) -> Option<u32> {
+        let dots = import_path.bytes().take_while(|&b| b == b'.').count();
         let rest = &import_path[dots..];
         let segments: Vec<&str> = rest.split('.').filter(|s| !s.is_empty()).collect();
         let dir = from_file.parent()?;
+        let mut buf = PathBuf::with_capacity(from_file.as_os_str().len() + 64);
 
         if dots > 0 {
             // `.foo` = sibling package/module, `..foo` = parent package, ...
-            let mut base = dir.to_path_buf();
+            let mut base = dir;
             for _ in 1..dots {
-                base = base.parent()?.to_path_buf();
+                base = base.parent()?;
             }
             // `from .a import name` is the module `a.name` or `name` from
             // `a`; nothing shorter (Python fails the import). `from . import
             // name` where `name` is not a module imports it from the
             // package itself.
-            return match self.python_candidates(&base, &segments) {
-                Some((k, p)) if k + 1 >= segments.len() => Some(p),
+            return match self.python_candidates_id(base, &segments, &mut buf) {
+                Some((k, id)) if k + 1 >= segments.len() => Some(id),
                 Some(_) => None,
-                None if segments.len() <= 1 => self.indexed(&base.join("__init__.py")),
+                None if segments.len() <= 1 => {
+                    buf.clear();
+                    buf.push(base);
+                    buf.push("__init__.py");
+                    self.indexed_clean_id(&buf)
+                }
                 None => None,
             };
         }
@@ -795,26 +937,39 @@ impl DependencyIndex {
         // the nearest on a tie. Every ancestor is tried, however deep the
         // importing file sits. Stdlib and site-packages names find nothing
         // and resolve to None.
-        let mut best: Option<(usize, PathBuf)> = None;
-        // `import a.b` needs `a/b`; `from a import name` is `a.name` or
-        // `name` from `a`. Less is not a match. `Some` is the whole name:
-        // nothing beats it.
-        let try_root = |root: &Path, best: &mut Option<(usize, PathBuf)>| -> Option<PathBuf> {
-            let (k, p) = self.python_candidates(root, &segments)?;
-            if k == segments.len() {
-                return Some(p);
+        let mut best: Option<(usize, u32)> = None;
+        let is_package = |d: &Path, buf: &mut PathBuf| -> bool {
+            if !self.files_per_dir.contains_key(d) {
+                return false;
             }
-            if k + 1 >= segments.len() && best.as_ref().is_none_or(|(bk, _)| k > *bk) {
-                *best = Some((k, p));
-            }
-            None
+            buf.clear();
+            buf.push(d);
+            buf.push("__init__.py");
+            self.path_to_id.contains_key(buf.as_path())
         };
-        let is_package = |d: &Path| self.indexed(&d.join("__init__.py")).is_some();
+        let mut src_buf = PathBuf::with_capacity(from_file.as_os_str().len() + 8);
         for b in dir.ancestors() {
-            if !is_package(b) {
-                for root in [b.to_path_buf(), b.join("src")] {
-                    if let Some(p) = try_root(&root, &mut best) {
-                        return Some(p);
+            if !is_package(b, &mut buf) {
+                if let Some((k, id)) = self.python_candidates_id(b, &segments, &mut buf) {
+                    if k == segments.len() {
+                        return Some(id);
+                    }
+                    if k + 1 >= segments.len() && best.is_none_or(|(bk, _)| k > bk) {
+                        best = Some((k, id));
+                    }
+                }
+                src_buf.clear();
+                src_buf.push(b);
+                src_buf.push("src");
+                if self.files_below.contains_key(&src_buf) {
+                    if let Some((k, id)) = self.python_candidates_id(&src_buf, &segments, &mut buf)
+                    {
+                        if k == segments.len() {
+                            return Some(id);
+                        }
+                        if k + 1 >= segments.len() && best.is_none_or(|(bk, _)| k > bk) {
+                            best = Some((k, id));
+                        }
                     }
                 }
             }
@@ -838,52 +993,77 @@ impl DependencyIndex {
                     .all(|a| !self.files_per_dir.contains_key(a))
             };
             for b in dir.ancestors() {
-                let top = is_package(b) && b.parent().is_none_or(|parent| !is_package(parent));
+                let top = is_package(b, &mut buf)
+                    && b.parent()
+                        .is_none_or(|parent| !is_package(parent, &mut buf));
                 if !top {
                     continue;
                 }
                 let repo_root = repo_root.get_or_insert_with(|| self.js_repo_root(dir));
                 if repo_root.as_deref() == Some(b) || nothing_above(b) {
-                    if let Some(p) = try_root(b, &mut best) {
-                        return Some(p);
+                    if let Some((k, id)) = self.python_candidates_id(b, &segments, &mut buf) {
+                        if k == segments.len() {
+                            return Some(id);
+                        }
+                        if k + 1 >= segments.len() && best.is_none_or(|(bk, _)| k > bk) {
+                            best = Some((k, id));
+                        }
                     }
                 }
             }
         }
-        best.map(|(_, p)| p)
+        best.map(|(_, id)| id)
     }
 
     /// `a.b.c` under `base` -> `a/b/c.py`, `a/b/c/__init__.py`, and for
     /// `from a.b import name` where `name` is a symbol, `a/b.py` /
-    /// `a/b/__init__.py`. Returns how many segments matched, with the file.
-    fn python_candidates(&self, base: &Path, segments: &[&str]) -> Option<(usize, PathBuf)> {
+    /// `a/b/__init__.py`. Returns how many segments matched, with the file ID.
+    fn python_candidates_id(
+        &self,
+        base: &Path,
+        segments: &[&str],
+        buf: &mut PathBuf,
+    ) -> Option<(usize, u32)> {
         if segments.is_empty() {
-            return self.indexed(&base.join("__init__.py")).map(|p| (0, p));
+            buf.clear();
+            buf.push(base);
+            buf.push("__init__.py");
+            return self.indexed_clean_id(buf).map(|id| (0, id));
         }
         // Every candidate is `base/a.py` or a file under `base/a/`. For most
         // roots tried (every ancestor of the importer, for every import of
         // the standard library) neither exists, and one lookup says so.
-        let first = base.join(segments[0]);
-        if !self.files_below.contains_key(&first)
-            && self
-                .indexed(&base.join(format!("{}.py", segments[0])))
-                .is_none()
-        {
-            return None;
+        buf.clear();
+        buf.push(base);
+        buf.push(segments[0]);
+        let has_subdir = self.files_below.contains_key(buf.as_path());
+        if !has_subdir {
+            if !self.files_per_dir.contains_key(base) {
+                return None;
+            }
+            buf.as_mut_os_string().push(".py");
+            return self.indexed_clean_id(buf).map(|id| (1, id));
         }
         for k in (1..=segments.len()).rev() {
-            let mut dir = base.to_path_buf();
+            buf.clear();
+            buf.push(base);
             for seg in &segments[..k - 1] {
-                dir.push(seg);
+                buf.push(seg);
             }
             let last = segments[k - 1];
-            let as_module = dir.join(format!("{last}.py"));
-            let as_package = dir.join(last).join("__init__.py");
-            if let Some(p) = self
-                .indexed(&as_module)
-                .or_else(|| self.indexed(&as_package))
-            {
-                return Some((k, p));
+            buf.push(last);
+            buf.as_mut_os_string().push(".py");
+            if let Some(id) = self.indexed_clean_id(buf) {
+                return Some((k, id));
+            }
+            buf.clear();
+            buf.push(base);
+            for seg in &segments[..k] {
+                buf.push(seg);
+            }
+            buf.push("__init__.py");
+            if let Some(id) = self.indexed_clean_id(buf) {
+                return Some((k, id));
             }
         }
         None
@@ -1294,6 +1474,10 @@ impl DependencyIndex {
         self.files_per_dir.clear();
         self.files_below.clear();
         self.rust_crate_names
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.rust_crate_srcs
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .clear();

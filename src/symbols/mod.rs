@@ -1,4 +1,5 @@
 pub mod extractor;
+mod fast_walk;
 mod python_locals;
 mod scope;
 pub mod store;

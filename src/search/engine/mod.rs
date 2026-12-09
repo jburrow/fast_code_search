@@ -1,12 +1,12 @@
 use crate::dependencies::DependencyIndex;
-use crate::index::{extract_unique_trigrams_lowercase, LazyFileStore, Trigram, TrigramIndex};
+use crate::index::{extract_unique_trigrams_lowercase_vec, LazyFileStore, Trigram, TrigramIndex};
 use crate::search::fold::{ascii_fold_suffices, fold_char, fold_str};
 use crate::search::path_filter::PathFilter;
 use crate::search::query_syntax::{ParsedQuery, SearchOptions};
 use crate::search::ranking::{FileScoreWeights, RankingWeights};
 use crate::search::regex_search::RegexAnalysis;
 use crate::symbols::extractor::{PackedRef, SymbolRef};
-use crate::symbols::{Symbol, SymbolExtractor, SymbolType, SymbolView};
+use crate::symbols::{Symbol, SymbolExtractor, SymbolType};
 use anyhow::Result;
 use memchr::memmem;
 use rayon::prelude::*;
@@ -643,6 +643,56 @@ impl QueryRun {
     }
 }
 
+/// Per-hit result before paging: omits `file_path` so collecting 32k hits
+/// does not clone `file_path: String` per match; `SearchMatch` is materialized
+/// only for the returned page.
+pub(super) struct RawMatch {
+    pub(super) line_number: usize,
+    pub(super) content: String,
+    pub(super) match_start: usize,
+    pub(super) match_end: usize,
+    pub(super) content_truncated: bool,
+    pub(super) line_match_start: usize,
+    pub(super) line_match_end: usize,
+    pub(super) match_column: usize,
+    pub(super) score: f64,
+    pub(super) is_symbol: bool,
+    pub(super) is_reference: bool,
+    pub(super) reference_kind: Option<crate::symbols::extractor::RefKind>,
+    pub(super) dependency_count: u32,
+}
+
+impl RawMatch {
+    #[inline]
+    pub(super) fn into_search_match(
+        self,
+        file_id: u32,
+        file_path: String,
+        file_hits: u32,
+        file_hits_capped: bool,
+    ) -> SearchMatch {
+        SearchMatch {
+            file_id,
+            file_path,
+            line_number: self.line_number,
+            content: self.content,
+            match_start: self.match_start,
+            match_end: self.match_end,
+            content_truncated: self.content_truncated,
+            line_match_start: self.line_match_start,
+            line_match_end: self.line_match_end,
+            match_column: self.match_column,
+            score: self.score,
+            is_symbol: self.is_symbol,
+            is_reference: self.is_reference,
+            reference_kind: self.reference_kind,
+            dependency_count: self.dependency_count,
+            file_hits,
+            file_hits_capped,
+        }
+    }
+}
+
 /// One document's hits, keeping its best `cap` by score rather than its
 /// first `cap` in file order. A file with more hits than the cap used to
 /// contribute its earliest lines, so page 1 showed a busy file's weakest
@@ -654,7 +704,7 @@ impl QueryRun {
 /// the final ordering.
 pub(super) struct TopHits {
     cap: usize,
-    items: Vec<SearchMatch>,
+    items: Vec<RawMatch>,
     /// Score a new hit must beat once the buffer has been cut.
     floor: Option<f64>,
 }
@@ -674,7 +724,8 @@ impl TopHits {
         self.floor.is_none_or(|f| score > f)
     }
 
-    pub(super) fn push(&mut self, m: SearchMatch) {
+    #[inline]
+    pub(super) fn push(&mut self, m: RawMatch) {
         self.items.push(m);
         if self.items.len() >= self.cap.saturating_mul(2) {
             self.compact();
@@ -687,20 +738,21 @@ impl TopHits {
         self.floor = self.items.last().map(|m| m.score);
     }
 
-    /// The kept hits, best first; marks the run capped when any were left
-    /// out.
-    pub(super) fn finish(mut self, run: &QueryRun) -> Vec<SearchMatch> {
+    /// The kept hits; marks the run capped and truncates to `cap` when the
+    /// document overflowed. Non-overflowing files skip sorting here because
+    /// `sort_and_page` only sorts files that reach the returned page.
+    pub(super) fn finish(mut self, run: &QueryRun) -> Vec<RawMatch> {
         let overflowed = self.floor.is_some() || self.items.len() > self.cap;
         if overflowed {
             run.mark_capped();
+            self.compact();
         }
-        self.compact();
         self.items
     }
 }
 
 /// One document's hits best first, ties by line.
-pub(super) fn sort_doc_hits(hits: &mut [SearchMatch]) {
+pub(super) fn sort_doc_hits(hits: &mut [RawMatch]) {
     hits.sort_unstable_by(|a, b| {
         b.score
             .partial_cmp(&a.score)
@@ -763,7 +815,8 @@ struct ImportResolutionResult {
 /// Holds file content and trigrams. Tree-sitter is NOT called here.
 pub struct PartialIndexedFile {
     pub path: PathBuf,
-    pub trigrams: FxHashSet<Trigram>,
+    pub(crate) canonical_path: Option<PathBuf>,
+    pub trigrams: Vec<Trigram>,
     pub filename_stem: String,
     /// Raw file content kept for phase 2 symbol extraction
     pub content: String,
@@ -849,12 +902,15 @@ impl PartialIndexedFile {
         transcode_non_utf8: bool,
         max_file_size: u64,
     ) -> Result<(Self, bool), Unindexed> {
+        use std::io::Read;
+
         let max_size = if max_file_size == 0 {
             Self::DEFAULT_MAX_FILE_SIZE
         } else {
             max_file_size
         };
-        let metadata = std::fs::metadata(path)?;
+        let mut file = std::fs::File::open(path)?;
+        let metadata = file.metadata()?;
         if metadata.len() > max_size {
             return Err(Unindexed::Skipped);
         }
@@ -867,25 +923,45 @@ impl PartialIndexedFile {
 
         crate::faults::io("parse.read", path)?;
         crate::faults::panic_point("parse.panic", path);
-        let raw_bytes = std::fs::read(path)?;
-        // Attempt zero-copy consume: String::from_utf8 reuses the Vec allocation when valid.
-        let (content, transcoded) = match String::from_utf8(raw_bytes) {
-            Ok(s) => (crate::utils::strip_utf8_bom_owned(s), false), // UTF-8 fast path — zero-copy consume
-            Err(e) => {
-                if !transcode_non_utf8 {
-                    return Err(Unindexed::Skipped); // Transcoding disabled
-                }
-                let raw_bytes = e.into_bytes(); // Recover the original bytes
-                match crate::utils::transcode_to_utf8(&raw_bytes) {
-                    Ok(Some(result)) => {
-                        tracing::debug!(
-                            path = %path.display(),
-                            encoding = result.encoding_name,
-                            "Transcoded non-UTF-8 file for indexing"
-                        );
-                        (result.content, true)
+        // Read directly into a buffer sized from `metadata` so we avoid
+        // `File::read_to_end`'s second `fstat` syscall.
+        let mut raw_bytes = vec![0u8; (size as usize).saturating_add(1)];
+        let mut filled = 0usize;
+        loop {
+            if filled == raw_bytes.len() {
+                raw_bytes.resize(raw_bytes.len().saturating_mul(2).max(4096), 0);
+            }
+            match file.read(&mut raw_bytes[filled..]) {
+                Ok(0) => break,
+                Ok(n) => filled += n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        raw_bytes.truncate(filled);
+        // Attempt zero-copy consume: pure ASCII is valid UTF-8 with no BOM.
+        let (content, transcoded) = if crate::index::lazy_file_store::is_ascii_fast(&raw_bytes) {
+            // SAFETY: `is_ascii_fast` verified every byte is `< 0x80`.
+            (unsafe { String::from_utf8_unchecked(raw_bytes) }, false)
+        } else {
+            match String::from_utf8(raw_bytes) {
+                Ok(s) => (crate::utils::strip_utf8_bom_owned(s), false), // UTF-8 fast path — zero-copy consume
+                Err(e) => {
+                    if !transcode_non_utf8 {
+                        return Err(Unindexed::Skipped); // Transcoding disabled
                     }
-                    _ => return Err(Unindexed::Skipped), // Binary or unrecognizable
+                    let raw_bytes = e.into_bytes(); // Recover the original bytes
+                    match crate::utils::transcode_to_utf8(&raw_bytes) {
+                        Ok(Some(result)) => {
+                            tracing::debug!(
+                                path = %path.display(),
+                                encoding = result.encoding_name,
+                                "Transcoded non-UTF-8 file for indexing"
+                            );
+                            (result.content, true)
+                        }
+                        _ => return Err(Unindexed::Skipped), // Binary or unrecognizable
+                    }
                 }
             }
         };
@@ -934,12 +1010,16 @@ impl PartialIndexedFile {
         // trigrams are generated at all, which is strictly better.
         // Filename stem + content, lowercased the way queries are (no
         // whole-buffer lowercase copy for ASCII content).
-        let mut trigrams = extract_unique_trigrams_lowercase(&filename_stem);
-        trigrams.extend(extract_unique_trigrams_lowercase(&content));
+        let trigrams = extract_unique_trigrams_lowercase_vec(&[&filename_stem, &content]);
+
+        // Canonicalize off the engine write lock so merge_batch needs zero
+        // realpath/stat syscalls per file.
+        let canonical_path = path.canonicalize().ok();
 
         Ok((
             PartialIndexedFile {
                 path: path.to_path_buf(),
+                canonical_path,
                 trigrams,
                 filename_stem,
                 content,
@@ -979,8 +1059,10 @@ impl From<std::io::Error> for Unindexed {
 pub struct PreIndexedFile {
     /// Path to the file
     pub path: PathBuf,
+    /// Canonical path resolved on the worker thread (if available)
+    pub(crate) canonical_path: Option<PathBuf>,
     /// Unique trigrams extracted from the content
-    pub trigrams: FxHashSet<Trigram>,
+    pub trigrams: Vec<Trigram>,
     /// Extracted symbols
     pub symbols: Vec<Symbol>,
     /// Extracted import paths
@@ -1075,7 +1157,9 @@ impl PreIndexedFile {
             (Vec::new(), Vec::new(), Vec::new())
         };
 
-        // Add filename as a FileName symbol (line 0, gets symbol scoring boost)
+        // Add filename as a FileName symbol (line 0, gets symbol scoring boost).
+        // Keep symbols sorted by line so search-time symbol line lookups can
+        // scan/binary-search directly without building per-file hash maps.
         if !partial.filename_stem.is_empty() {
             symbols.push(Symbol {
                 name: partial.filename_stem.clone(),
@@ -1087,9 +1171,13 @@ impl PreIndexedFile {
                 span: None,
             });
         }
+        if !symbols.is_sorted_by_key(|s| s.line) {
+            symbols.sort_by_key(|s| s.line);
+        }
 
         PreIndexedFile {
             path: partial.path,
+            canonical_path: partial.canonical_path,
             trigrams: partial.trigrams,
             symbols,
             imports: imports.into_iter().map(|i| i.path).collect(),
@@ -1433,6 +1521,9 @@ pub struct SearchEngine {
     /// segment to indices into this Vec.
     waiting_imports: Vec<Option<(u32, std::sync::Arc<Path>, String)>>,
     waiting_keys: FxHashMap<String, Vec<usize>>,
+    /// Per-file indices into `waiting_imports`, so clearing one file's parked
+    /// imports is O(file's parked imports) instead of scanning every waiting slot.
+    waiting_by_file: FxHashMap<u32, Vec<usize>>,
     /// Indices into `waiting_imports` of imports written as project paths
     /// (`./x`, `crate::x`): the few that point at a broken import, counted
     /// per `rdeps:`/`deps:` scope without reading every parked import.
@@ -1523,6 +1614,7 @@ impl SearchEngine {
             pending_imports: Vec::new(),
             waiting_imports: Vec::new(),
             waiting_keys: FxHashMap::default(),
+            waiting_by_file: FxHashMap::default(),
             waiting_local: Vec::new(),
             import_specs: FxHashMap::default(),
             spec_keys: FxHashMap::default(),
@@ -1723,8 +1815,24 @@ impl SearchEngine {
     /// is never installed: deleted files are dropped and rewritten ones are
     /// read again here.
     pub fn index_batch(&mut self, batch: Vec<PreIndexedFile>) -> usize {
-        let (batch, changed): (Vec<_>, Vec<_>) =
-            batch.into_iter().partition(PreIndexedFile::still_on_disk);
+        let (batch, changed): (Vec<_>, Vec<_>) = if batch.len() > 8 {
+            let flags: Vec<bool> = batch
+                .par_iter()
+                .map(PreIndexedFile::still_on_disk)
+                .collect();
+            let mut ok = Vec::with_capacity(batch.len());
+            let mut stale = Vec::new();
+            for (pre, valid) in batch.into_iter().zip(flags) {
+                if valid {
+                    ok.push(pre);
+                } else {
+                    stale.push(pre);
+                }
+            }
+            (ok, stale)
+        } else {
+            batch.into_iter().partition(PreIndexedFile::still_on_disk)
+        };
         let reread: Vec<PathBuf> = changed
             .into_iter()
             .map(|pre| pre.path)
@@ -1748,15 +1856,22 @@ impl SearchEngine {
         // Trigrams are merged after the loop, all files at once and in
         // parallel ([`TrigramIndex::add_documents`]). A path given twice
         // keeps its last version, as merging one by one did.
-        let mut trigrams: Vec<(u32, FxHashSet<Trigram>)> = Vec::with_capacity(batch.len());
+        let mut trigrams: Vec<(u32, Vec<Trigram>)> = Vec::with_capacity(batch.len());
         let mut slot: FxHashMap<u32, usize> = FxHashMap::default();
+        let mut new_dep_files: Vec<(u32, std::sync::Arc<Path>)> = Vec::with_capacity(batch.len());
 
         for pre_indexed in batch {
-            // Add file to store - this also memory-maps it
+            // Add file to store - use pre-canonicalized path + size when
+            // computed on the worker thread to avoid syscalls under the lock.
             let ids_before = self.file_store.len();
-            let file_id = match self.file_store.add_file(&pre_indexed.path) {
-                Ok(id) => id,
-                Err(_) => continue,
+            let file_id = match pre_indexed.canonical_path {
+                Some(canonical) => self
+                    .file_store
+                    .add_canonical_file(canonical, pre_indexed.size),
+                None => match self.file_store.add_file(&pre_indexed.path) {
+                    Ok(id) => id,
+                    Err(_) => continue,
+                },
             };
             // A known path (the watcher beat discovery during the initial
             // build, or the same batch was fed twice) is re-indexed under
@@ -1764,7 +1879,8 @@ impl SearchEngine {
             // out-edges first — unioning the new trigrams onto the old
             // posting lists kept the file a false candidate for text it no
             // longer contains — while keeping the edges into it.
-            let dependents = if (file_id as usize) < ids_before {
+            let reindexed = (file_id as usize) < ids_before;
+            let dependents = if reindexed {
                 let dependents = self.strip_for_reindex(file_id);
                 self.file_store.refresh_file_by_id(file_id);
                 dependents
@@ -1780,11 +1896,16 @@ impl SearchEngine {
             self.note_added_file(&pre_indexed.path);
 
             // Register file in dependency index under the store's canonical
-            // path (no realpath walk per file).
+            // path (no realpath walk per file). Batch new files so folder
+            // ancestor counts are aggregated once per folder.
             if let Some(canonical) = self.file_store.shared_path(file_id).cloned() {
                 if self.in_import_graph(&canonical) {
-                    self.dependency_index
-                        .register_canonical_file(file_id, canonical);
+                    if reindexed {
+                        self.dependency_index
+                            .register_canonical_file(file_id, canonical);
+                    } else {
+                        new_dep_files.push((file_id, canonical));
+                    }
                 }
             }
             if !dependents.is_empty() {
@@ -1814,6 +1935,10 @@ impl SearchEngine {
             }
 
             count += 1;
+        }
+        if !new_dep_files.is_empty() {
+            self.dependency_index
+                .register_canonical_files(new_dep_files);
         }
         self.trigram_index.add_documents(&trigrams);
 
@@ -1922,6 +2047,17 @@ impl SearchEngine {
             .insert(id, (path.clone(), imports.to_vec()));
     }
 
+    /// Clear all parked imports belonging to `id` in O(parked imports of id).
+    fn clear_waiting_for(&mut self, id: u32) {
+        if let Some(indices) = self.waiting_by_file.remove(&id) {
+            for i in indices {
+                if let Some(slot) = self.waiting_imports.get_mut(i) {
+                    *slot = None;
+                }
+            }
+        }
+    }
+
     /// Resolve the imports of `ids` from scratch: drop their out-edges and
     /// parked imports, then resolve every import they have against the
     /// files indexed now. Files whose import list is not known (loaded from
@@ -1930,7 +2066,7 @@ impl SearchEngine {
     fn recompute_importers(&mut self, ids: FxHashSet<u32>) -> usize {
         let ids: Vec<u32> = ids
             .into_iter()
-            .filter(|&id| self.file_store.get(id).is_some())
+            .filter(|&id| self.file_store.is_live(id))
             .collect();
         debug_assert!(
             ids.iter()
@@ -1947,20 +2083,10 @@ impl SearchEngine {
                 }
             }
         }
-        // Their parked imports are parked again below if still unresolved;
-        // those of removed files go for good.
-        let set: FxHashSet<u32> = ids.iter().copied().collect();
-        let store = &self.file_store;
-        for slot in self.waiting_imports.iter_mut() {
-            if slot
-                .as_ref()
-                .is_some_and(|(id, _, _)| set.contains(id) || store.get(*id).is_none())
-            {
-                *slot = None;
-            }
-        }
+        // Their parked imports are parked again below if still unresolved.
         let mut touched = Vec::new();
         for &id in &ids {
+            self.clear_waiting_for(id);
             touched.extend(self.dependency_index.remove_out_edges(id));
             if let Some((path, specs)) = self.import_specs.get(&id) {
                 self.pending_imports.push((id, path.clone(), specs.clone()));
@@ -2005,22 +2131,17 @@ impl SearchEngine {
             return 0;
         }
         let pending = std::mem::take(&mut self.pending_imports);
-        let results: Vec<ImportResolutionResult> = pending
-            .into_par_iter()
-            .map(|(file_id, file_path, import_paths)| {
+        let dep_index = &self.dependency_index;
+        let resolve_one =
+            |(file_id, file_path, import_paths): (u32, std::sync::Arc<Path>, Vec<String>)| {
                 let mut resolved_edges = Vec::new();
                 let mut unresolved_paths = Vec::new();
                 for import_path in import_paths {
-                    if let Some(resolved) = self
-                        .dependency_index
-                        .resolve_import_path(&file_path, &import_path)
-                    {
-                        if let Some(to_id) = self.dependency_index.get_file_id(&resolved) {
-                            resolved_edges.push((file_id, to_id));
-                            continue;
-                        }
+                    if let Some(to_id) = dep_index.resolve_import_to_id(&file_path, &import_path) {
+                        resolved_edges.push((file_id, to_id));
+                    } else {
+                        unresolved_paths.push(import_path);
                     }
-                    unresolved_paths.push(import_path);
                 }
                 ImportResolutionResult {
                     file_id,
@@ -2028,8 +2149,12 @@ impl SearchEngine {
                     unresolved_paths,
                     resolved_edges,
                 }
-            })
-            .collect();
+            };
+        let results: Vec<ImportResolutionResult> = if pending.len() <= 4 {
+            pending.into_iter().map(resolve_one).collect()
+        } else {
+            pending.into_par_iter().map(resolve_one).collect()
+        };
 
         let mut all_edges = Vec::new();
         for result in results {
@@ -2063,6 +2188,9 @@ impl SearchEngine {
             // Every importer whose imports mention a name just indexed, or
             // that imported a file just removed, is resolved again: a new
             // file can take an import over from a package it fell back to.
+            if self.dirty_importers.is_empty() && self.recently_added_stems.is_empty() {
+                return edges;
+            }
             let mut affected = std::mem::take(&mut self.dirty_importers);
             for stem in &self.recently_added_stems {
                 if let Some(ids) = self.spec_keys.get(stem) {
@@ -2157,6 +2285,7 @@ impl SearchEngine {
             self.waiting_local.push(idx);
         }
         self.waiting_imports.push(Some((file_id, path, import)));
+        self.waiting_by_file.entry(file_id).or_default().push(idx);
         for key in keys {
             self.waiting_keys.entry(key).or_default().push(idx);
         }
@@ -2194,23 +2323,25 @@ impl SearchEngine {
                     .map(|(id, p, imp)| (i, *id, p.clone(), imp.clone()))
             })
             .collect();
-        let results: Vec<(usize, Option<(u32, u32)>)> = attempts
-            .par_iter()
-            .map(|(i, from_id, path, import)| {
-                let edge = self
-                    .dependency_index
-                    .resolve_import_path(path, import)
-                    .and_then(|r| self.dependency_index.get_file_id(&r))
+        let dep_index = &self.dependency_index;
+        let resolve_one =
+            |(i, from_id, path, import): &(usize, u32, std::sync::Arc<Path>, String)| {
+                let edge = dep_index
+                    .resolve_import_to_id(path, import)
                     .map(|to| (*from_id, to));
                 (*i, edge)
-            })
-            .collect();
+            };
+        let results: Vec<(usize, Option<(u32, u32)>)> = if attempts.len() <= 4 {
+            attempts.iter().map(resolve_one).collect()
+        } else {
+            attempts.par_iter().map(resolve_one).collect()
+        };
         let mut edges = Vec::new();
         for (i, edge) in results {
             if let Some((from, to)) = edge {
                 // The importing file may have been removed since it parked
                 // the import; never add an edge from a dead id.
-                if self.file_store.get(from).is_some() {
+                if self.file_store.is_live(from) {
                     edges.push((from, to));
                 }
                 self.waiting_imports[i] = None;
@@ -2232,6 +2363,7 @@ impl SearchEngine {
         let live: Vec<(u32, std::sync::Arc<Path>, String)> =
             self.waiting_imports.drain(..).flatten().collect();
         self.waiting_keys.clear();
+        self.waiting_by_file.clear();
         self.waiting_local.clear();
         for (id, path, import) in live {
             self.park_import(id, path, import);
@@ -2605,20 +2737,8 @@ impl SearchEngine {
             }
         }
 
-        // One pass over the posting lists for every known id, then the
-        // per-id caches and edges (keeping the edges *into* each file).
+        // One pass over the posting lists for every known id.
         self.trigram_index.remove_documents(&doomed);
-        // A dependent that is itself in the batch re-resolves its own
-        // imports when it is installed; restoring its edge as well would
-        // record it twice.
-        let dependents_of: Vec<Vec<u32>> = known
-            .iter()
-            .map(|(id, _, _)| {
-                let mut deps = self.strip_caches_and_edges(*id);
-                deps.retain(|d| !doomed.contains(*d));
-                deps
-            })
-            .collect();
 
         let mut indexed = 0;
         let mut removed = 0;
@@ -2626,21 +2746,22 @@ impl SearchEngine {
         // and in parallel ([`TrigramIndex::add_documents`]), as a build's
         // batches do: one file at a time this was three quarters of a
         // batch's time under the write lock.
-        let mut trigrams: Vec<(u32, FxHashSet<Trigram>)> = Vec::new();
-        for ((id, path, pre), dependents) in known.into_iter().zip(dependents_of) {
+        let mut trigrams: Vec<(u32, Vec<Trigram>)> = Vec::new();
+        for (id, path, pre) in known {
             match pre {
                 Some(mut pre) => {
+                    self.clear_symbols(id);
+                    if let Some(slot) = self.reference_cache.get_mut(id as usize) {
+                        slot.clear();
+                    }
                     self.file_store.refresh_file_by_id(id);
                     trigrams.push((id, std::mem::take(&mut pre.trigrams)));
-                    self.install_reindexed(id, &path, pre, &dependents);
+                    self.install_reindexed_in_place(id, &path, pre);
                     indexed += 1;
                 }
                 None => {
                     // Now binary, oversized or unreadable: drop it, parking
-                    // its dependents' edges in case a readable file returns.
-                    if let Some(p) = self.file_store.get_path(id).map(Path::to_path_buf) {
-                        self.park_dependents(p, &dependents);
-                    }
+                    // its dependents' edges and marking them dirty.
                     self.forget_id(id);
                     removed += 1;
                 }
@@ -2677,13 +2798,6 @@ impl SearchEngine {
             return Ok(());
         };
 
-        // Strip all stale data for this id first. The edges *into* the file
-        // are snapshotted: the files importing it did not change, so those
-        // edges are restored once the file is registered again (dropping
-        // them zeroed the dependency boost of every popular module on each
-        // edit).
-        let dependents = self.strip_for_reindex(id);
-
         // Read fresh owned content + safety check (no live mmap — avoids SIGBUS if
         // the file is being rewritten concurrently).
         let (partial, _transcoded) =
@@ -2694,30 +2808,32 @@ impl SearchEngine {
                     // from the index entirely rather than keeping stale
                     // content; its dependents' edges are parked so they
                     // return if a readable file appears here again.
-                    if let Some(p) = self.file_store.get_path(id).map(Path::to_path_buf) {
-                        self.park_dependents(p, &dependents);
-                    }
-                    self.forget_id(id);
+                    self.remove_by_id(id);
+                    self.resolve_imports_incremental();
                     return Ok(());
                 }
             };
         let symbols = self.symbols_for(path);
         let mut pre = PreIndexedFile::from_partial(partial, symbols);
 
-        // Refresh the store entry so the stale mapping + caches are discarded,
-        // then re-register and re-index under the same id.
+        // Strip stale postings and caches while keeping incoming dependency
+        // edges and path registration intact.
+        self.trigram_index.remove_document(id);
+        self.clear_symbols(id);
+        if let Some(slot) = self.reference_cache.get_mut(id as usize) {
+            slot.clear();
+        }
         self.file_store.refresh_file_by_id(id);
         self.trigram_index
             .add_document_trigrams(id, std::mem::take(&mut pre.trigrams));
-        self.install_reindexed(id, path, pre, &dependents);
+        self.install_reindexed_in_place(id, path, pre);
         self.resolve_imports_incremental();
         Ok(())
     }
 
     /// Drop the trigrams, symbols, references and dependency edges of `id`
     /// ahead of re-indexing it under the same id. Returns the files that
-    /// import `id`, whose edges the caller restores with
-    /// [`Self::install_reindexed`].
+    /// import `id`, whose edges the caller restores.
     fn strip_for_reindex(&mut self, id: u32) -> Vec<u32> {
         self.trigram_index.remove_document(id);
         self.strip_caches_and_edges(id)
@@ -2735,39 +2851,52 @@ impl SearchEngine {
         dependents
     }
 
-    /// Register `pre` under the existing id `id`: metadata, dependency path,
-    /// trigrams, symbols, references and imports, plus the restored edges
-    /// from `dependents`.
-    fn install_reindexed(
-        &mut self,
-        id: u32,
-        path: &std::path::Path,
-        pre: PreIndexedFile,
-        dependents: &[u32],
-    ) {
+    /// Install `pre` under an existing live `id` without dropping and
+    /// re-adding its path registration or incoming dependency edges.
+    ///
+    /// Because no file path appeared or disappeared, other files' imports can
+    /// only be affected if this file is a resolution config (`Cargo.toml`,
+    /// `package.json`, `jsconfig.json`, `tsconfig*.json`). And when this
+    /// file's own import list did not change, its outgoing edges stay valid.
+    fn install_reindexed_in_place(&mut self, id: u32, path: &std::path::Path, pre: PreIndexedFile) {
         self.set_indexed_meta(id, pre.mtime, pre.size, pre.racy);
-        self.note_added_file(path);
         if let Some(canonical) = self.file_store.shared_path(id).cloned() {
-            if self.in_import_graph(&canonical) {
+            if DependencyIndex::is_config_file(&canonical) {
+                self.dependency_index
+                    .invalidate_config_if_needed(&canonical);
+                self.note_added_file(&canonical);
+            }
+            if self.in_import_graph(&canonical) && self.dependency_index.path_of(id).is_none() {
                 self.dependency_index.register_canonical_file(id, canonical);
             }
-        }
-        if !dependents.is_empty() {
-            self.dependency_index
-                .add_imports_batch(dependents.iter().map(|&from| (from, id)).collect());
         }
 
         // The caller adds `pre.trigrams` (see [`Self::install_parsed`]).
         self.set_symbols(id, pre.symbols);
         self.store_references(id, pre.references);
 
-        // Resolved by the caller once every file of the batch is back in
-        // the index: resolving here, mid-batch, would resolve importers
-        // that are stripped and not yet installed.
-        let path = self.interned_path(id, path);
-        self.record_import_specs(id, &path, &pre.imports);
-        if !pre.imports.is_empty() {
-            self.pending_imports.push((id, path, pre.imports));
+        let imports_unchanged = self.graph_settled
+            && match self.import_specs.get(&id) {
+                Some((_, old)) => *old == pre.imports,
+                None => {
+                    pre.imports.is_empty()
+                        && self.dependency_index.get_dependencies(id).is_empty()
+                        && !self.waiting_by_file.contains_key(&id)
+                }
+            };
+        if !imports_unchanged {
+            self.clear_waiting_for(id);
+            let lost_targets = self.dependency_index.remove_out_edges(id);
+            if !self.file_metadata.is_empty() {
+                for target in lost_targets {
+                    self.refresh_file_metadata(target);
+                }
+            }
+            let path = self.interned_path(id, path);
+            self.record_import_specs(id, &path, &pre.imports);
+            if !pre.imports.is_empty() {
+                self.pending_imports.push((id, path, pre.imports));
+            }
         }
 
         // Keep fast-mode ranking signals current for the touched file.
@@ -2833,18 +2962,27 @@ impl SearchEngine {
     /// disk (see [`Self::prune_vanished_in`]). Reads only, so the watcher
     /// can stat under a read lock.
     pub fn vanished_in(&self, dirs: &[PathBuf]) -> Vec<u32> {
-        dirs.par_iter()
-            .flat_map_iter(|dir| {
-                let prefix = canonicalize_lossy(dir);
-                let ids = self.file_store.ids_in_dir(&prefix);
-                // One directory listing instead of a stat per indexed file.
-                let listed: Option<std::collections::HashSet<std::ffi::OsString>> =
-                    std::fs::read_dir(&prefix).ok().map(|entries| {
-                        entries
-                            .filter_map(|e| e.ok().map(|e| e.file_name()))
-                            .collect()
-                    });
-                ids.into_iter().filter(move |&id| {
+        let check_dir = |dir: &PathBuf| {
+            let owned;
+            let prefix: &Path = if self.file_store.has_dir(dir) {
+                dir.as_path()
+            } else {
+                owned = canonicalize_lossy(dir);
+                owned.as_path()
+            };
+            let ids = self.file_store.ids_in_dir(prefix);
+            if ids.is_empty() {
+                return Vec::new();
+            }
+            // One directory listing instead of a stat per indexed file.
+            let listed: Option<rustc_hash::FxHashSet<std::ffi::OsString>> =
+                std::fs::read_dir(prefix).ok().map(|entries| {
+                    entries
+                        .filter_map(|e| e.ok().map(|e| e.file_name()))
+                        .collect()
+                });
+            ids.into_iter()
+                .filter(|&id| {
                     let Some(path) = self.file_store.get_path(id) else {
                         return false;
                     };
@@ -2854,8 +2992,13 @@ impl SearchEngine {
                         _ => !path.exists(),
                     }
                 })
-            })
-            .collect()
+                .collect()
+        };
+        if dirs.len() <= 1 {
+            dirs.iter().flat_map(check_dir).collect()
+        } else {
+            dirs.par_iter().flat_map(check_dir).collect()
+        }
     }
 
     /// Ids of every live file under directory `dir` (any form of the path;
@@ -2875,7 +3018,7 @@ impl SearchEngine {
     pub fn remove_files_by_ids(&mut self, ids: &[u32]) -> usize {
         let mut doomed = roaring::RoaringBitmap::new();
         for &id in ids {
-            if self.file_store.get(id).is_some() {
+            if self.file_store.is_live(id) {
                 doomed.insert(id);
             }
         }
@@ -2980,6 +3123,7 @@ impl SearchEngine {
     fn forget_id(&mut self, id: u32) {
         self.generation += 1;
         self.clear_symbols(id);
+        self.clear_waiting_for(id);
         if let Some(slot) = self.reference_cache.get_mut(id as usize) {
             slot.clear();
         }

@@ -203,6 +203,18 @@ impl<'a> FileSymbols<'a> {
         })
     }
 
+    /// Raw packed symbols, sorted by `line`.
+    #[inline]
+    pub fn packed(&self) -> &'a [PackedSymbol] {
+        self.symbols
+    }
+
+    /// Resolve an interned name id from [`Self::packed`].
+    #[inline]
+    pub fn name(&self, id: u32) -> &'a str {
+        self.names.get(id)
+    }
+
     pub fn to_vec(&self) -> Vec<Symbol> {
         self.iter().map(|s| s.to_symbol()).collect()
     }
@@ -278,7 +290,7 @@ impl SymbolStore {
         if self.files.len() <= idx {
             self.files.resize_with(idx + 1, Box::default);
         }
-        let packed: Box<[PackedSymbol]> = symbols
+        let mut packed: Box<[PackedSymbol]> = symbols
             .iter()
             .map(|s| {
                 PackedSymbol::new(
@@ -293,6 +305,9 @@ impl SymbolStore {
                 )
             })
             .collect();
+        if !packed.is_sorted_by_key(|s| s.line) {
+            packed.sort_by_key(|s| s.line);
+        }
         let old = std::mem::replace(&mut self.files[idx], packed);
         for s in old.iter() {
             self.names.release(s.name);
@@ -436,7 +451,11 @@ impl SymbolStore {
                     uses[c as usize] += 1;
                 }
             }
-            store.files[id as usize] = syms.into();
+            let mut boxed: Box<[PackedSymbol]> = syms.into();
+            if !boxed.is_sorted_by_key(|s| s.line) {
+                boxed.sort_by_key(|s| s.line);
+            }
+            store.files[id as usize] = boxed;
         }
         let mut table = HashTable::with_capacity(name_starts.len());
         for id in 0..name_starts.len() {

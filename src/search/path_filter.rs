@@ -8,6 +8,64 @@ use globset::{Glob, GlobSet, GlobSetBuilder};
 use roaring::RoaringBitmap;
 use std::path::PathBuf;
 
+/// A compiled glob group, with a zero-DFA fast path when every pattern is a
+/// simple extension glob (`**/*.ext` / `*.ext`, e.g. `file:*.rs` or `lang:rust`).
+#[derive(Debug, Clone)]
+enum CompiledGroup {
+    /// Every pattern is `**/*.<ext>` (matches any path ending in one of `.ext`).
+    Extensions(Vec<String>),
+    /// General `GlobSet` fallback.
+    Globs(GlobSet),
+}
+
+impl CompiledGroup {
+    fn build(patterns: &[String], context_label: &str) -> Result<Self> {
+        let mut expanded = Vec::with_capacity(patterns.len());
+        for pattern in patterns {
+            for normalized in PathFilter::expand_pattern(pattern) {
+                // Always validate with Glob::new so invalid syntax still errors identically.
+                Glob::new(&normalized).with_context(|| {
+                    format!("Invalid {context_label} glob pattern: {}", pattern)
+                })?;
+                expanded.push(normalized);
+            }
+        }
+        // Check if every expanded pattern is of the form `**/*.<literal_ext>`
+        // (with no glob metacharacters or slashes in `<literal_ext>`).
+        let mut exts = Vec::with_capacity(expanded.len());
+        let mut all_simple_ext = !expanded.is_empty();
+        for norm in &expanded {
+            if let Some(ext) = norm.strip_prefix("**/*.") {
+                if !ext.is_empty() && !ext.contains(['/', '*', '?', '[', ']', '{', '}', '\\']) {
+                    exts.push(format!(".{ext}"));
+                    continue;
+                }
+            }
+            all_simple_ext = false;
+            break;
+        }
+        if all_simple_ext {
+            return Ok(Self::Extensions(exts));
+        }
+
+        let mut builder = GlobSetBuilder::new();
+        for normalized in &expanded {
+            builder.add(Glob::new(normalized)?);
+        }
+        Ok(Self::Globs(builder.build().with_context(|| {
+            format!("Failed to build {context_label} GlobSet")
+        })?))
+    }
+
+    #[inline]
+    fn is_match(&self, path: &str) -> bool {
+        match self {
+            Self::Extensions(exts) => exts.iter().any(|suffix| path.ends_with(suffix.as_str())),
+            Self::Globs(set) => set.is_match(path),
+        }
+    }
+}
+
 /// Filters files by path patterns using glob matching.
 ///
 /// Supports both include and exclude patterns:
@@ -23,12 +81,12 @@ use std::path::PathBuf;
 #[derive(Debug, Default, Clone)]
 pub struct PathFilter {
     /// Include patterns - file must match at least one (if non-empty)
-    include: Option<GlobSet>,
+    include: Option<CompiledGroup>,
     /// Exclude patterns - file must not match any
-    exclude: Option<GlobSet>,
+    exclude: Option<CompiledGroup>,
     /// Further include groups, each of which the file must also match (one
     /// pattern per group is enough): `lang:` narrows `file:`, not widens it.
-    require: Vec<GlobSet>,
+    require: Vec<CompiledGroup>,
 }
 
 impl PathFilter {
@@ -67,29 +125,13 @@ impl PathFilter {
         let include = if include_patterns.is_empty() {
             None
         } else {
-            let mut builder = GlobSetBuilder::new();
-            for pattern in include_patterns {
-                for normalized in Self::expand_pattern(pattern) {
-                    let glob = Glob::new(&normalized)
-                        .with_context(|| format!("Invalid include glob pattern: {}", pattern))?;
-                    builder.add(glob);
-                }
-            }
-            Some(builder.build().context("Failed to build include GlobSet")?)
+            Some(CompiledGroup::build(include_patterns, "include")?)
         };
 
         let exclude = if exclude_patterns.is_empty() {
             None
         } else {
-            let mut builder = GlobSetBuilder::new();
-            for pattern in exclude_patterns {
-                for normalized in Self::expand_pattern(pattern) {
-                    let glob = Glob::new(&normalized)
-                        .with_context(|| format!("Invalid exclude glob pattern: {}", pattern))?;
-                    builder.add(glob);
-                }
-            }
-            Some(builder.build().context("Failed to build exclude GlobSet")?)
+            Some(CompiledGroup::build(exclude_patterns, "exclude")?)
         };
 
         Ok(Self {
@@ -104,16 +146,8 @@ impl PathFilter {
         if patterns.is_empty() {
             return Ok(self);
         }
-        let mut builder = GlobSetBuilder::new();
-        for pattern in patterns {
-            for normalized in Self::expand_pattern(pattern) {
-                let glob = Glob::new(&normalized)
-                    .with_context(|| format!("Invalid include glob pattern: {}", pattern))?;
-                builder.add(glob);
-            }
-        }
         self.require
-            .push(builder.build().context("Failed to build include GlobSet")?);
+            .push(CompiledGroup::build(patterns, "include")?);
         Ok(self)
     }
 
@@ -145,9 +179,11 @@ impl PathFilter {
     /// - AND the path does not match any exclude pattern
     ///
     /// Path separators are normalized to `/` before matching.
+    #[inline]
     pub fn matches(&self, path: &str) -> bool {
         // Normalize backslashes to forward slashes for cross-platform matching
-        let normalized: std::borrow::Cow<str> = if path.contains('\\') {
+        let normalized: std::borrow::Cow<str> = if memchr::memchr(b'\\', path.as_bytes()).is_some()
+        {
             std::borrow::Cow::Owned(path.replace('\\', "/"))
         } else {
             std::borrow::Cow::Borrowed(path)
@@ -174,6 +210,7 @@ impl PathFilter {
     }
 
     /// Check if this filter has any patterns (include or exclude).
+    #[inline]
     pub fn is_empty(&self) -> bool {
         self.include.is_none() && self.exclude.is_none() && self.require.is_empty()
     }
@@ -181,14 +218,16 @@ impl PathFilter {
     /// Returns true if the path matches any *exclude* pattern (ignores include
     /// patterns). Convenience for exclude-only use sites (watcher, stale-file
     /// filtering) where the question is purely "should this be skipped?".
+    #[inline]
     pub fn is_excluded(&self, path: &str) -> bool {
         match &self.exclude {
             Some(set) => {
-                let normalized: std::borrow::Cow<str> = if path.contains('\\') {
-                    std::borrow::Cow::Owned(path.replace('\\', "/"))
-                } else {
-                    std::borrow::Cow::Borrowed(path)
-                };
+                let normalized: std::borrow::Cow<str> =
+                    if memchr::memchr(b'\\', path.as_bytes()).is_some() {
+                        std::borrow::Cow::Owned(path.replace('\\', "/"))
+                    } else {
+                        std::borrow::Cow::Borrowed(path)
+                    };
                 set.is_match(normalized.as_ref())
             }
             None => false,
