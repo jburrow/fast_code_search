@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-2ff2c1bc.js";
+            window.path_to_searchindex_js = "../searchindex-56656eaa.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-cd9d5929.js"></script>
@@ -187,6 +187,9 @@
 <p>References are search-based, not compiler-based. While indexing, each file
 is parsed with tree-sitter, and the grammar’s tags query marks some names
 as references: call sites, type mentions, <code>new</code> expressions, base classes.
+Rust and Python files are parsed by fcs’s own single-pass parsers instead,
+which record the same positions faster; a file they cannot read is parsed
+with tree-sitter.
 A reference search returns the lines where the identifier appears in one of
 those positions. Two consequences hold for every language:</p>
 <ul>
@@ -211,7 +214,7 @@ listed as not found, that is a known gap.</p>
 <tr><th>Language</th><th>Calls</th><th>Method calls</th><th>Type mentions</th><th><code>new</code> / constructors</th><th>Base classes</th><th>Not found (main gaps)</th></tr>
 </thead>
 <tbody>
-<tr><td>Rust</td><td>yes</td><td>yes</td><td>yes</td><td>n/a</td><td><code>impl Trait for T</code></td><td>anything inside a macro’s arguments, the <code>Type</code> in <code>Type::new()</code>, enum variants (<code>Item::A</code>), <code>use</code> lines, functions as values</td></tr>
+<tr><td>Rust</td><td>yes</td><td>yes</td><td>yes</td><td>n/a</td><td><code>impl Trait for T</code></td><td>anything inside a macro’s arguments, generic parameters (<code>T</code>), <code>Self</code>, <code>use</code> lines, functions as values</td></tr>
 <tr><td>Python</td><td>yes</td><td>yes</td><td>yes</td><td>yes (a call)</td><td>yes</td><td>imports, string annotations, a few value positions; also returns uses of other things with the same name (see below)</td></tr>
 <tr><td>JavaScript</td><td>yes</td><td>yes</td><td>n/a</td><td>yes</td><td><strong>no</strong></td><td><code>extends</code>, <code>instanceof</code>, functions as values, property reads, imports</td></tr>
 <tr><td>TypeScript</td><td>yes</td><td>yes</td><td>partly</td><td>yes</td><td><strong>no</strong></td><td><code>Foo[]</code>, <code>Foo&lt;T&gt;</code>, <code>A | B</code>, <code>ns.Type</code>, type arguments, <code>type</code> aliases, <code>extends</code> and <code>implements</code>, <code>instanceof</code>, imports</td></tr>
@@ -237,8 +240,8 @@ listed as not found, that is a known gap.</p>
 <tr><td><code>helper(x)</code>, <code>self.helper()</code>, <code>crate::a::helper()</code>, <code>Type::new()</code> (the <code>new</code>)</td><td>yes</td></tr>
 <tr><td><code>helper::&lt;T&gt;()</code>, <code>a::helper::&lt;T&gt;()</code></td><td>yes</td></tr>
 <tr><td>Types in fields, parameters, returns and generics (<code>Result&lt;Item, Error&gt;</code>), <code>impl Trait for S</code></td><td>yes</td></tr>
-<tr><td>The <code>Type</code> in <code>Type::new()</code> or <code>Item::default()</code></td><td><strong>no</strong></td></tr>
-<tr><td>Enum variants and paths in patterns (<code>Item::A</code>)</td><td><strong>no</strong></td></tr>
+<tr><td>The <code>Type</code> in <code>Type::new()</code>, <code>Item::default()</code> or <code>Item::A</code> (a path segment that starts with a capital)</td><td>yes</td></tr>
+<tr><td>Generic parameters (<code>T</code> in <code>fn f&lt;T&gt;(x: T)</code>) and <code>Self</code></td><td><strong>no</strong></td></tr>
 <tr><td>Anything inside a macro call (<code>println!("{}", helper(x))</code>, <code>assert!(…)</code>)</td><td><strong>no</strong>: macro arguments are not parsed</td></tr>
 <tr><td><code>use crate::a::{Engine, helper};</code></td><td><strong>no</strong></td></tr>
 <tr><td>Functions as values (<code>let cb = helper;</code>, <code>.map(helper)</code>)</td><td><strong>no</strong></td></tr>
@@ -248,7 +251,10 @@ listed as not found, that is a known gap.</p>
 </table>
 </div>
 <p>The macro gap matters most in tests: calls inside <code>assert_eq!(…)</code> are not
-references.</p>
+references. Items declared in a macro’s <code>{ }</code> body
+(<code>pin_project! { pub struct Join&lt;R, W&gt; { … } }</code>) are read as definitions;
+items in other macro bodies (<code>lazy_static! { static ref X … }</code> inside a
+function, or in a <code>const _: () = { … };</code> block) are not.</p>
 <h2 id="python-py-pyi-pyw"><a class="header" href="#python-py-pyi-pyw">Python (<code>.py</code>, <code>.pyi</code>, <code>.pyw</code>)</a></h2>
 <p>Python is checked against <a href="https://github.com/davidhalter/jedi">Jedi</a>,
 which resolves each name to its definition (see the end of the page).</p>
