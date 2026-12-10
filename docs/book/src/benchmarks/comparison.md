@@ -35,9 +35,9 @@ the benchmark workflow runs it on every push and the result appears on the
 ## Results on the CI runner
 
 <!-- bench:comparison-run -->
-From [run 40476203033](https://github.com/jburrow/fast_code_search/actions/runs/40476203033)
-on commit `3e05273` (2026-10-27, version 0.19.0): GitHub-hosted `ubuntu-latest`,
-AMD EPYC 7763, 4 vCPU, ripgrep 14.1.0, ugrep 5.0.0.
+From [run 48624264765](https://github.com/jburrow/fast_code_search/actions/runs/48624264765)
+on commit `6845693` (2026-12-10, version 0.24.0): GitHub-hosted `ubuntu-latest`,
+Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz, 4 vCPU, ripgrep 15.1.0, ugrep 7.5.0.
 <!-- /bench:comparison-run -->
 
 <!-- bench:comparison-table -->
@@ -45,13 +45,13 @@ AMD EPYC 7763, 4 vCPU, ripgrep 14.1.0, ugrep 5.0.0.
 
 | Query | ripgrep | ugrep | fcs (client) | fcs (engine) |
 |---|---|---|---|---|
-| common word `return` | 71.0 ms | 87.5 ms | 30.6 ms | 28.61 ms |
-| identifier `Config` | 61.7 ms | 89.3 ms | 14.6 ms | 10.22 ms |
-| rare identifier `xq9zv_nothing_here` | 57.4 ms | 84.0 ms | 5.8 ms | 0.03 ms |
-| two words `fn main` | 58.4 ms | 84.8 ms | 7.9 ms | 3.17 ms |
-| regex with literal `fn\s+\w+\(` | 66.0 ms | 117.0 ms | 32.6 ms | 30.37 ms |
-| regex, no literal `[a-z]+_[a-z]+_[a-z]+\(` | 82.8 ms | 131.1 ms | 43.5 ms | 42.27 ms |
-| case-insensitive `(?i)unwrap\(` | 59.8 ms | 89.4 ms | 10.7 ms | 4.88 ms |
+| common word `return` | 48.4 ms | 55.9 ms | 15.6 ms | 10.20 ms |
+| identifier `Config` | 42.8 ms | 48.2 ms | 10.0 ms | 3.30 ms |
+| rare identifier `xq9zv_nothing_here` | 40.1 ms | 51.4 ms | 7.2 ms | 0.02 ms |
+| two words `fn main` | 41.6 ms | 52.0 ms | 7.9 ms | 1.05 ms |
+| regex with literal `fn\s+\w+\(` | 46.3 ms | 150.6 ms | 10.2 ms | 3.15 ms |
+| regex, no literal `[a-z]+_[a-z]+_[a-z]+\(` | 58.9 ms | 85.7 ms | 19.3 ms | 15.00 ms |
+| case-insensitive `(?i)unwrap\(` | 41.4 ms | 52.7 ms | 8.3 ms | 1.45 ms |
 <!-- /bench:comparison-table -->
 
 The [latest results](latest.md) page shows the newest run. Hand-run laptop
@@ -74,7 +74,7 @@ many matches slower (see below), so they no longer describe fcs.
 - **The engine's time follows the matches, not the tree.** The trigram
   index narrows every query to the files that can match before any text
   is read, so a rare identifier costs microseconds however large the tree
-  is. A word that matches thousands of lines costs tens of milliseconds,
+  is. A word that matches thousands of lines costs the most,
   because fcs reads and ranks up to 32,768 matches (the match budget)
   before it returns the best fifty. Before v0.17.0 the budget was 512 and
   those rows took about a millisecond, but page one held only 10% of the

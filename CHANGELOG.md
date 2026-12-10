@@ -7,129 +7,67 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-10
+
+Speed. Indexing, updates and almost every search are much faster than in
+0.24.0, with the same results: the ripgrep backtest, the symbol and
+reference oracles and the parser parity check all match. On 302,000 files
+(Linux, LLVM, Rust, Kubernetes) a full build takes about a sixth less time
+and text search about half; on tokio + Django a build is seven times
+faster. Memory after a build is 2–8% higher.
+
+**Upgrading:** no config change and no index rebuild. Indexes saved by
+0.24.0 load as they are. Symbols in Rust, Python, JavaScript and TypeScript
+files now come from fcs's own parsers (below) as each file is re-indexed;
+delete the index file to re-read every file at once.
+
 ### Changed
 
-- Performance: accelerated indexing (-42% wall-clock, -49% instructions),
-  incremental file updates (-93% wall-clock, -51% instructions), and
-  text/regex/symbol/reference search (-30% to -88% wall-clock across
-  in-memory and loaded indices) on `tokio` + `Django` via single-pass
-  `TreeCursor` Rust/Python extraction, bitset-backed `Vec<Trigram>`
-  indexing, in-place incremental reindexing, zero-`fstat` thread-local file
-  reads with AVX2 ASCII/newline scanning, streaming SIMD case-insensitive
-  matching, sound short-literal + small-class regex trigram acceleration,
-  and file-grouped result paging.
-- Performance (round 2): further accelerated indexing (-65% wall-clock,
-  -86% instructions), incremental file updates (-37% wall-clock, -84%
-  instructions), index loading (-27% instructions), and search across
-  text (-15% to -78% wall-clock), regex (-25% to -35% wall-clock, -31%
-  to -55% instructions), and symbols/references (-14% to -28% wall-clock,
-  -25% to -42% instructions) on `tokio` + `Django` via native single-pass
-  Rust/Python extractors with transparent tree-sitter fallback, 2-byte
-  bigram trigram lookup, Unix `openat` root descriptors with 8 KiB partial
-  prefix reads and 4×-unrolled AVX2 scanning, precompiled ASCII regex chain matchers, SWAR clean-path
-  hashing, zero-DFA directory-segment glob matching, exact Phase-1 symbol
-  upper-bound pruning, and mtime-cached `.gitignore` probes.
-- Performance (round 3): accelerated indexing (-43% wall-clock, -34.1%
-  instructions), incremental file updates (-23% wall-clock, -54.4%
-  instructions), index saving (-19.8% instructions), index loading (-20%
-  wall-clock, -15.4% instructions), and search across text (-2.3% to
-  -41.6% instructions), regex (-3.5% to -12.7% instructions, up to -8%
-  wall-clock), and symbols/references (-2.2% to -5.2% instructions), while
-  cutting reference heap memory by 14% on `tokio` + `Django` via a native
-  single-pass JavaScript extractor (`js_fast`) with tree-sitter fallback,
-  an L2-resident 256 KiB ASCII trigram bitset, sorted-run bulk trigram
-  shard merging, zero-allocation stack trigram search, `shard_docs` O(1)
-  incremental removal skip, zero-decode `serialized_is_disjoint_grouped`
-  saves, AVX2/SSE2 clean-path & `memrchr` parent/filename helpers,
-  `hashbrown::HashTable` zero-duplicate reference interning, parallel
-  batch merge & `finalize`, hoisted per-file Python/JS/Rust import
-  resolution with directory pruning, and AVX2 regex chain / SAD newline
-  skipping. **Memory after an index build is about 10% higher** (tokio +
-  Django: 126 → 139 MB; a 12,103-file mixed tree: +18 MB, +8.5%;
-  same-machine A/B), the price of the faster build (-46% on that A/B,
-  2.8 s → 1.1 s on the 12,103 files). The index's own estimated heap
-  went down, so the rise is memory the allocator keeps after the
-  parallel merge, not more data held.
-- Performance (TypeScript/TSX): added a native zero-AST single-pass
-  TypeScript/TSX extractor (`ts_fast`) for `.ts`, `.mts`, `.cts`, and
-  `.tsx` files with transparent `tree-sitter-typescript` fallback,
-  accelerating full indexing on Vite `v6.3.5` (2,327 files, 4.7 MB) by
-  **-69.6%** wall-clock (`760.3 ms` → `231.1 ms`, **3.29× faster**;
-  `read + parse` phase **-79.7%**, `613.8 ms` → `124.6 ms`, **4.93×
-  faster**) and incremental file updates by **-7.9%**, with 100%
-  definition and import parity across Vite and generated TypeScript
-  workspace monorepos.
-- Performance (round 4): accelerated indexing (-26% wall-clock, -39.5%
-  instructions), index saving (-17% wall-clock, -45.6% instructions),
-  index loading (-14.6% instructions), incremental file updates (-39%
-  wall-clock, -8.2% instructions), and search across symbols (-70%
-  wall-clock / -70.7% instructions on exact, -13.0% instructions on
-  prefix), regex (-13.4% instructions on no-literal, -6.0% on
-  case-insensitive), and text (-3.5% to -7.8% instructions) on `tokio` +
-  `Django` via early NUL-byte binary rejection before `chardetng`,
-  register-pinned ASCII & 24-bit trigram bitset scanners, 2-pass 12-bit
-  LSD radix sort with zero-memset scratch buffers in bulk trigram merge,
-  AVX2 ASCII-run case folding with caseless Unicode block skips,
-  `memchr2`/`memchr3` string scanning and lookup-table identifier lexing
-  in `py_fast`, skipping no-op `RoaringBitmap::optimize` on `<= 3`
-  posting lists, shard pre-reservation for incremental updates,
-  zero-decode `serialized_unchanged_after_update` + single-container
-  `serialized_is_disjoint_grouped` saves, SIMD clean-path `starts_with`
-  and `to_string_lossy` helpers for index reload & gitignore probes,
-  SWAR `u64` ASCII-CI verification and specialized 3-segment AVX2 suffix
-  chain regex scanning, bitmask 2/3-byte `AsciiCiNeedle`, and O(1)
-  Phase-1 symbol upper-bound pruning with exponential batch growth.
-- Performance (round 5): cut incremental file update instructions by
-  **-39.1%**, no-literal regex instructions by **-17.9%** (-7% wall-clock),
-  index save instructions by **-10.7%**, index load by **-10%** wall-clock
-  (**-9.5%** instructions), symbol prefix instructions by **-7.0%**, full
-  index build instructions by **-5.8%**, case-insensitive regex
-  instructions by **-4.1%**, and post-build RSS / posting heap memory by
-  **-10%** / **-16%** (`113 MB` → `101 MB` RSS, `26 MB` → `22 MB` postings)
-  on `tokio` + `Django` via inline 16-byte `PostingEntry` small-posting
-  storage (0..=3 sorted doc IDs inline with direct Roaring `Posting::Inline`
-  wire serialization and zero heap allocations), AVX2-lowercased + BMI2
-  `_pext_u32` ASCII and unaligned-`u32` 24-bit trigram scanners, O(1)
-  `RootSet` first-segment-to-roots Python batch import hints with
-  raw-`OsStr` per-worker caching, hardware `popcnt` upper-bound bracket
-  nesting checks, branchless 32-byte AVX2 bitmask 3-segment suffix chain
-  regex verification with SIMD `prev1` prefiltering, LUT + floor-bounded
-  inline text/regex scoring with lazy `TopHits` allocation, lazy SIMD
-  symbol name-pool bitset filtering, and zero-allocation `memrchr2` path
-  signals, `extension_fast`, `FileMetadata::compute`, ASCII save root
-  matching, and identity `SymbolNameIndex` persistence remaps.
+- **Faster indexing, updates and search.** Same-machine A/B against
+  0.24.0 (`scripts/bench/ab.sh`, one 4 vCPU machine, median of 3 rounds):
+
+  | | 302,000 files | tokio + Django |
+  |---|---|---|
+  | Full build | -17% (112 s → 94 s) | -86% (2.2 s → 0.3 s) |
+  | Save / load the index | -34% / -16% | -28% / -7% |
+  | Text search | -48% to -57% | -44% to -77% |
+  | Regex search | -48% to -81% | -52% to -87% |
+  | Symbol search | -6% to -15% | -43% to -75% |
+  | Reference search | -60% | -57% |
+  | Updating one changed file | -25% | -97% |
+  | Memory after a build | +2% | +8% |
+
+  Where the time went:
+  - **Own parsers for Rust, Python, JavaScript and TypeScript.** These
+    files are read in one pass by fcs's own parsers instead of
+    tree-sitter, the biggest single saving in a build. Tree-sitter still
+    reads every other language, and reads one of these files whenever the
+    fast parser cannot follow it. CI checks on tokio, Django, Express and
+    Nest that the fast parsers find every definition tree-sitter finds.
+  - **Less work per file when indexing:** fewer passes to cut text into
+    the three-letter pieces the index is built from, a parallel merge, a
+    faster sort, and binary files dropped before any encoding guess.
+  - **Cheaper saves and loads:** parts of the index that did not change
+    are copied from the old file, small lists are stored inline, and files
+    are read through a handle on their root folder.
+  - **Faster searches:** case-insensitive matching and common regex shapes
+    check 32 bytes at a time, two-character queries use their own table,
+    and symbol search opens fewer files. On Intel and AMD processors with
+    AVX2; other processors (Apple Silicon, ARM servers) get the same
+    results through the plain code paths.
+  - **Updating one file** changes only that file's entries in place.
+
+  The memory rise is memory the allocator keeps after the parallel merge,
+  not more data: the index's own size went down.
 - Rust references now include the type in `Type::new()`, `Item::default()`
   and `Item::A`, and no longer include generic parameters (`T`) or `Self`;
   functions in a `mod tests` block are functions, not methods. These come
   from the single-pass Rust parser above.
-
-### Fixed
-
-- JavaScript and TypeScript methods named with a reserved word
-  (`delete(key) {}`, `get class()`, `async import()`, `export()`) and calls
-  to them (`map.delete(k)`, `promise.catch(f)`, `key.export()`) were
-  missing from symbol search and references since the single-pass JS and
-  TS parsers (VS Code: about 2,600 lost calls). TypeScript optional calls
-  (`f?.()`, `obj.m?.()`), tagged templates (`` dedent`…` ``) and method
-  signatures returning an object type (`sizes(): { hits: number }` in an
-  interface or `type X = { .. }`) were also missing; JavaScript tagged
-  templates too.
-- JavaScript fast-path import extraction (`js_fast`) now strips a leading
-  UTF-8 BOM before lexing and no longer treats member-access
-  `obj.import('...')` calls as dynamic `import(...)` statements.
-- Rust methods and calls named `default` or `union` (every `fn default()`
-  in an `impl Default`) were missing from symbol search and references
-  since the round 2 parser.
-- A Rust macro body with its own syntax (`struct A <- B -> { .. }`) made the
-  round 2 parser drop the rest of the file silently; such a file is now
-  parsed by tree-sitter. Items in a scoped macro's `{ }` body
-  (`pin_project_lite::pin_project! { pub struct Join<R, W> { .. } }`) are
-  definitions again.
-- A root folder replaced while the server runs (moved aside and a new copy
-  put in its place, or deleted and recreated) was still read through the
-  old folder: results showed old lines, or the files' matches dropped out.
-  The root's path is now re-checked at most once a second and on any
-  missing file, and a replaced root's files are opened by their path.
+- Known differences of the new parsers from tree-sitter, listed in the
+  book's reference support page: Rust items declared inside `quote!` or
+  `lazy_static!` in a function body are not symbols; JavaScript and
+  TypeScript computed names (`[Symbol.iterator]()`) are not symbols; Flow
+  type annotations in `.js` files are read as plain JavaScript.
 
 ### Security
 
@@ -2580,7 +2518,8 @@ brew install protobuf
 cargo build --release
 ```
 
-[Unreleased]: https://github.com/jburrow/fast_code_search/compare/v0.24.0...HEAD
+[Unreleased]: https://github.com/jburrow/fast_code_search/compare/v0.25.0...HEAD
+[0.25.0]: https://github.com/jburrow/fast_code_search/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/jburrow/fast_code_search/compare/v0.23.0...v0.24.0
 [0.23.0]: https://github.com/jburrow/fast_code_search/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/jburrow/fast_code_search/compare/v0.21.0...v0.22.0

@@ -35,15 +35,15 @@
 ## Pinned run
 
 <!-- bench:latest-run -->
-From [run 40476203033](https://github.com/jburrow/fast_code_search/actions/runs/40476203033)
-on commit `3e05273` (2026-10-27, version 0.19.0), GitHub-hosted `ubuntu-latest` (AMD EPYC 7763, 4 vCPU, Ubuntu 24.04).
+From [run 48624264765](https://github.com/jburrow/fast_code_search/actions/runs/48624264765)
+on commit `6845693` (2026-12-10, version 0.24.0), GitHub-hosted `ubuntu-latest` (Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz, 4 vCPU, Ubuntu 26.04).
 <!-- /bench:latest-run -->
 
 The [README](https://github.com/jburrow/fast_code_search#benchmarks) carries the
 same numbers; the per-commit trend is at
 [dev/bench](https://jburrow.github.io/fast_code_search/dev/bench/).
 
-Text and regex queries that match often take tens of milliseconds because
+Text and regex queries that match often take the longest because
 fcs ranks up to 32,768 matches before it returns page one. Before v0.17.0 it
 ranked 512, and the same queries took about 1 ms but page one held only 10%
 of the exhaustive top 50 (81% now). [Search limits](search-limits.md) has the
@@ -52,31 +52,31 @@ measurements and the cost on small repositories.
 ## Real corpus: tokio 1.45.0 + Django 5.2
 
 <!-- bench:latest-corpus -->
-6,268 files, 41.4 MB of text, 385k symbol references, 136k distinct trigrams, 9,784 dependency edges.
+6,268 files, 41.4 MB of text, 390k symbol references, 136k distinct trigrams, 10,030 dependency edges.
 
 | Build | Value |
 |---|---|
-| Discovery | 107 ms |
-| Build (read, trigrams, symbols, imports, merge) | 4.33 s, 1,447 files/s, 9.6 MB/s |
-| Resident memory after build | 111 MB (process before build: 11.1 MB) |
-| Index save | 58.6 ms (24.9 MB on disk) |
-| Index load, reconciling | 64.8 ms |
+| Discovery | 53.3 ms |
+| Build (read, trigrams, symbols, imports, merge) | 304 ms, 20,649 files/s, 136.3 MB/s |
+| Resident memory after build | 135 MB (process before build: 14.0 MB) |
+| Index save | 35.9 ms (25.1 MB on disk) |
+| Index load, reconciling | 38.1 ms |
 
 | Query | p50 | p95 |
 |---|---|---|
-| text, common word | 21.0 ms | 21.5 ms |
-| text, identifier | 6.93 ms | 7.28 ms |
-| text, no match | 792 ns | 1.13 µs |
-| text, short (two characters) | 27.9 ms | 29.1 ms |
-| text, full ranking | 20.3 ms | 20.6 ms |
-| text, path-filtered | 9.99 ms | 11.0 ms |
-| regex with literal | 24.4 ms | 25.2 ms |
-| regex, case-insensitive | 2.79 ms | 2.97 ms |
-| regex, no literal (full scan) | 34.3 ms | 36.1 ms |
-| symbol, exact | 3.55 ms | 3.90 ms |
-| symbol, prefix | 2.15 ms | 2.28 ms |
-| references | 1.99 ms | 2.27 ms |
-| incremental: modify one file | 1.64 ms | 30.8 ms |
+| text, common word | 7.46 ms | 8.16 ms |
+| text, identifier | 1.98 ms | 2.70 ms |
+| text, no match | 365 ns | 672 ns |
+| text, short (two characters) | 3.17 ms | 3.67 ms |
+| text, full ranking | 7.46 ms | 7.90 ms |
+| text, path-filtered | 3.38 ms | 3.57 ms |
+| regex with literal | 1.99 ms | 2.17 ms |
+| regex, case-insensitive | 782 µs | 850 µs |
+| regex, no literal (full scan) | 11.0 ms | 11.2 ms |
+| symbol, exact | 503 µs | 577 µs |
+| symbol, prefix | 834 µs | 1.08 ms |
+| references | 526 µs | 655 µs |
+| incremental: modify one file | 102 µs | 515 µs |
 
 Ranking quality in the same run: precision@1 1.00, precision@5 1.00.
 <!-- /bench:latest-corpus -->
