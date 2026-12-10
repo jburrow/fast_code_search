@@ -385,10 +385,15 @@ fn lex_js(source: &str, out: &mut Vec<Tok>, close_of: &mut Vec<u32>) -> Option<(
     let mut line = 0u32;
     let mut line_start = 0usize;
 
+    // Skip leading UTF-8 BOM (`\u{feff}`).
+    if len >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF {
+        i = 3;
+    }
+
     // Skip leading `#!...` hashbang.
-    if len >= 2 && bytes[0] == b'#' && bytes[1] == b'!' {
-        if let Some(nl) = memchr::memchr(b'\n', bytes) {
-            i = nl + 1;
+    if i + 1 < len && bytes[i] == b'#' && bytes[i + 1] == b'!' {
+        if let Some(nl) = memchr::memchr(b'\n', &bytes[i..]) {
+            i += nl + 1;
             line = 1;
             line_start = i;
         } else {
@@ -1206,13 +1211,28 @@ pub(super) fn extract_js_source(
                     }
                     // 3. `import ... from '...'` / `import '...'` / `import('...')`
                     TokKind::Kw(JsKw::Import) => {
-                        if i + 1 < n && toks[i + 1].kind == TokKind::LParen {
-                            // Dynamic `import('...')` / `import(\`...\`)`
-                            if i + 3 < n
-                                && matches!(toks[i + 2].kind, TokKind::Str | TokKind::TplPlain)
-                                && matches!(toks[i + 3].kind, TokKind::RParen | TokKind::Comma)
-                            {
-                                let p = unquote_js_str(toks[i + 2].text(source));
+                        let prev_kind = if i > 0 { Some(toks[i - 1].kind) } else { None };
+                        let is_member_access =
+                            matches!(prev_kind, Some(TokKind::Dot | TokKind::QDot));
+                        if !is_member_access {
+                            if i + 1 < n && toks[i + 1].kind == TokKind::LParen {
+                                // Dynamic `import('...')` / `import(\`...\`)`
+                                if i + 3 < n
+                                    && matches!(toks[i + 2].kind, TokKind::Str | TokKind::TplPlain)
+                                    && matches!(toks[i + 3].kind, TokKind::RParen | TokKind::Comma)
+                                {
+                                    let p = unquote_js_str(toks[i + 2].text(source));
+                                    if !p.is_empty() {
+                                        imports.push(ImportStatement {
+                                            path: p.to_string(),
+                                            line: tok.line as usize,
+                                            import_type: ImportType::JavaScript,
+                                        });
+                                    }
+                                }
+                            } else if i + 1 < n && toks[i + 1].kind == TokKind::Str {
+                                // Side-effect `import './poly'`
+                                let p = unquote_js_str(toks[i + 1].text(source));
                                 if !p.is_empty() {
                                     imports.push(ImportStatement {
                                         path: p.to_string(),
@@ -1220,45 +1240,35 @@ pub(super) fn extract_js_source(
                                         import_type: ImportType::JavaScript,
                                     });
                                 }
-                            }
-                        } else if i + 1 < n && toks[i + 1].kind == TokKind::Str {
-                            // Side-effect `import './poly'`
-                            let p = unquote_js_str(toks[i + 1].text(source));
-                            if !p.is_empty() {
-                                imports.push(ImportStatement {
-                                    path: p.to_string(),
-                                    line: tok.line as usize,
-                                    import_type: ImportType::JavaScript,
-                                });
-                            }
-                        } else if i + 1 < n && toks[i + 1].kind != TokKind::Dot {
-                            // `import ... from '...'`
-                            let mut j = i + 1;
-                            while j < n {
-                                match toks[j].kind {
-                                    TokKind::LBrace => {
-                                        j = close_of[j] as usize + 1;
-                                    }
-                                    TokKind::Kw(JsKw::From) => {
-                                        if j + 1 < n && toks[j + 1].kind == TokKind::Str {
-                                            let p = unquote_js_str(toks[j + 1].text(source));
-                                            if !p.is_empty() {
-                                                imports.push(ImportStatement {
-                                                    path: p.to_string(),
-                                                    line: tok.line as usize,
-                                                    import_type: ImportType::JavaScript,
-                                                });
-                                            }
+                            } else if i + 1 < n && toks[i + 1].kind != TokKind::Dot {
+                                // `import ... from '...'`
+                                let mut j = i + 1;
+                                while j < n {
+                                    match toks[j].kind {
+                                        TokKind::LBrace => {
+                                            j = close_of[j] as usize + 1;
                                         }
-                                        break;
+                                        TokKind::Kw(JsKw::From) => {
+                                            if j + 1 < n && toks[j + 1].kind == TokKind::Str {
+                                                let p = unquote_js_str(toks[j + 1].text(source));
+                                                if !p.is_empty() {
+                                                    imports.push(ImportStatement {
+                                                        path: p.to_string(),
+                                                        line: tok.line as usize,
+                                                        import_type: ImportType::JavaScript,
+                                                    });
+                                                }
+                                            }
+                                            break;
+                                        }
+                                        TokKind::Semi | TokKind::RBrace => break,
+                                        _ => j += 1,
                                     }
-                                    TokKind::Semi | TokKind::RBrace => break,
-                                    _ => j += 1,
                                 }
                             }
+                            i += 1;
+                            continue;
                         }
-                        i += 1;
-                        continue;
                     }
                     // 4. `export ... from '...'` and `export name = <val>`
                     TokKind::Kw(JsKw::Export) => {
@@ -1567,6 +1577,26 @@ obj.dynamic = function () { return 42; };
             out
         };
         assert_eq!(norm_refs(&fast_refs), norm_refs(&ts_refs));
+    }
+
+    #[test]
+    fn test_js_fast_import_edge_cases() {
+        let source = "\u{feff}import dep from './dep.js';\n\
+export async function run(runner) {\n\
+  await runner.import('/fixtures/not-a-module.js');\n\
+  await import('./real-dynamic.js');\n\
+}\n";
+        let (_, fast_imps, _) = extract_js_source(source, true).expect("js_fast should succeed");
+        let ext = SymbolExtractor::new(Path::new("edge.js"));
+        let (_, ts_imps, _) = ext
+            .extract_all_with_refs_tree_sitter(source)
+            .expect("tree-sitter should succeed");
+        let mut fast_paths: Vec<&str> = fast_imps.iter().map(|i| i.path.as_str()).collect();
+        let mut ts_paths: Vec<&str> = ts_imps.iter().map(|i| i.path.as_str()).collect();
+        fast_paths.sort();
+        ts_paths.sort();
+        assert_eq!(fast_paths, ts_paths);
+        assert_eq!(fast_paths, vec!["./dep.js", "./real-dynamic.js"]);
     }
 
     #[test]

@@ -45,6 +45,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   batch merge & `finalize`, hoisted per-file Python/JS/Rust import
   resolution with directory pruning, and AVX2 regex chain / SAD newline
   skipping.
+- Performance (TypeScript/TSX): added a native zero-AST single-pass
+  TypeScript/TSX extractor (`ts_fast`) for `.ts`, `.mts`, `.cts`, and
+  `.tsx` files with transparent `tree-sitter-typescript` fallback,
+  accelerating full indexing on Vite `v6.3.5` (2,327 files, 4.7 MB) by
+  **-69.6%** wall-clock (`760.3 ms` → `231.1 ms`, **3.29× faster**;
+  `read + parse` phase **-79.7%**, `613.8 ms` → `124.6 ms`, **4.93×
+  faster**) and incremental file updates by **-7.9%**, with 100%
+  definition and import parity across Vite and generated TypeScript
+  workspace monorepos.
 - Rust references now include the type in `Type::new()`, `Item::default()`
   and `Item::A`, and no longer include generic parameters (`T`) or `Self`;
   functions in a `mod tests` block are functions, not methods. These come
@@ -52,6 +61,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- JavaScript fast-path import extraction (`js_fast`) now strips a leading
+  UTF-8 BOM before lexing and no longer treats member-access
+  `obj.import('...')` calls as dynamic `import(...)` statements.
 - Rust methods and calls named `default` or `union` (every `fn default()`
   in an `impl Default`) were missing from symbol search and references
   since the round 2 parser.
