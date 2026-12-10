@@ -45,6 +45,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   batch merge & `finalize`, hoisted per-file Python/JS/Rust import
   resolution with directory pruning, and AVX2 regex chain / SAD newline
   skipping.
+- Rust references now include the type in `Type::new()`, `Item::default()`
+  and `Item::A`, and no longer include generic parameters (`T`) or `Self`;
+  functions in a `mod tests` block are functions, not methods. These come
+  from the single-pass Rust parser above.
+
+### Fixed
+
+- Rust methods and calls named `default` or `union` (every `fn default()`
+  in an `impl Default`) were missing from symbol search and references
+  since the round 2 parser.
+- A Rust macro body with its own syntax (`struct A <- B -> { .. }`) made the
+  round 2 parser drop the rest of the file silently; such a file is now
+  parsed by tree-sitter. Items in a scoped macro's `{ }` body
+  (`pin_project_lite::pin_project! { pub struct Join<R, W> { .. } }`) are
+  definitions again.
+- A root folder replaced while the server runs (moved aside and a new copy
+  put in its place, or deleted and recreated) was still read through the
+  old folder: results showed old lines, or the files' matches dropped out.
+  The root's path is now re-checked at most once a second and on any
+  missing file, and a replaced root's files are opened by their path.
 
 ### Security
 

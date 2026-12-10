@@ -937,6 +937,17 @@ fn unquote_js_str(s: &str) -> &str {
     s.trim_matches(|c| c == '"' || c == '\'' || c == '`')
 }
 
+#[inline]
+fn is_ident_like(kind: TokKind) -> bool {
+    matches!(
+        kind,
+        TokKind::Ident
+            | TokKind::Kw(
+                JsKw::Get | JsKw::Set | JsKw::From | JsKw::Async | JsKw::Static | JsKw::Of
+            )
+    )
+}
+
 /// If `toks[rhs..]` starts a function expression (`[async] function[*][name](...){...}`)
 /// or arrow function (`[async] (...) => ...` or `[async] ident => ...`), return
 /// `Some(end_tok_idx)` for the declaration's closing span.
@@ -957,7 +968,7 @@ fn match_fn_or_arrow(toks: &[Tok], close_of: &[u32], mut j: usize) -> Option<usi
             if j < n && toks[j].kind == TokKind::Star {
                 j += 1;
             }
-            if j < n && toks[j].kind == TokKind::Ident {
+            if j < n && is_ident_like(toks[j].kind) {
                 j += 1;
             }
             if j < n && toks[j].kind == TokKind::LParen {
@@ -979,7 +990,7 @@ fn match_fn_or_arrow(toks: &[Tok], close_of: &[u32], mut j: usize) -> Option<usi
             }
             None
         }
-        TokKind::Ident => {
+        k if is_ident_like(k) => {
             if j + 1 < n && toks[j + 1].kind == TokKind::Arrow {
                 let body = j + 2;
                 if body < n && toks[body].kind == TokKind::LBrace {
@@ -1133,7 +1144,7 @@ pub(super) fn extract_js_source(
                     TokKind::Kw(JsKw::Class) => {
                         let class_start = i;
                         let mut j = i + 1;
-                        let name_tok = if j < n && toks[j].kind == TokKind::Ident {
+                        let name_tok = if j < n && is_ident_like(toks[j].kind) {
                             let t = j;
                             j += 1;
                             Some(t)
@@ -1175,7 +1186,7 @@ pub(super) fn extract_js_source(
                         if j < n && toks[j].kind == TokKind::Star {
                             j += 1;
                         }
-                        if j < n && toks[j].kind == TokKind::Ident {
+                        if j < n && is_ident_like(toks[j].kind) {
                             let nt = j;
                             j += 1;
                             if j < n && toks[j].kind == TokKind::LParen {
@@ -1313,7 +1324,7 @@ pub(super) fn extract_js_source(
                         if i > 0 && is_prop_name(toks[i - 1].kind) {
                             let lhs = toks[i - 1];
                             let is_member = i >= 2 && toks[i - 2].kind == TokKind::Dot;
-                            if is_member || lhs.kind == TokKind::Ident {
+                            if is_member || is_ident_like(lhs.kind) {
                                 if let Some(end_idx) = match_fn_or_arrow(&toks, &close_of, i + 1) {
                                     let decl_start = if i >= 2
                                         && matches!(
@@ -1425,14 +1436,7 @@ pub(super) fn extract_js_source(
                                 RefKind::Call
                             );
                         }
-                    } else if tok.kind == TokKind::Ident
-                        || matches!(
-                            tok.kind,
-                            TokKind::Kw(
-                                JsKw::Get | JsKw::Set | JsKw::From | JsKw::Async | JsKw::Static
-                            )
-                        )
-                    {
+                    } else if is_ident_like(tok.kind) {
                         let name = tok.text(source);
                         if name == "require" {
                             // `require('...')` / `require(\`...\`)` -> import (not a call ref, per JS tags.scm `#not-match? @name "^(require)$"`).

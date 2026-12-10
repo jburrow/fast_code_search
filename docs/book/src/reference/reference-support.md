@@ -6,6 +6,9 @@ What the **References** mode (REFERENCES in the web UI, `fcs refs`,
 References are search-based, not compiler-based. While indexing, each file
 is parsed with tree-sitter, and the grammar's tags query marks some names
 as references: call sites, type mentions, `new` expressions, base classes.
+Rust and Python files are parsed by fcs's own single-pass parsers instead,
+which record the same positions faster; a file they cannot read is parsed
+with tree-sitter.
 A reference search returns the lines where the identifier appears in one of
 those positions. Two consequences hold for every language:
 
@@ -29,7 +32,7 @@ listed as not found, that is a known gap.
 
 | Language | Calls | Method calls | Type mentions | `new` / constructors | Base classes | Not found (main gaps) |
 |---|---|---|---|---|---|---|
-| Rust | yes | yes | yes | n/a | `impl Trait for T` | anything inside a macro's arguments, the `Type` in `Type::new()`, enum variants (`Item::A`), `use` lines, functions as values |
+| Rust | yes | yes | yes | n/a | `impl Trait for T` | anything inside a macro's arguments, generic parameters (`T`), `Self`, `use` lines, functions as values |
 | Python | yes | yes | yes | yes (a call) | yes | imports, string annotations, a few value positions; also returns uses of other things with the same name (see below) |
 | JavaScript | yes | yes | n/a | yes | **no** | `extends`, `instanceof`, functions as values, property reads, imports |
 | TypeScript | yes | yes | partly | yes | **no** | `Foo[]`, `Foo<T>`, `A \| B`, `ns.Type`, type arguments, `type` aliases, `extends` and `implements`, `instanceof`, imports |
@@ -51,8 +54,8 @@ listed as not found, that is a known gap.
 | `helper(x)`, `self.helper()`, `crate::a::helper()`, `Type::new()` (the `new`) | yes |
 | `helper::<T>()`, `a::helper::<T>()` | yes |
 | Types in fields, parameters, returns and generics (`Result<Item, Error>`), `impl Trait for S` | yes |
-| The `Type` in `Type::new()` or `Item::default()` | **no** |
-| Enum variants and paths in patterns (`Item::A`) | **no** |
+| The `Type` in `Type::new()`, `Item::default()` or `Item::A` (a path segment that starts with a capital) | yes |
+| Generic parameters (`T` in `fn f<T>(x: T)`) and `Self` | **no** |
 | Anything inside a macro call (`println!("{}", helper(x))`, `assert!(…)`) | **no**: macro arguments are not parsed |
 | `use crate::a::{Engine, helper};` | **no** |
 | Functions as values (`let cb = helper;`, `.map(helper)`) | **no** |
@@ -60,7 +63,10 @@ listed as not found, that is a known gap.
 | `#[derive(Debug)]` | **no** |
 
 The macro gap matters most in tests: calls inside `assert_eq!(…)` are not
-references.
+references. Items declared in a macro's `{ }` body
+(`pin_project! { pub struct Join<R, W> { … } }`) are read as definitions;
+items in other macro bodies (`lazy_static! { static ref X … }` inside a
+function, or in a `const _: () = { … };` block) are not.
 
 ## Python (`.py`, `.pyi`, `.pyw`)
 
