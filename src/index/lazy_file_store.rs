@@ -347,11 +347,33 @@ fn read_chunk_once(f: &mut std::fs::File, path: &Path, dst: &mut [u8]) -> Result
     }
 }
 
+/// How often a root's directory handle is checked against the root's path.
 #[cfg(unix)]
-fn match_root_fd(path: &Path, roots: &[(PathBuf, std::os::fd::OwnedFd)]) -> (u16, u16) {
+const ROOT_RECHECK_MS: u64 = 1000;
+
+/// An open directory handle for an indexed root, used to open the files
+/// under it with `openat`. A handle follows the directory, not the path: if
+/// the root is moved aside and a new folder put in its place, the handle
+/// still reads the old folder. So the path is re-checked (device and inode)
+/// at most once a second while it is in use, and on any `ENOENT`; once it
+/// names another directory, the handle is no longer used and files under
+/// that root are opened by their full path again.
+#[cfg(unix)]
+struct RootFd {
+    path: PathBuf,
+    fd: std::os::fd::OwnedFd,
+    dev: u64,
+    ino: u64,
+    stale: std::sync::atomic::AtomicBool,
+    /// Milliseconds since the store's `epoch` at the last check.
+    checked_ms: AtomicU64,
+}
+
+#[cfg(unix)]
+fn match_root_fd(path: &Path, roots: &[RootFd]) -> (u16, u16) {
     use std::os::unix::ffi::OsStrExt;
     let pb = path.as_os_str().as_bytes();
-    for (idx, (root, _)) in roots.iter().enumerate() {
+    for (idx, RootFd { path: root, .. }) in roots.iter().enumerate() {
         if idx >= u16::MAX as usize {
             break;
         }
@@ -394,7 +416,10 @@ pub struct LazyFileStore {
     /// Open directory FDs for registered roots so search reads can use
     /// `openat(root_fd, rel_path)` instead of walking absolute paths from `/`.
     #[cfg(unix)]
-    root_fds: Vec<(PathBuf, std::os::fd::OwnedFd)>,
+    root_fds: Vec<RootFd>,
+    /// Clock origin for [`RootFd::checked_ms`].
+    #[cfg(unix)]
+    epoch: std::time::Instant,
     /// Statistics: total bytes of content indexed (accumulated as files are added)
     total_content_bytes: AtomicU64,
 }
@@ -427,6 +452,8 @@ impl LazyFileStore {
             tombstoned: std::collections::HashSet::new(),
             #[cfg(unix)]
             root_fds: Vec::new(),
+            #[cfg(unix)]
+            epoch: std::time::Instant::now(),
             total_content_bytes: AtomicU64::new(0),
         }
     }
@@ -439,7 +466,7 @@ impl LazyFileStore {
             use std::ffi::CString;
             use std::os::fd::{FromRawFd, OwnedFd};
             use std::os::unix::ffi::OsStrExt;
-            if self.root_fds.iter().any(|(r, _)| r == root)
+            if self.root_fds.iter().any(|r| r.path == root)
                 || self.root_fds.len() >= u16::MAX as usize
             {
                 return;
@@ -459,8 +486,22 @@ impl LazyFileStore {
             }
             // SAFETY: `fd >= 0` is a freshly opened owned file descriptor.
             let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+            let Some(meta) = owned
+                .try_clone()
+                .ok()
+                .and_then(|dup| std::fs::File::from(dup).metadata().ok())
+            else {
+                return;
+            };
             let root_idx = self.root_fds.len() as u16;
-            self.root_fds.push((root.to_path_buf(), owned));
+            self.root_fds.push(RootFd {
+                path: root.to_path_buf(),
+                fd: owned,
+                dev: std::os::unix::fs::MetadataExt::dev(&meta),
+                ino: std::os::unix::fs::MetadataExt::ino(&meta),
+                stale: std::sync::atomic::AtomicBool::new(false),
+                checked_ms: AtomicU64::new(self.epoch.elapsed().as_millis() as u64),
+            });
             // Bind any already-registered files (e.g. after `load_index`) to this root.
             let mut rb = root.as_os_str().as_bytes();
             while rb.len() > 1 && rb[rb.len() - 1] == b'/' {
@@ -485,6 +526,38 @@ impl LazyFileStore {
         let _ = root;
     }
 
+    /// The directory handle for root `idx`, or `None` once the root's path
+    /// names another directory (see [`RootFd`]). `force` checks now.
+    #[cfg(unix)]
+    fn usable_root_fd(&self, idx: u16, force: bool) -> Option<&std::os::fd::OwnedFd> {
+        use std::os::unix::fs::MetadataExt;
+        use std::sync::atomic::Ordering::Relaxed;
+        let root = self.root_fds.get(idx as usize)?;
+        if root.stale.load(Relaxed) {
+            return None;
+        }
+        let now = self.epoch.elapsed().as_millis() as u64;
+        let last = root.checked_ms.load(Relaxed);
+        if (force || now.saturating_sub(last) >= ROOT_RECHECK_MS)
+            && root
+                .checked_ms
+                .compare_exchange(last, now, Relaxed, Relaxed)
+                .is_ok()
+        {
+            let same = std::fs::metadata(&root.path)
+                .is_ok_and(|m| m.dev() == root.dev && m.ino() == root.ino);
+            if !same {
+                root.stale.store(true, Relaxed);
+                warn!(
+                    root = %root.path.display(),
+                    "indexed root folder was replaced or removed; opening its files by full path"
+                );
+                return None;
+            }
+        }
+        Some(&root.fd)
+    }
+
     /// Open `file` using a root directory FD via `openat` when available.
     #[inline]
     fn open_file(&self, file: &LazyMappedFile) -> Result<std::fs::File> {
@@ -495,7 +568,7 @@ impl LazyFileStore {
             use std::os::unix::ffi::OsStrExt;
             let (root_idx, rel_off) = file.root_rel;
             if root_idx != u16::MAX {
-                if let Some((_, dir_fd)) = self.root_fds.get(root_idx as usize) {
+                if let Some(dir_fd) = self.usable_root_fd(root_idx, false) {
                     let bytes = file.path.as_os_str().as_bytes();
                     let rel = &bytes[rel_off as usize..];
                     if !rel.is_empty() && rel.len() < 512 {
@@ -518,10 +591,16 @@ impl LazyFileStore {
                             return Ok(unsafe { std::fs::File::from_raw_fd(fd) });
                         }
                         let err = std::io::Error::last_os_error();
-                        if matches!(
-                            err.raw_os_error(),
-                            Some(libc::ENOENT | libc::EACCES | libc::EISDIR)
-                        ) {
+                        // A missing file may mean the root folder itself was
+                        // replaced: check now rather than within a second.
+                        let root_replaced = err.raw_os_error() == Some(libc::ENOENT)
+                            && self.usable_root_fd(root_idx, true).is_none();
+                        if !root_replaced
+                            && matches!(
+                                err.raw_os_error(),
+                                Some(libc::ENOENT | libc::EACCES | libc::EISDIR)
+                            )
+                        {
                             return Err(err).with_context(|| {
                                 format!("Failed to read {}", file.path.display())
                             });
@@ -1093,6 +1172,46 @@ mod tests {
     use super::*;
     use std::io::Write;
     use tempfile::TempDir;
+
+    /// A root folder moved aside and replaced by a new one (a deploy-style
+    /// swap) must be read from its path, not through the old directory
+    /// handle; a removed root must not make its files unreadable.
+    #[cfg(unix)]
+    #[test]
+    fn test_replaced_root_is_read_by_path() {
+        let base = TempDir::new().unwrap();
+        let root = base.path().join("repo");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("a.txt"), "old content\n").unwrap();
+        let root = root.canonicalize().unwrap();
+        let mut store = LazyFileStore::new();
+        store.register_root(&root);
+        let id = store.register_file(root.join("a.txt"));
+        let read = |s: &LazyFileStore| s.with_str_hint(id, None, str::to_string).unwrap();
+        assert_eq!(read(&store), "old content\n");
+
+        std::fs::rename(&root, base.path().join("repo.old")).unwrap();
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("a.txt"), "new content\n").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(ROOT_RECHECK_MS + 100));
+        assert_eq!(read(&store), "new content\n");
+
+        // Removed and recreated: the ENOENT check catches it at once.
+        let mut store = LazyFileStore::new();
+        store.register_root(&root);
+        let id = store.register_file(root.join("a.txt"));
+        assert_eq!(
+            store.with_str_hint(id, None, str::to_string).unwrap(),
+            "new content\n"
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("a.txt"), "third\n").unwrap();
+        assert_eq!(
+            store.with_str_hint(id, None, str::to_string).unwrap(),
+            "third\n"
+        );
+    }
 
     #[test]
     fn test_lazy_mapped_file_new() {

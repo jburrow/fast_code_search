@@ -83,6 +83,15 @@ jobs:
         env:
           SEED: ${{ github.event_name == 'pull_request' && '1' || github.run_id }}
 
+      # Rust and Python symbols come from fcs's own single-pass parsers
+      # (src/symbols/rs_fast.rs, py_fast.rs). On the same corpora, they must
+      # find every definition the tree-sitter path finds, and must not stop
+      # early in a file (src/symbols/corpus_parity.rs).
+      - name: Symbol parsers against tree-sitter
+        run: cargo test --release --lib symbols::corpus_parity -- --ignored --nocapture
+        env:
+          FCS_PARITY_CORPUS: bench-corpus/tokio:bench-corpus/django
+
       # The same backtest on an index that got there another way: built by
       # the server's indexer, saved and loaded again as a restart does; and
       # filled by the watcher, file by file in random bursts. Plus regexes

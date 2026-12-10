@@ -31,10 +31,15 @@ flowchart TB
    cannot crash the process), transcoded if it is not UTF-8, and reduced
    to its set of lowercase trigrams. The mtime and size at read time are
    recorded for later staleness checks.
-3. **Symbols, in parallel.** tree-sitter parses the file with the
-   grammar's `tags.scm` query (plus supplements: Rust scoped and generic
-   calls and type mentions, TypeScript call sites) under a timeout and a
-   panic guard. Definitions become symbols; call sites and type mentions
+3. **Symbols, in parallel.** Rust and Python files go through fcs's own
+   single-pass parsers. Any other file, and a Rust or Python file those
+   parsers refuse (an unclosed string or bracket, or generics that run
+   into a `;` or `}`, as in some macro bodies), is parsed by tree-sitter
+   with the grammar's `tags.scm` query (plus supplements: Rust scoped and
+   generic calls and type mentions, TypeScript call sites) under a timeout
+   and a panic guard. The ripgrep backtest workflow checks that the
+   single-pass parsers find every definition tree-sitter finds on tokio
+   and Django. Definitions become symbols; call sites and type mentions
    become references; import statements are collected.
 4. **Merge, under the write lock.** Files are registered, postings
    inserted (in parallel: the posting lists are split into 64 shards by

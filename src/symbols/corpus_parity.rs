@@ -1,0 +1,113 @@
+//! The single-pass Rust and Python extractors (`rs_fast`, `py_fast`) against
+//! the tree-sitter path they replace, over real code. Run by the ripgrep
+//! backtest workflow on its pinned corpora:
+//!
+//! ```bash
+//! FCS_PARITY_CORPUS=bench-corpus/tokio:bench-corpus/django \
+//!   cargo test --release --lib symbols::corpus_parity -- --ignored
+//! ```
+//!
+//! It fails when the fast path loses a definition that tree-sitter finds
+//! (same name and line), or when it stops early in a file, which is how a
+//! derailed parse shows (the rest of the file's symbols missing). Kinds,
+//! spans and references are allowed to differ: the known differences are
+//! listed in `docs/book/src/reference/symbols.md`.
+
+use super::extractor::{Symbol, SymbolExtractor};
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+/// Definitions the fast path does not see, on purpose: items inside the
+/// body of a scoped macro that is not a `{ }` item list
+/// (`crate::loom::lazy_static! { static ref NEXT_ID ... }`).
+const KNOWN_MISSING: &[(&str, &str)] = &[("tokio/src/runtime/task/id.rs", "NEXT_ID")];
+
+fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        let Ok(ft) = e.file_type() else { continue };
+        if ft.is_dir() {
+            if p.file_name().is_some_and(|n| n != ".git") {
+                walk(&p, out);
+            }
+        } else if ft.is_file()
+            && matches!(
+                p.extension().and_then(|s| s.to_str()),
+                Some("rs" | "py" | "pyi" | "pyw")
+            )
+        {
+            out.push(p);
+        }
+    }
+}
+
+fn keys(v: &[Symbol]) -> BTreeSet<(String, usize)> {
+    v.iter().map(|s| (s.name.clone(), s.line)).collect()
+}
+
+#[test]
+#[ignore = "needs FCS_PARITY_CORPUS"]
+fn fast_extractors_lose_no_definitions() {
+    let Ok(roots) = std::env::var("FCS_PARITY_CORPUS") else {
+        panic!("set FCS_PARITY_CORPUS to a `:`-separated list of folders");
+    };
+    let mut files = Vec::new();
+    for root in roots.split(':').filter(|r| !r.is_empty()) {
+        walk(Path::new(root), &mut files);
+    }
+    files.sort();
+    assert!(!files.is_empty(), "no .rs/.py files under {roots}");
+    let (mut fast, mut fallback) = (0usize, 0usize);
+    let mut failures = Vec::new();
+    for f in &files {
+        let Ok(src) = std::fs::read_to_string(f) else {
+            continue;
+        };
+        let is_rust = f.extension().is_some_and(|e| e == "rs");
+        let res = if is_rust {
+            super::rs_fast::extract_rust_source(&src, true)
+        } else {
+            super::py_fast::extract_python_source(&src, true)
+        };
+        let Some((fast_syms, _, _)) = res else {
+            fallback += 1;
+            continue;
+        };
+        fast += 1;
+        let (ts_syms, _, _) = SymbolExtractor::new(f)
+            .extract_all_with_refs_tree_sitter(&src)
+            .expect("tree-sitter extraction");
+        let have = keys(&fast_syms);
+        let display = f.display().to_string();
+        let lost: Vec<_> = keys(&ts_syms)
+            .into_iter()
+            .filter(|k| !have.contains(k))
+            .filter(|(name, _)| {
+                !KNOWN_MISSING
+                    .iter()
+                    .any(|(suffix, n)| n == name && display.ends_with(suffix))
+            })
+            .collect();
+        if !lost.is_empty() {
+            failures.push(format!("{display}: {lost:?}"));
+        }
+    }
+    eprintln!(
+        "{} files: {fast} by the fast path, {fallback} by tree-sitter after a fast-path refusal",
+        files.len()
+    );
+    assert!(
+        failures.is_empty(),
+        "{} files lose definitions that tree-sitter finds:\n{}",
+        failures.len(),
+        failures
+            .iter()
+            .take(30)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+}
