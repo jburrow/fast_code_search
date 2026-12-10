@@ -375,7 +375,7 @@ fn lex_python(source: &str, out: &mut Vec<Tok>) -> Option<()> {
                 paren_depth = paren_depth.checked_sub(1)?;
                 i += 1;
                 push_tok!(TokKind::RBrace, start, i, line, col, line, col + 1);
-                scan_string_body(
+                let opened_interp = scan_string_body(
                     bytes,
                     &mut i,
                     &mut line,
@@ -387,6 +387,18 @@ fn lex_python(source: &str, out: &mut Vec<Tok>) -> Option<()> {
                     &mut fstr_stack,
                     &mut paren_depth,
                 )?;
+                if opened_interp {
+                    let ec = (i - line_start) as u32;
+                    push_tok!(
+                        TokKind::LBrace,
+                        i - 1,
+                        i,
+                        line,
+                        ec.saturating_sub(1),
+                        line,
+                        ec
+                    );
+                }
                 continue;
             } else if b == b'}' {
                 fstate.brace_depth -= 1;
@@ -420,7 +432,7 @@ fn lex_python(source: &str, out: &mut Vec<Tok>) -> Option<()> {
                     i = j + 1;
                     let ec = (i - line_start) as u32;
                     push_tok!(TokKind::RBrace, j, i, line, ec.saturating_sub(1), line, ec);
-                    scan_string_body(
+                    let opened_interp = scan_string_body(
                         bytes,
                         &mut i,
                         &mut line,
@@ -432,6 +444,18 @@ fn lex_python(source: &str, out: &mut Vec<Tok>) -> Option<()> {
                         &mut fstr_stack,
                         &mut paren_depth,
                     )?;
+                    if opened_interp {
+                        let ec = (i - line_start) as u32;
+                        push_tok!(
+                            TokKind::LBrace,
+                            i - 1,
+                            i,
+                            line,
+                            ec.saturating_sub(1),
+                            line,
+                            ec
+                        );
+                    }
                     continue;
                 }
             }
@@ -1038,12 +1062,16 @@ impl<'a> PyExtractor<'a> {
                 self.advance();
                 self.scan_expr_until_stmt_end(ExprCtx::Type);
             }
-            TokKind::Kw(PyKw::Return | PyKw::Yield) => {
+            TokKind::Kw(PyKw::Return) => {
+                self.advance();
+                self.scan_expr_until_stmt_end(ExprCtx::Value);
+            }
+            TokKind::Kw(PyKw::Yield) => {
                 self.advance();
                 if self.peek().kind == TokKind::Kw(PyKw::From) {
                     self.advance();
                 }
-                self.scan_expr_until_stmt_end(ExprCtx::Value);
+                self.scan_expr_until_stmt_end(ExprCtx::None);
             }
             TokKind::Kw(PyKw::If | PyKw::Elif | PyKw::While) => {
                 self.advance();
@@ -1194,7 +1222,7 @@ impl<'a> PyExtractor<'a> {
                 TokKind::Eq if depth == 1 => {
                     self.advance();
                     expect_param_name = false;
-                    self.scan_expr_until_delims(ExprCtx::Value, &[TokKind::Comma, TokKind::RParen]);
+                    self.scan_expr_until_delims(ExprCtx::None, &[TokKind::Comma, TokKind::RParen]);
                 }
                 _ => {
                     self.advance();
@@ -1626,11 +1654,13 @@ impl<'a> PyExtractor<'a> {
             return;
         }
 
-        // Annotated declaration without value: `x: Type`
+        // Annotated declaration without value: `x: Type` or `self.attr: Type`
         if let Some(colon_idx) = first_colon {
-            if colon_idx == stmt_start + 1 && self.toks[stmt_start].kind == TokKind::Ident {
-                let name = self.toks[stmt_start].text(self.src);
-                self.bind_name(name);
+            let has_lambda = self.toks[stmt_start..colon_idx]
+                .iter()
+                .any(|t| t.kind == TokKind::Kw(PyKw::Lambda));
+            if !has_lambda {
+                self.scan_assign_target(colon_idx);
                 self.pos = colon_idx + 1;
                 self.scan_range(stmt_end, ExprCtx::Type);
                 self.pos = stmt_end;
@@ -1670,7 +1700,7 @@ impl<'a> PyExtractor<'a> {
 
     fn scan_assign_target(&mut self, end: usize) {
         // Bind bare target identifiers; skip attribute refs on assignment target,
-        // still scan subscript expressions inside `a[idx] = ...`.
+        // still scan calls/subscripts/intermediate attributes inside LHS targets.
         while self.pos < end {
             let t = self.advance();
             match t.kind {
@@ -1680,10 +1710,12 @@ impl<'a> PyExtractor<'a> {
                     } else {
                         TokKind::Eof
                     };
-                    if next == TokKind::Dot || next == TokKind::LBracket {
-                        // `obj.attr = ...` or `arr[i] = ...`: `obj` is NOT bound!
-                        if next == TokKind::Dot
-                            && t.text(self.src)
+                    if matches!(next, TokKind::Dot | TokKind::LBracket | TokKind::LParen) {
+                        // `obj.attr = ...`, `arr[i] = ...`, `fn().attr = ...`: base is NOT bound!
+                        if next == TokKind::LParen {
+                            self.push_ref(t, RefKind::Call, false);
+                        } else if next == TokKind::LBracket
+                            || t.text(self.src)
                                 .as_bytes()
                                 .first()
                                 .is_some_and(u8::is_ascii_uppercase)
@@ -1695,17 +1727,21 @@ impl<'a> PyExtractor<'a> {
                                 self.advance();
                                 if self.pos < end && self.toks[self.pos].kind == TokKind::Ident {
                                     let attr = self.advance();
-                                    // Intermediate `.a.b = ...`: `.a` IS an attribute read,
-                                    // only the final `.b` is the assignment target.
                                     let after = if self.pos < end {
                                         self.toks[self.pos].kind
                                     } else {
                                         TokKind::Eof
                                     };
-                                    if after == TokKind::Dot || after == TokKind::LBracket {
+                                    if after == TokKind::LParen {
+                                        self.push_ref(attr, RefKind::Call, true);
+                                    } else if after == TokKind::Dot || after == TokKind::LBracket {
+                                        // Intermediate `.a.b = ...` or `.a[k] = ...`: `.a` IS an attribute read.
                                         self.push_ref(attr, RefKind::Attribute, true);
                                     }
                                 }
+                            } else if self.toks[self.pos].kind == TokKind::LParen {
+                                self.advance();
+                                self.scan_arg_list(false);
                             } else if self.toks[self.pos].kind == TokKind::LBracket {
                                 self.advance();
                                 self.scan_bracket_or_comp(TokKind::RBracket, ExprCtx::Type);
@@ -1826,8 +1862,17 @@ impl<'a> PyExtractor<'a> {
                 self.scan_bracket_or_comp(TokKind::RBracket, ExprCtx::Value);
             }
             TokKind::LBrace => {
+                let is_finterp = self.pos > 0
+                    && matches!(self.toks[self.pos - 1].kind, TokKind::Str | TokKind::RBrace);
                 self.advance();
-                self.scan_bracket_or_comp(TokKind::RBrace, ExprCtx::Value);
+                self.scan_bracket_or_comp(
+                    TokKind::RBrace,
+                    if is_finterp {
+                        ExprCtx::None
+                    } else {
+                        ExprCtx::Value
+                    },
+                );
             }
             TokKind::Ident => {
                 self.advance();
@@ -1874,8 +1919,12 @@ impl<'a> PyExtractor<'a> {
                 }
 
                 // Bare identifier: decide kind from surrounding operator or context.
-                let kind = if matches!(next, TokKind::BinOp | TokKind::Star) || self.prev_is_binop()
-                {
+                let is_unary_not = self.pos >= 2
+                    && self.toks[self.pos - 2].kind == TokKind::Kw(PyKw::Not)
+                    && !(self.pos >= 3 && self.toks[self.pos - 3].kind == TokKind::Kw(PyKw::Is));
+                let kind = if is_unary_not {
+                    None
+                } else if matches!(next, TokKind::BinOp | TokKind::Star) || self.prev_is_binop() {
                     Some(RefKind::Type)
                 } else if matches!(
                     next,
@@ -1927,7 +1976,22 @@ impl<'a> PyExtractor<'a> {
         if self.pos < 2 {
             return false;
         }
-        matches!(self.toks[self.pos - 2].kind, TokKind::BinOp | TokKind::Star)
+        match self.toks[self.pos - 2].kind {
+            TokKind::BinOp => true,
+            // Distinguish binary `a * b` from unary splat `f(*args)` / `[*xs]`.
+            TokKind::Star => {
+                self.pos >= 3
+                    && matches!(
+                        self.toks[self.pos - 3].kind,
+                        TokKind::Ident
+                            | TokKind::Num
+                            | TokKind::Str
+                            | TokKind::RParen
+                            | TokKind::RBracket
+                    )
+            }
+            _ => false,
+        }
     }
 
     #[inline]
@@ -1935,13 +1999,48 @@ impl<'a> PyExtractor<'a> {
         if self.pos < 2 {
             return false;
         }
-        matches!(
-            self.toks[self.pos - 2].kind,
-            TokKind::CmpOp
-                | TokKind::Kw(
-                    PyKw::And | PyKw::Or | PyKw::Is | PyKw::In | PyKw::Not | PyKw::If | PyKw::Else
-                )
-        )
+        match self.toks[self.pos - 2].kind {
+            TokKind::CmpOp | TokKind::Kw(PyKw::And | PyKw::Or | PyKw::Is | PyKw::Else) => true,
+            TokKind::Kw(PyKw::Not) => {
+                // `is not X` is a comparison operator; unary `not X` is not.
+                self.pos >= 3 && self.toks[self.pos - 3].kind == TokKind::Kw(PyKw::Is)
+            }
+            TokKind::Kw(PyKw::If) => {
+                // `if` is only a Value operator in a ternary `a if cond else b`,
+                // never at the start of an `if cond:` statement.
+                self.pos >= 3
+                    && !matches!(
+                        self.toks[self.pos - 3].kind,
+                        TokKind::Newline | TokKind::Indent | TokKind::Dedent | TokKind::Semi
+                    )
+            }
+            TokKind::Kw(PyKw::In) => {
+                // `in` is a comparison operator (`x in xs`), NOT a `for x in xs:` header.
+                let mut i = self.pos - 2;
+                let mut depth = 0u32;
+                while i > 0 {
+                    i -= 1;
+                    match self.toks[i].kind {
+                        TokKind::RParen | TokKind::RBracket | TokKind::RBrace => depth += 1,
+                        TokKind::LParen | TokKind::LBracket | TokKind::LBrace => {
+                            if depth == 0 {
+                                return true;
+                            }
+                            depth -= 1;
+                        }
+                        TokKind::Newline | TokKind::Indent | TokKind::Dedent | TokKind::Semi
+                            if depth == 0 =>
+                        {
+                            return true;
+                        }
+                        TokKind::Kw(PyKw::For) if depth == 0 => return false,
+                        _ => {}
+                    }
+                }
+                true
+            }
+            _ => false,
+        }
     }
 
     fn scan_postfix_chain(&mut self, limit: usize) {
@@ -1987,6 +2086,35 @@ impl<'a> PyExtractor<'a> {
     }
 
     fn scan_arg_list(&mut self, is_class_bases: bool) {
+        if !is_class_bases {
+            // Single-argument generator expression `f(expr for x in iter)`:
+            // bind comprehension targets before scanning the element expression.
+            let mut idx = self.pos;
+            let mut depth = 0u32;
+            let mut has_gen_for = false;
+            while idx < self.toks.len() {
+                let k = self.toks[idx].kind;
+                if k == TokKind::Eof || (depth == 0 && k == TokKind::RParen) {
+                    break;
+                }
+                match k {
+                    TokKind::LParen | TokKind::LBracket | TokKind::LBrace => depth += 1,
+                    TokKind::RParen | TokKind::RBracket | TokKind::RBrace => {
+                        depth = depth.saturating_sub(1);
+                    }
+                    TokKind::Kw(PyKw::For) if depth == 0 => {
+                        has_gen_for = true;
+                        break;
+                    }
+                    _ => {}
+                }
+                idx += 1;
+            }
+            if has_gen_for {
+                self.scan_bracket_or_comp(TokKind::RParen, ExprCtx::Value);
+                return;
+            }
+        }
         let base_ctx = if is_class_bases {
             ExprCtx::ClassBase
         } else {
@@ -2086,8 +2214,10 @@ impl<'a> PyExtractor<'a> {
         // Scan contents, skipping `for <target> in` target tokens so targets
         // aren't emitted as references.
         let is_dict = close == TokKind::RBrace;
+        let mut cur_ctx = elem_ctx;
         while self.pos < end {
             if opened_comp && self.peek().kind == TokKind::Kw(PyKw::For) {
+                cur_ctx = ExprCtx::None;
                 self.advance();
                 let mut d = 0u32;
                 while self.pos < end {
@@ -2113,7 +2243,7 @@ impl<'a> PyExtractor<'a> {
                 );
                 continue;
             }
-            self.scan_one_expr_piece_bounded(elem_ctx, end);
+            self.scan_one_expr_piece_bounded(cur_ctx, end);
         }
         self.pos = end;
         if self.peek().kind == close {
@@ -2260,5 +2390,38 @@ def helper(arg):
         assert!(extract_python_source("def broken(a, b:\n    pass\n", true).is_none());
         // Unclosed triple-quoted string.
         assert!(extract_python_source("x = \"\"\"unterminated", true).is_none());
+    }
+
+    #[test]
+    fn test_py_fast_fstring_and_edge_refs_parity_with_tree_sitter() {
+        let src = r#"
+class Handler:
+    def log_exception(self, ctx, exc_info, default=UNSET):
+        self.last_eta: float
+        self.logger.error(
+            f"Exception on {ctx.request.path} [{ctx.request.method}]",
+            exc_info=exc_info,
+        )
+        session["user_id"] = ctx.user["id"]
+        click.get_current_context().meta[LANG_KEY] = default
+        if default is not UNSET:
+            msg = ", ".join(repr(x) for x in items)
+            if not current_app or current_app.ready():
+                return msg
+        yield default
+"#;
+        let (fast_syms, fast_imps, fast_refs) =
+            extract_python_source(src, true).expect("valid Python should take fast path");
+        let extractor = crate::symbols::SymbolExtractor::new(std::path::Path::new("edge.py"));
+        let (ts_syms, ts_imps, ts_refs) = extractor.extract_all_with_refs_tree_sitter(src).unwrap();
+
+        let sym_keys = |v: &[Symbol]| -> Vec<_> {
+            v.iter()
+                .map(|s| (s.name.clone(), s.symbol_type, s.line, s.container.clone()))
+                .collect()
+        };
+        assert_eq!(sym_keys(&fast_syms), sym_keys(&ts_syms));
+        assert_eq!(fast_imps.len(), ts_imps.len());
+        assert_eq!(fast_refs, ts_refs);
     }
 }
