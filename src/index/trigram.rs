@@ -67,7 +67,9 @@ pub fn extract_unique_trigrams(text: &str) -> FxHashSet<Trigram> {
 /// Extract unique trigrams from `text` into a `Vec` (without constructing a hash set).
 #[inline]
 pub fn extract_unique_trigrams_vec(text: &str) -> Vec<Trigram> {
-    unique_trigrams_vec_slices(&[(text.as_bytes(), false)])
+    let bytes = text.as_bytes();
+    let all_ascii = crate::index::lazy_file_store::is_ascii_fast(bytes);
+    unique_trigrams_vec_slices(&[(bytes, false)], all_ascii)
 }
 
 /// Unique trigrams of `text` **case-folded the way the index expects**
@@ -83,77 +85,217 @@ pub fn extract_unique_trigrams_lowercase(text: &str) -> FxHashSet<Trigram> {
     set
 }
 
+/// Unique case-folded trigrams for a `(stem, content)` pair when the caller
+/// already verified whether `content` is pure ASCII (avoids re-scanning
+/// `content` during indexing).
+#[inline]
+pub(crate) fn extract_unique_trigrams_lowercase_pair(
+    stem: &str,
+    content: &str,
+    content_is_ascii: bool,
+) -> Vec<Trigram> {
+    let stem_ascii =
+        stem.len() < 3 || crate::index::lazy_file_store::is_ascii_fast(stem.as_bytes());
+    if stem_ascii && content_is_ascii {
+        return unique_trigrams_vec_slices(
+            &[(stem.as_bytes(), true), (content.as_bytes(), true)],
+            true,
+        );
+    }
+    let stem_folded = if stem.len() < 3 || stem_ascii {
+        Cow::Borrowed(stem)
+    } else {
+        crate::search::fold::fold_str(stem)
+    };
+    let content_folded = if content.len() < 3 || content_is_ascii {
+        Cow::Borrowed(content)
+    } else {
+        crate::search::fold::fold_str(content)
+    };
+    let all_ascii = (stem.len() < 3 || stem_ascii) && (content.len() < 3 || content_is_ascii);
+    unique_trigrams_vec_slices(
+        &[
+            (stem_folded.as_bytes(), stem_ascii),
+            (content_folded.as_bytes(), content_is_ascii),
+        ],
+        all_ascii,
+    )
+}
+
 /// Unique case-folded trigrams across one or more texts (e.g. filename stem
 /// and file content) deduplicated in a single bitset pass, returned directly
 /// as a dense `Vec` without allocating an intermediate `FxHashSet`.
 pub fn extract_unique_trigrams_lowercase_vec(texts: &[&str]) -> Vec<Trigram> {
-    let mut owned: Vec<Cow<'_, str>> = Vec::with_capacity(texts.len());
-    let mut slices: Vec<(&[u8], bool)> = Vec::with_capacity(texts.len());
-    for &t in texts {
-        if t.len() < 3 {
-            continue;
+    match texts {
+        [] => Vec::new(),
+        [t] => {
+            if t.len() < 3 {
+                return Vec::new();
+            }
+            if crate::index::lazy_file_store::is_ascii_fast(t.as_bytes()) {
+                unique_trigrams_vec_slices(&[(t.as_bytes(), true)], true)
+            } else {
+                let folded = crate::search::fold::fold_str(t);
+                unique_trigrams_vec_slices(&[(folded.as_bytes(), false)], false)
+            }
         }
-        if t.is_ascii() {
-            owned.push(Cow::Borrowed(t));
-        } else {
-            owned.push(crate::search::fold::fold_str(t));
+        [a, b] => {
+            let b_ascii = b.len() < 3 || crate::index::lazy_file_store::is_ascii_fast(b.as_bytes());
+            extract_unique_trigrams_lowercase_pair(a, b, b_ascii)
+        }
+        _ => {
+            let mut owned: Vec<(Cow<'_, str>, bool)> = Vec::with_capacity(texts.len());
+            let mut all_ascii = true;
+            for &t in texts {
+                if t.len() < 3 {
+                    continue;
+                }
+                if crate::index::lazy_file_store::is_ascii_fast(t.as_bytes()) {
+                    owned.push((Cow::Borrowed(t), true));
+                } else {
+                    all_ascii = false;
+                    owned.push((crate::search::fold::fold_str(t), false));
+                }
+            }
+            let slices: Vec<(&[u8], bool)> = owned
+                .iter()
+                .map(|(cow, ascii)| (cow.as_bytes(), *ascii))
+                .collect();
+            unique_trigrams_vec_slices(&slices, all_ascii)
         }
     }
-    for (t, orig) in owned
-        .iter()
-        .zip(texts.iter().copied().filter(|t| t.len() >= 3))
-    {
-        slices.push((t.as_bytes(), orig.is_ascii()));
-    }
-    unique_trigrams_vec_slices(&slices)
 }
 
+/// ASCII lowercase lookup table: 1 `movzx` instead of range-check + conditional add.
+const ASCII_LOWER: [u8; 256] = {
+    let mut t = [0u8; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        t[i] = if i >= b'A' as usize && i <= b'Z' as usize {
+            (i as u8) | 0x20
+        } else {
+            i as u8
+        };
+        i += 1;
+    }
+    t
+};
+
+const ASCII_BITSET_WORDS: usize = (1usize << 21) / 64;
 const BITSET_WORDS: usize = (1usize << 24) / 64;
 
-// 2^24 bits (2 MiB) per thread: one bit per possible trigram. Deduping
-// through a bitset costs one test-and-set per byte instead of a hash
-// insert per byte; only the bits actually set are cleared afterwards, so a
-// small file pays only for its own trigrams. Fixed-length boxed array lets
-// LLVM prove `key >> 6 < BITSET_WORDS` with no bounds checks.
+// 2^21 bits (256 KiB) per thread for pure-ASCII inputs (7 bits per byte):
+// fits inside L2 cache, avoiding L2/L3 random-access misses on every byte.
+// 2^24 bits (2 MiB) per thread is only touched for non-ASCII inputs.
 thread_local! {
+    static ASCII_TRIGRAM_BITSET: std::cell::RefCell<Box<[u64; ASCII_BITSET_WORDS]>> =
+        std::cell::RefCell::new(vec![0u64; ASCII_BITSET_WORDS].into_boxed_slice().try_into().unwrap());
     static TRIGRAM_BITSET: std::cell::RefCell<Box<[u64; BITSET_WORDS]>> =
         std::cell::RefCell::new(vec![0u64; BITSET_WORDS].into_boxed_slice().try_into().unwrap());
 }
 
 #[inline]
-fn unique_trigrams_vec_slices(slices: &[(&[u8], bool)]) -> Vec<Trigram> {
+fn unique_trigrams_vec_slices(slices: &[(&[u8], bool)], all_ascii: bool) -> Vec<Trigram> {
     let total_len: usize = slices.iter().map(|(b, _)| b.len().saturating_sub(2)).sum();
     if total_len == 0 {
         return Vec::new();
     }
     // Small inputs (e.g., search queries and tiny files): avoid touching cold
-    // pages of the 2 MiB thread-local bitset.
+    // pages of the thread-local bitset.
     if total_len <= 32 {
         let mut unique = Vec::with_capacity(total_len);
         for &(bytes, ascii_fold) in slices {
             if bytes.len() < 3 {
                 continue;
             }
-            let fold = |b: u8| {
-                if ascii_fold {
-                    b.to_ascii_lowercase()
-                } else {
-                    b
+            if ascii_fold {
+                let mut b0 = ASCII_LOWER[bytes[0] as usize];
+                let mut b1 = ASCII_LOWER[bytes[1] as usize];
+                for &raw in &bytes[2..] {
+                    let b2 = ASCII_LOWER[raw as usize];
+                    let t = Trigram([b0, b1, b2]);
+                    if !unique.contains(&t) {
+                        unique.push(t);
+                    }
+                    b0 = b1;
+                    b1 = b2;
                 }
-            };
-            let mut b0 = fold(bytes[0]);
-            let mut b1 = fold(bytes[1]);
-            for &raw in &bytes[2..] {
-                let b2 = fold(raw);
-                let t = Trigram([b0, b1, b2]);
-                if !unique.contains(&t) {
-                    unique.push(t);
+            } else {
+                let mut b0 = bytes[0];
+                let mut b1 = bytes[1];
+                for &b2 in &bytes[2..] {
+                    let t = Trigram([b0, b1, b2]);
+                    if !unique.contains(&t) {
+                        unique.push(t);
+                    }
+                    b0 = b1;
+                    b1 = b2;
                 }
-                b0 = b1;
-                b1 = b2;
             }
         }
         return unique;
+    }
+    if all_ascii {
+        return ASCII_TRIGRAM_BITSET.with(|cell| {
+            let mut bits = cell.borrow_mut();
+            let bits: &mut [u64; ASCII_BITSET_WORDS] = &mut bits;
+            let mut unique: Vec<Trigram> =
+                Vec::with_capacity(total_len.min(MAX_INITIAL_TRIGRAM_CAPACITY));
+            for &(bytes, ascii_fold) in slices {
+                if bytes.len() < 3 {
+                    continue;
+                }
+                if ascii_fold {
+                    let mut b0 = ASCII_LOWER[bytes[0] as usize];
+                    let mut b1 = ASCII_LOWER[bytes[1] as usize];
+                    let mut key = (((b0 & 0x7F) as usize) << 7) | ((b1 & 0x7F) as usize);
+                    for &raw in &bytes[2..] {
+                        let b2 = ASCII_LOWER[raw as usize];
+                        key = ((key & 0x3FFF) << 7) | ((b2 & 0x7F) as usize);
+                        let word = key >> 6;
+                        let bit = 1u64 << (key & 63);
+                        // SAFETY: `key <= 0x1F_FFFF`, so `word < ASCII_BITSET_WORDS` (32768).
+                        let slot = unsafe { bits.get_unchecked_mut(word) };
+                        if *slot & bit == 0 {
+                            *slot |= bit;
+                            unique.push(Trigram([b0, b1, b2]));
+                        }
+                        b0 = b1;
+                        b1 = b2;
+                    }
+                } else {
+                    let mut b0 = bytes[0];
+                    let mut b1 = bytes[1];
+                    let mut key = (((b0 & 0x7F) as usize) << 7) | ((b1 & 0x7F) as usize);
+                    for &b2 in &bytes[2..] {
+                        key = ((key & 0x3FFF) << 7) | ((b2 & 0x7F) as usize);
+                        let word = key >> 6;
+                        let bit = 1u64 << (key & 63);
+                        // SAFETY: `key <= 0x1F_FFFF`, so `word < ASCII_BITSET_WORDS` (32768).
+                        let slot = unsafe { bits.get_unchecked_mut(word) };
+                        if *slot & bit == 0 {
+                            *slot |= bit;
+                            unique.push(Trigram([b0, b1, b2]));
+                        }
+                        b0 = b1;
+                        b1 = b2;
+                    }
+                }
+            }
+            // Zero every touched 64-bit word directly (all bits in `bits` start
+            // at 0, so clearing the whole word avoids read-modify-write + shifts).
+            for t in &unique {
+                let word = ((((t.0[0] & 0x7F) as usize) << 14)
+                    | (((t.0[1] & 0x7F) as usize) << 7)
+                    | ((t.0[2] & 0x7F) as usize))
+                    >> 6;
+                // SAFETY: masked to 21 bits, so `word < ASCII_BITSET_WORDS`.
+                unsafe {
+                    *bits.get_unchecked_mut(word) = 0;
+                }
+            }
+            unique
+        });
     }
     TRIGRAM_BITSET.with(|cell| {
         let mut bits = cell.borrow_mut();
@@ -165,14 +307,16 @@ fn unique_trigrams_vec_slices(slices: &[(&[u8], bool)]) -> Vec<Trigram> {
                 continue;
             }
             if ascii_fold {
-                let mut b0 = bytes[0].to_ascii_lowercase();
-                let mut b1 = bytes[1].to_ascii_lowercase();
+                let mut b0 = ASCII_LOWER[bytes[0] as usize];
+                let mut b1 = ASCII_LOWER[bytes[1] as usize];
+                let mut key = ((b0 as usize) << 8) | (b1 as usize);
                 for &raw in &bytes[2..] {
-                    let b2 = raw.to_ascii_lowercase();
-                    let key = ((b0 as usize) << 16) | ((b1 as usize) << 8) | b2 as usize;
+                    let b2 = ASCII_LOWER[raw as usize];
+                    key = ((key & 0xFFFF) << 8) | (b2 as usize);
                     let word = key >> 6;
                     let bit = 1u64 << (key & 63);
-                    let slot = &mut bits[word];
+                    // SAFETY: `key <= 0xFF_FFFF`, so `word < BITSET_WORDS`.
+                    let slot = unsafe { bits.get_unchecked_mut(word) };
                     if *slot & bit == 0 {
                         *slot |= bit;
                         unique.push(Trigram([b0, b1, b2]));
@@ -183,11 +327,13 @@ fn unique_trigrams_vec_slices(slices: &[(&[u8], bool)]) -> Vec<Trigram> {
             } else {
                 let mut b0 = bytes[0];
                 let mut b1 = bytes[1];
+                let mut key = ((b0 as usize) << 8) | (b1 as usize);
                 for &b2 in &bytes[2..] {
-                    let key = ((b0 as usize) << 16) | ((b1 as usize) << 8) | b2 as usize;
+                    key = ((key & 0xFFFF) << 8) | (b2 as usize);
                     let word = key >> 6;
                     let bit = 1u64 << (key & 63);
-                    let slot = &mut bits[word];
+                    // SAFETY: `key <= 0xFF_FFFF`, so `word < BITSET_WORDS`.
+                    let slot = unsafe { bits.get_unchecked_mut(word) };
                     if *slot & bit == 0 {
                         *slot |= bit;
                         unique.push(Trigram([b0, b1, b2]));
@@ -197,10 +343,14 @@ fn unique_trigrams_vec_slices(slices: &[(&[u8], bool)]) -> Vec<Trigram> {
                 }
             }
         }
-        // Reset only what we touched.
+        // Reset only touched words.
         for t in &unique {
-            let key = ((t.0[0] as usize) << 16) | ((t.0[1] as usize) << 8) | t.0[2] as usize;
-            bits[key >> 6] &= !(1u64 << (key & 63));
+            let word =
+                (((t.0[0] as usize) << 16) | ((t.0[1] as usize) << 8) | (t.0[2] as usize)) >> 6;
+            // SAFETY: 24-bit key, so `word < BITSET_WORDS`.
+            unsafe {
+                *bits.get_unchecked_mut(word) = 0;
+            }
         }
         unique
     })
@@ -236,6 +386,10 @@ pub struct TrigramIndex {
     // faster than std HashMap for small keys like Trigram. With a base,
     // only the documents indexed since it was written.
     shards: Vec<FxHashMap<Trigram, RoaringBitmap>>,
+    // Superset of document IDs currently present in `shards`. Lets incremental
+    // `remove_document` / `remove_documents` skip scanning heap shards in O(1)
+    // when a modified file only lives in the mapped `base`.
+    shard_docs: RoaringBitmap,
     // Every document added and not removed, whether or not it has any
     // trigram: the candidates for a query with no trigram of its own (a
     // short query, a regex with no literal). It used to be the union of the
@@ -279,6 +433,7 @@ impl Default for TrigramIndex {
     fn default() -> Self {
         Self {
             shards: (0..SHARDS).map(|_| FxHashMap::default()).collect(),
+            shard_docs: RoaringBitmap::new(),
             all_docs: RoaringBitmap::new(),
             base: RwLock::new(None),
             shards_in_base: AtomicBool::new(false),
@@ -296,6 +451,7 @@ impl TrigramIndex {
             .map(|m| h::map(m) + m.values().map(h::bitmap).sum::<u64>())
             .sum::<u64>()
             + h::vec(&self.shards)
+            + h::bitmap(&self.shard_docs)
             + h::bitmap(&self.all_docs)
             + self
                 .base()
@@ -373,6 +529,7 @@ impl TrigramIndex {
                 .map(std::mem::take)
                 .filter(|m| !m.is_empty())
                 .collect();
+            self.shard_docs.clear();
             if old.len() > 1 {
                 old.into_par_iter().for_each(drop);
             }
@@ -384,6 +541,13 @@ impl TrigramIndex {
         self.shards.iter().all(FxHashMap::is_empty)
     }
 
+    #[inline]
+    fn insert_id(bm: &mut RoaringBitmap, id: u32) {
+        if bm.try_push(id).is_err() {
+            bm.insert(id);
+        }
+    }
+
     fn list_mut(&mut self, trigram: Trigram) -> &mut RoaringBitmap {
         self.shards[shard_of(&trigram)].entry(trigram).or_default()
     }
@@ -392,10 +556,15 @@ impl TrigramIndex {
     pub fn add_document(&mut self, doc_id: u32, content: &str) {
         self.settle();
         self.void([doc_id]);
-        for trigram in extract_unique_trigrams_vec(content) {
-            self.list_mut(trigram).insert(doc_id);
+        let trigrams = extract_unique_trigrams_vec(content);
+        if !trigrams.is_empty() {
+            for trigram in trigrams {
+                let bm = self.list_mut(trigram);
+                Self::insert_id(bm, doc_id);
+            }
+            Self::insert_id(&mut self.shard_docs, doc_id);
         }
-        self.all_docs.insert(doc_id);
+        Self::insert_id(&mut self.all_docs, doc_id);
     }
 
     /// Add a document using pre-computed trigrams (for parallel indexing)
@@ -406,10 +575,16 @@ impl TrigramIndex {
     ) {
         self.settle();
         self.void([doc_id]);
+        let mut any = false;
         for trigram in trigrams {
-            self.list_mut(trigram).insert(doc_id);
+            any = true;
+            let bm = self.list_mut(trigram);
+            Self::insert_id(bm, doc_id);
         }
-        self.all_docs.insert(doc_id);
+        if any {
+            Self::insert_id(&mut self.shard_docs, doc_id);
+        }
+        Self::insert_id(&mut self.all_docs, doc_id);
     }
 
     /// Add many documents at once, in parallel: each document's trigrams
@@ -431,17 +606,27 @@ impl TrigramIndex {
         // A few chunks per thread, so a chunk of large files doesn't hold
         // up the rest. Chunks keep documents in order, so each list gets
         // its ids in the order given (ascending for new files: the fast
-        // append path of a roaring insert).
+        // append path of `RoaringBitmap::push`).
         let chunk = docs.len().div_ceil(rayon::current_num_threads() * 4).max(1);
-        let buckets: Vec<Vec<Vec<(Trigram, u32)>>> = docs
+        let buckets: Vec<Vec<Vec<u64>>> = docs
             .par_chunks(chunk)
             .map(|chunk| {
-                let mut buckets: Vec<Vec<(Trigram, u32)>> =
-                    (0..SHARDS).map(|_| Vec::with_capacity(64)).collect();
+                let est_total: usize = chunk
+                    .iter()
+                    .map(|(_, trigrams)| trigrams.into_iter().size_hint().0)
+                    .sum();
+                let per_shard = (est_total / SHARDS).saturating_add(16).max(64);
+                let mut buckets: Vec<Vec<u64>> =
+                    (0..SHARDS).map(|_| Vec::with_capacity(per_shard)).collect();
                 for (id, trigrams) in chunk {
-                    let id = *id;
+                    let id = *id as u64;
                     for &t in trigrams {
-                        buckets[shard_of(&t)].push((t, id));
+                        let b = t.0;
+                        let packed = ((b[0] as u64) << 48)
+                            | ((b[1] as u64) << 40)
+                            | ((b[2] as u64) << 32)
+                            | id;
+                        buckets[shard_of(&t)].push(packed);
                     }
                 }
                 buckets
@@ -451,14 +636,78 @@ impl TrigramIndex {
             .par_iter_mut()
             .enumerate()
             .for_each(|(shard, map)| {
-                for chunk in &buckets {
-                    for &(t, id) in &chunk[shard] {
-                        map.entry(t).or_default().insert(id);
-                    }
+                let total: usize = buckets.iter().map(|c| c[shard].len()).sum();
+                if total == 0 {
+                    return;
                 }
+                if total < 128 {
+                    for chunk in &buckets {
+                        for &packed in &chunk[shard] {
+                            let key = packed >> 32;
+                            let t = Trigram([(key >> 16) as u8, (key >> 8) as u8, key as u8]);
+                            let bm = map.entry(t).or_default();
+                            Self::insert_id(bm, packed as u32);
+                        }
+                    }
+                    return;
+                }
+                thread_local! {
+                    static SORT_BUF: std::cell::RefCell<Vec<u64>> =
+                        const { std::cell::RefCell::new(Vec::new()) };
+                }
+                SORT_BUF.with(|cell| {
+                    let mut buf = cell.borrow_mut();
+                    buf.clear();
+                    buf.reserve(total);
+                    for chunk in &buckets {
+                        buf.extend_from_slice(&chunk[shard]);
+                    }
+                    buf.sort_unstable();
+                    let n = buf.len();
+                    let mut i = 0;
+                    while i < n {
+                        let key = buf[i] >> 32;
+                        let t = Trigram([(key >> 16) as u8, (key >> 8) as u8, key as u8]);
+                        let start = i;
+                        i += 1;
+                        while i < n && (buf[i] >> 32) == key {
+                            i += 1;
+                        }
+                        if i - start == 1 {
+                            let bm = map.entry(t).or_default();
+                            Self::insert_id(bm, buf[start] as u32);
+                        } else {
+                            let run = &buf[start..i];
+                            match map.entry(t) {
+                                std::collections::hash_map::Entry::Vacant(e) => {
+                                    if let Ok(bm) = RoaringBitmap::from_sorted_iter(
+                                        run.iter().map(|&p| p as u32),
+                                    ) {
+                                        e.insert(bm);
+                                    } else {
+                                        let mut bm = RoaringBitmap::new();
+                                        bm.extend(run.iter().map(|&p| p as u32));
+                                        e.insert(bm);
+                                    }
+                                }
+                                std::collections::hash_map::Entry::Occupied(mut e) => {
+                                    let bm = e.get_mut();
+                                    if bm.append(run.iter().map(|&p| p as u32)).is_err() {
+                                        bm.extend(run.iter().map(|&p| p as u32));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if buf.capacity() > 16_384 {
+                        buf.clear();
+                        buf.shrink_to(16_384);
+                    }
+                });
             });
         for (id, _) in docs {
-            self.all_docs.insert(*id);
+            Self::insert_id(&mut self.shard_docs, *id);
+            Self::insert_id(&mut self.all_docs, *id);
         }
     }
 
@@ -475,9 +724,9 @@ impl TrigramIndex {
         use rayon::prelude::*;
         self.settle();
         self.void([doc_id]);
-        if !self.shards_empty() {
+        if self.shard_docs.remove(doc_id) && !self.shards_empty() {
             let total_lists: usize = self.shards.iter().map(FxHashMap::len).sum();
-            if total_lists < 2048 {
+            if total_lists < 16_384 {
                 for map in &mut self.shards {
                     for docs in map.values_mut() {
                         if docs.contains(doc_id) {
@@ -518,9 +767,10 @@ impl TrigramIndex {
             }
             return;
         }
-        if !self.shards_empty() {
+        if !self.shard_docs.is_disjoint(doomed) && !self.shards_empty() {
+            self.shard_docs -= doomed;
             let total_lists: usize = self.shards.iter().map(FxHashMap::len).sum();
-            if total_lists < 2048 {
+            if total_lists < 16_384 {
                 for map in &mut self.shards {
                     for docs in map.values_mut() {
                         if docs.intersection_len(doomed) > 0 {
@@ -580,14 +830,71 @@ impl TrigramIndex {
 
     /// Search for documents containing all trigrams from the query
     pub fn search(&self, query: &str) -> RoaringBitmap {
-        let unique_trigrams = extract_unique_trigrams_vec(query);
-
-        if unique_trigrams.is_empty() {
+        let bytes = query.as_bytes();
+        if bytes.len() < 3 {
             return RoaringBitmap::new();
         }
 
         let base = self.base();
         let base_ref = base.as_deref();
+
+        // Zero-allocation fast path for queries up to 34 bytes (<= 32 trigrams):
+        // probe shards directly on the stack and exit on the first missing trigram
+        // without touching the trigram dedup bitset or allocating any `Vec`.
+        if bytes.len() <= 34 {
+            let mut seen = [Trigram([0, 0, 0]); 32];
+            let mut count = 0usize;
+            if let Some(base_ref) = base_ref {
+                let mut lookups = [(0u64, None, None); 32];
+                for w in bytes.windows(3) {
+                    let t = Trigram([w[0], w[1], w[2]]);
+                    if seen[..count].contains(&t) {
+                        continue;
+                    }
+                    let heap = self.shards[shard_of(&t)].get(&t);
+                    let mapped = base_ref.postings.find(t);
+                    if heap.is_none() && mapped.is_none() {
+                        return RoaringBitmap::new();
+                    }
+                    let est =
+                        mapped.map_or(0, |e| u64::from(e.len)) + heap.map_or(0, RoaringBitmap::len);
+                    seen[count] = t;
+                    lookups[count] = (est, mapped, heap);
+                    count += 1;
+                }
+                return Self::intersect_mapped(base_ref, &mut lookups[..count]);
+            } else {
+                let mut bitmaps: [Option<&RoaringBitmap>; 32] = [None; 32];
+                for w in bytes.windows(3) {
+                    let t = Trigram([w[0], w[1], w[2]]);
+                    if seen[..count].contains(&t) {
+                        continue;
+                    }
+                    let Some(docs) = self.shards[shard_of(&t)].get(&t) else {
+                        return RoaringBitmap::new();
+                    };
+                    seen[count] = t;
+                    bitmaps[count] = Some(docs);
+                    count += 1;
+                }
+                let slice = &mut bitmaps[..count];
+                slice.sort_unstable_by_key(|b| b.unwrap().len());
+                let mut result = slice[0].unwrap().clone();
+                for b in &slice[1..] {
+                    result &= b.unwrap();
+                    if result.is_empty() {
+                        return result;
+                    }
+                }
+                return result;
+            }
+        }
+
+        let unique_trigrams = extract_unique_trigrams_vec(query);
+
+        if unique_trigrams.is_empty() {
+            return RoaringBitmap::new();
+        }
 
         // Fast path when there is no mapped base: borrow directly from heap shards.
         let Some(base_ref) = base_ref else {
@@ -625,9 +932,16 @@ impl TrigramIndex {
             let est = mapped.map_or(0, |e| u64::from(e.len)) + heap.map_or(0, RoaringBitmap::len);
             lookups.push((est, mapped, heap));
         }
+        Self::intersect_mapped(base_ref, &mut lookups)
+    }
+
+    fn intersect_mapped(
+        base_ref: &Base,
+        lookups: &mut [(u64, Option<&DirEntry>, Option<&RoaringBitmap>)],
+    ) -> RoaringBitmap {
         lookups.sort_unstable_by_key(|&(est, _, _)| est);
 
-        let mut iter = lookups.into_iter();
+        let mut iter = lookups.iter().copied();
         let (_, m0, h0) = iter.next().unwrap();
         let mut result = match (m0.map(|e| base_ref.decode(e)), h0) {
             (None, Some(docs)) => docs.clone(),
@@ -804,9 +1118,31 @@ impl TrigramIndex {
         let Some(base) = self.base() else {
             return save(heap.map(|(t, docs)| (*t, Posting::from(docs))).collect());
         };
+        // Pre-group small void sets by high 16-bit container key so unchanged
+        // mapped lists can be verified disjoint directly in the mmap without
+        // decoding a `RoaringBitmap` onto the heap.
+        let void_groups: Option<Vec<(u16, Vec<u16>)>> =
+            if !base.void.is_empty() && base.void.len() <= 4096 {
+                let mut groups: Vec<(u16, Vec<u16>)> = Vec::new();
+                for id in &base.void {
+                    let hi = (id >> 16) as u16;
+                    let lo = id as u16;
+                    match groups.last_mut() {
+                        Some((h, lows)) if *h == hi => lows.push(lo),
+                        _ => groups.push((hi, vec![lo])),
+                    }
+                }
+                Some(groups)
+            } else {
+                None
+            };
         let mapped = base.postings.entries().par_iter().map(|e| {
             let heap = self.shards[shard_of(&e.trigram)].get(&e.trigram);
-            let posting = if heap.is_none() && base.void.is_empty() {
+            let posting = if heap.is_none()
+                && (base.void.is_empty()
+                    || void_groups.as_deref().is_some_and(|g| {
+                        base.postings.list_is_disjoint_grouped(e, g) == Some(true)
+                    })) {
                 Posting::Bytes(base.postings.bitmap_bytes(e))
             } else {
                 // One `is_disjoint` against the void costs less than looking
@@ -896,8 +1232,10 @@ impl TrigramIndex {
                 all
             })
             .reduce(RoaringBitmap::new, |a, b| a | b);
+        let shard_docs = all_docs.clone();
         Self {
             shards,
+            shard_docs,
             all_docs,
             ..Self::default()
         }
@@ -1066,5 +1404,59 @@ mod tests {
         let hits = index.search_bigram(b'f', b'n');
         assert!(!hits.contains(0));
         assert!(hits.contains(1));
+    }
+
+    #[test]
+    fn test_ascii_trigram_bitset_and_sorted_add_documents() {
+        // ASCII vs non-ASCII extraction parity
+        let ascii = "Hello WORLD hello world 0123456789 _foo_bar_baz\n\t!@#$%^&*()";
+        let t1 = extract_unique_trigrams_lowercase_pair("sample", ascii, true);
+        let t2 = extract_unique_trigrams_lowercase_pair("sample", ascii, false);
+        let mut s1 = t1.clone();
+        let mut s2 = t2.clone();
+        s1.sort_unstable_by_key(|t| t.0);
+        s2.sort_unstable_by_key(|t| t.0);
+        assert_eq!(s1, s2);
+
+        // Non-ASCII uppercase folding
+        let unicode = "Über CAFÉ über café";
+        let tu = extract_unique_trigrams_lowercase_pair("stem", unicode, false);
+        assert!(!tu.is_empty());
+
+        // Exercise sorted-run bulk merge (> 128 entries per shard), duplicates, and out-of-order IDs.
+        let mut index = TrigramIndex::new();
+        let batch1: Vec<(u32, Vec<Trigram>)> = (0..300u32)
+            .map(|id| {
+                let text = format!(
+                    "common_prefix_alpha beta_{id} gamma_{} delta_shared_token",
+                    id % 17
+                );
+                (id, extract_unique_trigrams_lowercase_pair("", &text, true))
+            })
+            .collect();
+        index.add_documents(&batch1);
+        assert_eq!(index.search("common_prefix_alpha").len(), 300);
+        assert_eq!(index.search("beta_42").len(), 1);
+        assert!(index.search("beta_42").contains(42));
+
+        // Second batch with out-of-order / re-added IDs (append fallback path)
+        let batch2: Vec<(u32, Vec<Trigram>)> = (0..200u32)
+            .rev()
+            .map(|i| {
+                let id = i * 2;
+                let text = format!("common_prefix_alpha updated_marker_{id}");
+                (id, extract_unique_trigrams_lowercase_pair("", &text, true))
+            })
+            .collect();
+        index.add_documents(&batch2);
+        assert!(index.search("updated_marker_10").contains(10));
+        assert_eq!(index.search("common_prefix_alpha").len(), 350);
+
+        // Remove doc and confirm shard_docs tracking
+        index.remove_document(10);
+        assert!(!index.search("updated_marker_10").contains(10));
+        // Second removal of same doc is a clean no-op
+        index.remove_document(10);
+        assert!(!index.search("common_prefix_alpha").contains(10));
     }
 }

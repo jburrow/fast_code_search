@@ -209,7 +209,7 @@ impl RefKind {
 
     /// When two patterns capture the same name, the more specific kind
     /// wins: `self.helper()` is a call, not an attribute read.
-    fn rank(self) -> u8 {
+    pub(super) fn rank(self) -> u8 {
         match self {
             Self::Call => 3,
             Self::Type => 2,
@@ -661,6 +661,10 @@ impl SymbolExtractor {
             }
         } else if matches!(self.extension.as_str(), "py" | "pyi" | "pyw") {
             if let Some((symbols, _, _)) = super::py_fast::extract_python_source(source, false) {
+                return Ok(symbols);
+            }
+        } else if matches!(self.extension.as_str(), "js" | "mjs" | "cjs") {
+            if let Some((symbols, _, _)) = super::js_fast::extract_js_source(source, false) {
                 return Ok(symbols);
             }
         }
@@ -1402,6 +1406,10 @@ impl SymbolExtractor {
             if let Some((_, imports, _)) = super::py_fast::extract_python_source(source, true) {
                 return Ok(imports);
             }
+        } else if matches!(self.extension.as_str(), "js" | "mjs" | "cjs") {
+            if let Some((_, imports, _)) = super::js_fast::extract_js_source(source, true) {
+                return Ok(imports);
+            }
         }
         let language = match self.language {
             Some(lang) => lang,
@@ -1454,6 +1462,10 @@ impl SymbolExtractor {
             }
         } else if matches!(self.extension.as_str(), "py" | "pyi" | "pyw") {
             if let Some(res) = super::py_fast::extract_python_source(source, true) {
+                return Ok(res);
+            }
+        } else if matches!(self.extension.as_str(), "js" | "mjs" | "cjs") {
+            if let Some(res) = super::js_fast::extract_js_source(source, true) {
                 return Ok(res);
             }
         }

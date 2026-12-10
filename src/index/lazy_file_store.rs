@@ -1065,7 +1065,7 @@ struct DirNode {
 
 impl DirIndex {
     fn insert(&mut self, path: &Path, id: u32) {
-        let Some(parent) = path.parent() else {
+        let Some(parent) = crate::utils::parent_fast(path) else {
             return;
         };
         if let Some(node) = self.nodes.get_mut(FastPath::new(parent)) {
@@ -1083,7 +1083,7 @@ impl DirIndex {
         // Hook the new directory into its ancestors, creating those that
         // are new as well.
         let mut child = parent;
-        while let Some(up) = child.parent() {
+        while let Some(up) = crate::utils::parent_fast(&child) {
             if let Some(node) = self.nodes.get_mut(FastPath::new(up)) {
                 node.subdirs.push(child);
                 return;
@@ -1101,7 +1101,7 @@ impl DirIndex {
     }
 
     fn remove(&mut self, path: &Path, id: u32) {
-        let Some(parent) = path.parent() else {
+        let Some(parent) = crate::utils::parent_fast(path) else {
             return;
         };
         let Some(node) = self.nodes.get_mut(FastPath::new(parent)) else {
@@ -1118,7 +1118,7 @@ impl DirIndex {
                 _ => return,
             }
             self.nodes.remove(FastPath::new(&dir));
-            let Some(up) = dir.parent() else {
+            let Some(up) = crate::utils::parent_fast(&dir) else {
                 return;
             };
             let Some(node) = self.nodes.get_mut(FastPath::new(up)) else {

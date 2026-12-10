@@ -29,6 +29,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   prefix reads and 4×-unrolled AVX2 scanning, precompiled ASCII regex chain matchers, SWAR clean-path
   hashing, zero-DFA directory-segment glob matching, exact Phase-1 symbol
   upper-bound pruning, and mtime-cached `.gitignore` probes.
+- Performance (round 3): accelerated indexing (-43% wall-clock, -34.1%
+  instructions), incremental file updates (-23% wall-clock, -54.4%
+  instructions), index saving (-19.8% instructions), index loading (-20%
+  wall-clock, -15.4% instructions), and search across text (-2.3% to
+  -41.6% instructions), regex (-3.5% to -12.7% instructions, up to -8%
+  wall-clock), and symbols/references (-2.2% to -5.2% instructions), while
+  cutting reference heap memory by 14% on `tokio` + `Django` via a native
+  single-pass JavaScript extractor (`js_fast`) with tree-sitter fallback,
+  an L2-resident 256 KiB ASCII trigram bitset, sorted-run bulk trigram
+  shard merging, zero-allocation stack trigram search, `shard_docs` O(1)
+  incremental removal skip, zero-decode `serialized_is_disjoint_grouped`
+  saves, AVX2/SSE2 clean-path & `memrchr` parent/filename helpers,
+  `hashbrown::HashTable` zero-duplicate reference interning, parallel
+  batch merge & `finalize`, hoisted per-file Python/JS/Rust import
+  resolution with directory pruning, and AVX2 regex chain / SAD newline
+  skipping.
 - Rust references now include the type in `Type::new()`, `Item::default()`
   and `Item::A`, and no longer include generic parameters (`T`) or `Self`;
   functions in a `mod tests` block are functions, not methods. These come

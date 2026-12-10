@@ -95,6 +95,13 @@ pub enum ChainAtom {
 pub enum ChainStep {
     Byte(u8),
     Bytes(Vec<u8>),
+    /// Contiguous pure-ASCII byte range `lo..=lo+span` (`b.wrapping_sub(lo) <= span`):
+    /// zero memory lookups in tight forward/backward loops (e.g. `[a-z]+`, `[0-9]+`).
+    ClassPlusRange {
+        lo: u8,
+        span: u8,
+        min: usize,
+    },
     /// Pure-ASCII class (`table` only contains `0` or `1`, never `2`).
     ClassPlusAscii {
         table: Box<[u8; 256]>,
@@ -136,9 +143,10 @@ pub struct AsciiChain {
     /// Prebuilt `memmem` finder for the anchor literal (first atom for
     /// `PrefixChain`, last atom for `SuffixChain`).
     pub anchor_finder: memchr::memmem::Finder<'static>,
-    /// Length and first byte of the anchor literal.
+    /// Length and first two bytes of the anchor literal.
     pub anchor_len: usize,
     pub anchor_byte: u8,
+    pub anchor_byte2: u8,
     /// Whether the anchor literal can overlap itself (e.g. `"aa"` or `"aba"`).
     /// When false, non-overlapping `find_iter` visits every occurrence.
     pub anchor_self_overlaps: bool,
@@ -154,6 +162,10 @@ pub struct AsciiChain {
     /// (last byte of `atoms[len - 2]` for `SuffixChain`, first byte of
     /// `atoms[1]` for `PrefixChain`): `0` = reject, `1` = continue, `2` = NonAscii.
     pub adj_table: Box<[u8; 256]>,
+    /// When the adjacent byte condition is a contiguous pure-ASCII range
+    /// `lo..=lo+span` (`span <= 126`, no non-ASCII fallback), stores `(lo, span)`
+    /// for fused AVX2 anchor+adjacent scanning.
+    pub adj_range: Option<(u8, u8)>,
     /// Optional mandatory ASCII byte from `steps` distinct from `anchor_byte`
     /// (e.g. `b'_'` in `[a-z]+_[a-z]+_[a-z]+\(`) for upfront whole-file skip.
     pub required_byte: Option<u8>,
@@ -166,6 +178,28 @@ impl AsciiChain {
             return false;
         }
         (mask[(b >> 6) as usize] & (1u64 << (b & 63))) != 0
+    }
+
+    fn contiguous_ascii_range(mask: [u64; 2]) -> Option<(u8, u8)> {
+        let total = mask[0].count_ones() + mask[1].count_ones();
+        if total == 0 {
+            return None;
+        }
+        let lo = if mask[0] != 0 {
+            mask[0].trailing_zeros()
+        } else {
+            64 + mask[1].trailing_zeros()
+        };
+        let hi = if mask[1] != 0 {
+            127 - mask[1].leading_zeros()
+        } else {
+            63 - mask[0].leading_zeros()
+        };
+        if hi - lo + 1 == total {
+            Some((lo as u8, (hi - lo) as u8))
+        } else {
+            None
+        }
     }
 
     fn build_class_table(mask: [u64; 2], ascii_only: bool) -> Box<[u8; 256]> {
@@ -198,10 +232,20 @@ impl AsciiChain {
                 min,
                 max: None,
                 ascii_only: true,
-            } => ChainStep::ClassPlusAscii {
-                table: Self::build_class_table(*mask, true),
-                min: *min,
-            },
+            } => {
+                if let Some((lo, span)) = Self::contiguous_ascii_range(*mask) {
+                    ChainStep::ClassPlusRange {
+                        lo,
+                        span,
+                        min: *min,
+                    }
+                } else {
+                    ChainStep::ClassPlusAscii {
+                        table: Self::build_class_table(*mask, true),
+                        min: *min,
+                    }
+                }
+            }
             ChainAtom::ClassRep {
                 mask,
                 min,
@@ -267,6 +311,30 @@ impl AsciiChain {
         }
     }
 
+    fn adj_range_for_first(atom: &ChainAtom) -> Option<(u8, u8)> {
+        match atom {
+            ChainAtom::Literal(lit) => Some((lit[0], 0)),
+            ChainAtom::ClassRep {
+                mask,
+                ascii_only: true,
+                ..
+            } => Self::contiguous_ascii_range(*mask).filter(|&(_, span)| span <= 126),
+            _ => None,
+        }
+    }
+
+    fn adj_range_for_last(atom: &ChainAtom) -> Option<(u8, u8)> {
+        match atom {
+            ChainAtom::Literal(lit) => Some((*lit.last().expect("non-empty"), 0)),
+            ChainAtom::ClassRep {
+                mask,
+                ascii_only: true,
+                ..
+            } => Self::contiguous_ascii_range(*mask).filter(|&(_, span)| span <= 126),
+            _ => None,
+        }
+    }
+
     /// Match `steps` (`atoms[1..]`) greedily forward starting at `pos` (right after
     /// `atoms[0]`). Returns `ChainMatch::Matched(end)` on success.
     #[inline(always)]
@@ -306,6 +374,23 @@ impl AsciiChain {
                     return ChainMatch::NoMatch;
                 }
                 pos = end;
+            }
+            ChainStep::ClassPlusRange { lo, span, min } => {
+                let start = pos;
+                pos += 1;
+                let lo = *lo;
+                let span = *span;
+                while pos < len {
+                    let b = unsafe { *bytes.get_unchecked(pos) };
+                    if b.wrapping_sub(lo) <= span {
+                        pos += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if *min > 1 && pos - start < *min {
+                    return ChainMatch::NoMatch;
+                }
             }
             ChainStep::ClassPlusAscii { table, min } => {
                 let start = pos;
@@ -391,6 +476,22 @@ impl AsciiChain {
                         return ChainMatch::NoMatch;
                     }
                     pos = end;
+                }
+                ChainStep::ClassPlusRange { lo, span, min } => {
+                    let start = pos;
+                    let lo = *lo;
+                    let span = *span;
+                    while pos < len {
+                        let b = unsafe { *bytes.get_unchecked(pos) };
+                        if b.wrapping_sub(lo) <= span {
+                            pos += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    if pos - start < *min {
+                        return ChainMatch::NoMatch;
+                    }
                 }
                 ChainStep::ClassPlusAscii { table, min } => {
                     let start = pos;
@@ -486,6 +587,23 @@ impl AsciiChain {
                 }
                 pos -= l;
             }
+            ChainStep::ClassPlusRange { lo, span, min } => {
+                let end = pos;
+                pos -= 1;
+                let lo = *lo;
+                let span = *span;
+                while pos > min_pos {
+                    let b = unsafe { *bytes.get_unchecked(pos - 1) };
+                    if b.wrapping_sub(lo) <= span {
+                        pos -= 1;
+                    } else {
+                        break;
+                    }
+                }
+                if *min > 1 && end - pos < *min {
+                    return ChainMatch::NoMatch;
+                }
+            }
             ChainStep::ClassPlusAscii { table, min } => {
                 let end = pos;
                 pos -= 1;
@@ -570,6 +688,22 @@ impl AsciiChain {
                         return ChainMatch::NoMatch;
                     }
                     pos -= l;
+                }
+                ChainStep::ClassPlusRange { lo, span, min } => {
+                    let end = pos;
+                    let lo = *lo;
+                    let span = *span;
+                    while pos > min_pos {
+                        let b = unsafe { *bytes.get_unchecked(pos - 1) };
+                        if b.wrapping_sub(lo) <= span {
+                            pos -= 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    if end - pos < *min {
+                        return ChainMatch::NoMatch;
+                    }
                 }
                 ChainStep::ClassPlusAscii { table, min } => {
                     let end = pos;
@@ -1568,22 +1702,26 @@ fn try_compile_ascii_chain(hir: &Hir) -> Option<FastRegexPath> {
             let anchor_finder = memchr::memmem::Finder::new(prefix).into_owned();
             let anchor_len = prefix.len();
             let anchor_byte = prefix[0];
+            let anchor_byte2 = prefix.get(1).copied().unwrap_or(0);
             let anchor_self_overlaps = literal_self_overlaps(prefix);
             let min_other_len: usize = atoms[1..].iter().map(atom_min_len).sum();
             let min_total_len = anchor_len + min_other_len;
             let steps: Vec<ChainStep> = atoms[1..].iter().map(AsciiChain::compile_step).collect();
             let adj_table = AsciiChain::adj_table_for_first(&atoms[1]);
+            let adj_range = AsciiChain::adj_range_for_first(&atoms[1]);
             let required_byte = AsciiChain::find_required_byte(&steps, anchor_byte);
             return Some(FastRegexPath::PrefixChain(AsciiChain {
                 atoms,
                 anchor_finder,
                 anchor_len,
                 anchor_byte,
+                anchor_byte2,
                 anchor_self_overlaps,
                 min_total_len,
                 min_other_len,
                 steps,
                 adj_table,
+                adj_range,
                 required_byte,
             }));
         }
@@ -1594,6 +1732,7 @@ fn try_compile_ascii_chain(hir: &Hir) -> Option<FastRegexPath> {
     //    from its adjacent atoms so backward greedy matching is exact leftmost-first.
     if let ChainAtom::Literal(suffix) = atoms.last()? {
         let anchor_byte = suffix[0];
+        let anchor_byte2 = suffix.get(1).copied().unwrap_or(0);
         let suffix_disjoint_from_earlier = atoms[..atoms.len() - 1].iter().all(|a| match a {
             ChainAtom::Literal(l) => !l.contains(&anchor_byte),
             ChainAtom::ClassRep { mask, .. } => !AsciiChain::mask_has(*mask, anchor_byte),
@@ -1614,18 +1753,22 @@ fn try_compile_ascii_chain(hir: &Hir) -> Option<FastRegexPath> {
             let min_other_len: usize = head.iter().map(atom_min_len).sum();
             let min_total_len = anchor_len + min_other_len;
             let steps: Vec<ChainStep> = head.iter().rev().map(AsciiChain::compile_step).collect();
-            let adj_table = AsciiChain::adj_table_for_last(head.last().expect("head non-empty"));
+            let adj_atom = head.last().expect("head non-empty");
+            let adj_table = AsciiChain::adj_table_for_last(adj_atom);
+            let adj_range = AsciiChain::adj_range_for_last(adj_atom);
             let required_byte = AsciiChain::find_required_byte(&steps, anchor_byte);
             return Some(FastRegexPath::SuffixChain(AsciiChain {
                 atoms,
                 anchor_finder,
                 anchor_len,
                 anchor_byte,
+                anchor_byte2,
                 anchor_self_overlaps,
                 min_total_len,
                 min_other_len,
                 steps,
                 adj_table,
+                adj_range,
                 required_byte,
             }));
         }

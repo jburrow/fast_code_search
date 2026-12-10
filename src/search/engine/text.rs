@@ -975,9 +975,152 @@ pub(super) fn validate_line_utf8(raw: &[u8]) -> Option<(&str, bool)> {
     std::str::from_utf8(raw).ok().map(|s| (s, false))
 }
 
+/// Inline AVX2 backward newline search inside `raw[from..pos]`, returning
+/// the byte offset immediately after the last `b'\n'` or `from` if none.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn find_nl_back_avx2(raw: &[u8], from: usize, pos: usize) -> usize {
+    use std::arch::x86_64::*;
+    let ptr = raw.as_ptr();
+    let dist = pos - from;
+    if dist >= 32 {
+        let nl = _mm256_set1_epi8(b'\n' as i8);
+        let m0 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(
+            _mm256_loadu_si256(ptr.add(pos - 32) as *const __m256i),
+            nl,
+        )) as u32;
+        if m0 != 0 {
+            return pos - m0.leading_zeros() as usize;
+        }
+        if dist >= 64 {
+            let m1 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(
+                _mm256_loadu_si256(ptr.add(pos - 64) as *const __m256i),
+                nl,
+            )) as u32;
+            if m1 != 0 {
+                return (pos - 32) - m1.leading_zeros() as usize;
+            }
+            return memchr::memrchr(b'\n', &raw[from..pos - 64]).map_or(from, |k| from + k + 1);
+        }
+        let mut p = pos - 32;
+        while p > from {
+            p -= 1;
+            if *ptr.add(p) == b'\n' {
+                return p + 1;
+            }
+        }
+        return from;
+    }
+    let mut p = pos;
+    while p > from {
+        p -= 1;
+        if *ptr.add(p) == b'\n' {
+            return p + 1;
+        }
+    }
+    from
+}
+
+/// Inline AVX2 forward newline search inside `raw[pos..]`, returning the byte
+/// offset of the first `b'\n'` or `raw.len()` if none.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn find_nl_fwd_avx2(raw: &[u8], pos: usize) -> usize {
+    use std::arch::x86_64::*;
+    let ptr = raw.as_ptr();
+    let len = raw.len();
+    let rem = len - pos;
+    if rem >= 32 {
+        let nl = _mm256_set1_epi8(b'\n' as i8);
+        let m0 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(
+            _mm256_loadu_si256(ptr.add(pos) as *const __m256i),
+            nl,
+        )) as u32;
+        if m0 != 0 {
+            return pos + m0.trailing_zeros() as usize;
+        }
+        if rem >= 64 {
+            let m1 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(
+                _mm256_loadu_si256(ptr.add(pos + 32) as *const __m256i),
+                nl,
+            )) as u32;
+            if m1 != 0 {
+                return pos + 32 + m1.trailing_zeros() as usize;
+            }
+            return memchr::memchr(b'\n', &raw[pos + 64..]).map_or(len, |k| pos + 64 + k);
+        }
+        let mut p = pos + 32;
+        while p < len {
+            if *ptr.add(p) == b'\n' {
+                return p;
+            }
+            p += 1;
+        }
+        return len;
+    }
+    let mut p = pos;
+    while p < len {
+        if *ptr.add(p) == b'\n' {
+            return p;
+        }
+        p += 1;
+    }
+    len
+}
+
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 unsafe fn for_each_ascii_ci_line_hit_bytes_avx2<'a>(
+    raw: &'a [u8],
+    needle: &[u8],
+    pos1: usize,
+    pos2: usize,
+    whole_file_ascii_no_nul: bool,
+    on_hit: &mut impl FnMut(LineHit<'a>) -> bool,
+) -> Option<()> {
+    let f1 = needle[pos1].is_ascii_lowercase();
+    let f2 = needle[pos2].is_ascii_lowercase();
+    match (f1, f2) {
+        (true, true) => for_each_ascii_ci_line_hit_bytes_avx2_inner::<true, true>(
+            raw,
+            needle,
+            pos1,
+            pos2,
+            whole_file_ascii_no_nul,
+            on_hit,
+        ),
+        (true, false) => for_each_ascii_ci_line_hit_bytes_avx2_inner::<true, false>(
+            raw,
+            needle,
+            pos1,
+            pos2,
+            whole_file_ascii_no_nul,
+            on_hit,
+        ),
+        (false, true) => for_each_ascii_ci_line_hit_bytes_avx2_inner::<false, true>(
+            raw,
+            needle,
+            pos1,
+            pos2,
+            whole_file_ascii_no_nul,
+            on_hit,
+        ),
+        (false, false) => for_each_ascii_ci_line_hit_bytes_avx2_inner::<false, false>(
+            raw,
+            needle,
+            pos1,
+            pos2,
+            whole_file_ascii_no_nul,
+            on_hit,
+        ),
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn for_each_ascii_ci_line_hit_bytes_avx2_inner<'a, const FOLD1: bool, const FOLD2: bool>(
     raw: &'a [u8],
     needle: &[u8],
     pos1: usize,
@@ -991,12 +1134,11 @@ unsafe fn for_each_ascii_ci_line_hit_bytes_avx2<'a>(
     let max_start = raw.len() - nlen;
     let b1 = needle[pos1];
     let b2 = needle[pos2];
-    let m1 = if b1.is_ascii_lowercase() { 0x20u8 } else { 0u8 };
-    let m2 = if b2.is_ascii_lowercase() { 0x20u8 } else { 0u8 };
+    let m1 = if FOLD1 { 0x20u8 } else { 0u8 };
+    let m2 = if FOLD2 { 0x20u8 } else { 0u8 };
     let vb1 = _mm256_set1_epi8(b1 as i8);
-    let vm1 = _mm256_set1_epi8(m1 as i8);
+    let vm1 = _mm256_set1_epi8(0x20i8);
     let vb2 = _mm256_set1_epi8(b2 as i8);
-    let vm2 = _mm256_set1_epi8(m2 as i8);
     let ptr = raw.as_ptr();
 
     let mut line_num = 0usize;
@@ -1010,46 +1152,27 @@ unsafe fn for_each_ascii_ci_line_hit_bytes_avx2<'a>(
         while i + 127 <= max_start {
             let p1 = ptr.add(i + pos1);
             let p2 = ptr.add(i + pos2);
-            let e0 = _mm256_and_si256(
-                _mm256_cmpeq_epi8(
-                    _mm256_or_si256(_mm256_loadu_si256(p1 as *const __m256i), vm1),
-                    vb1,
-                ),
-                _mm256_cmpeq_epi8(
-                    _mm256_or_si256(_mm256_loadu_si256(p2 as *const __m256i), vm2),
-                    vb2,
-                ),
-            );
-            let e1 = _mm256_and_si256(
-                _mm256_cmpeq_epi8(
-                    _mm256_or_si256(_mm256_loadu_si256(p1.add(32) as *const __m256i), vm1),
-                    vb1,
-                ),
-                _mm256_cmpeq_epi8(
-                    _mm256_or_si256(_mm256_loadu_si256(p2.add(32) as *const __m256i), vm2),
-                    vb2,
-                ),
-            );
-            let e2 = _mm256_and_si256(
-                _mm256_cmpeq_epi8(
-                    _mm256_or_si256(_mm256_loadu_si256(p1.add(64) as *const __m256i), vm1),
-                    vb1,
-                ),
-                _mm256_cmpeq_epi8(
-                    _mm256_or_si256(_mm256_loadu_si256(p2.add(64) as *const __m256i), vm2),
-                    vb2,
-                ),
-            );
-            let e3 = _mm256_and_si256(
-                _mm256_cmpeq_epi8(
-                    _mm256_or_si256(_mm256_loadu_si256(p1.add(96) as *const __m256i), vm1),
-                    vb1,
-                ),
-                _mm256_cmpeq_epi8(
-                    _mm256_or_si256(_mm256_loadu_si256(p2.add(96) as *const __m256i), vm2),
-                    vb2,
-                ),
-            );
+            macro_rules! pair_eq {
+                ($off:expr) => {{
+                    let l1 = _mm256_loadu_si256(p1.add($off) as *const __m256i);
+                    let c1 = if FOLD1 {
+                        _mm256_cmpeq_epi8(_mm256_or_si256(l1, vm1), vb1)
+                    } else {
+                        _mm256_cmpeq_epi8(l1, vb1)
+                    };
+                    let l2 = _mm256_loadu_si256(p2.add($off) as *const __m256i);
+                    let c2 = if FOLD2 {
+                        _mm256_cmpeq_epi8(_mm256_or_si256(l2, vm1), vb2)
+                    } else {
+                        _mm256_cmpeq_epi8(l2, vb2)
+                    };
+                    _mm256_and_si256(c1, c2)
+                }};
+            }
+            let e0 = pair_eq!(0);
+            let e1 = pair_eq!(32);
+            let e2 = pair_eq!(64);
+            let e3 = pair_eq!(96);
             let any = _mm256_or_si256(_mm256_or_si256(e0, e1), _mm256_or_si256(e2, e3));
             if _mm256_movemask_epi8(any) != 0 {
                 for (chunk_idx, ev) in [e0, e1, e2, e3].into_iter().enumerate() {
@@ -1077,10 +1200,18 @@ unsafe fn for_each_ascii_ci_line_hit_bytes_avx2<'a>(
 
         if found.is_none() {
             while i + 31 <= max_start {
-                let v1 = _mm256_loadu_si256(ptr.add(i + pos1) as *const __m256i);
-                let v2 = _mm256_loadu_si256(ptr.add(i + pos2) as *const __m256i);
-                let eq1 = _mm256_cmpeq_epi8(_mm256_or_si256(v1, vm1), vb1);
-                let eq2 = _mm256_cmpeq_epi8(_mm256_or_si256(v2, vm2), vb2);
+                let l1 = _mm256_loadu_si256(ptr.add(i + pos1) as *const __m256i);
+                let l2 = _mm256_loadu_si256(ptr.add(i + pos2) as *const __m256i);
+                let eq1 = if FOLD1 {
+                    _mm256_cmpeq_epi8(_mm256_or_si256(l1, vm1), vb1)
+                } else {
+                    _mm256_cmpeq_epi8(l1, vb1)
+                };
+                let eq2 = if FOLD2 {
+                    _mm256_cmpeq_epi8(_mm256_or_si256(l2, vm1), vb2)
+                } else {
+                    _mm256_cmpeq_epi8(l2, vb2)
+                };
                 let mut mask = _mm256_movemask_epi8(_mm256_and_si256(eq1, eq2)) as u32;
                 while mask != 0 {
                     let tz = mask.trailing_zeros() as usize;
@@ -1106,8 +1237,8 @@ unsafe fn for_each_ascii_ci_line_hit_bytes_avx2<'a>(
             },
         };
 
-        let line_start = memchr::memrchr(b'\n', &raw[from..pos]).map_or(from, |k| from + k + 1);
-        let nl_pos = memchr::memchr(b'\n', &raw[pos..]).map_or(raw.len(), |k| pos + k);
+        let line_start = find_nl_back_avx2(raw, from, pos);
+        let nl_pos = find_nl_fwd_avx2(raw, pos);
         let line_end = if nl_pos > line_start && raw[nl_pos - 1] == b'\r' {
             nl_pos - 1
         } else {
@@ -1144,6 +1275,368 @@ unsafe fn for_each_ascii_ci_line_hit_bytes_avx2<'a>(
             return Some(());
         }
         if nl_pos < raw.len() {
+            from = nl_pos + 1;
+            counted_upto = from;
+            line_num += 1;
+        } else {
+            break;
+        }
+    }
+    Some(())
+}
+
+/// Fused 4x-unrolled 128 B/iter AVX2 scanner for a `SuffixChain` whose anchor
+/// is 1 byte (`chain.anchor_byte`) and whose adjacent preceding byte must fall
+/// in the pure-ASCII range `lo..=lo+span` (`span <= 126`).
+///
+/// Rejects non-matching `(prev, anchor)` pairs directly in SIMD registers
+/// without per-hit `memchr` calls or 256-byte table lookups, and skips to the
+/// next line immediately on a hit. Returns `None` if a matched line is not
+/// valid UTF-8 or a Unicode step encounters a non-ASCII byte.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn for_each_suffix_chain_range_avx2<'a>(
+    raw: &'a [u8],
+    chain: &crate::search::regex_search::AsciiChain,
+    lo: u8,
+    span: u8,
+    mut on_hit: impl FnMut(LineHit<'a>) -> bool,
+) -> Option<()> {
+    use crate::search::regex_search::ChainMatch;
+    use std::arch::x86_64::*;
+
+    let raw_len = raw.len();
+    let min_other = chain.min_other_len;
+    if raw_len <= min_other {
+        return Some(());
+    }
+    let anchor = chain.anchor_byte;
+    let v_anchor = _mm256_set1_epi8(anchor as i8);
+    // Unsigned range `b.wrapping_sub(lo) <= span` (for `span <= 126`) mapped to
+    // signed `cmpgt`: `(b - (lo + 128)) < (span + 1 - 128)`.
+    let v_bias = _mm256_set1_epi8(lo.wrapping_add(0x80) as i8);
+    let v_thresh = _mm256_set1_epi8(span.wrapping_add(1).wrapping_sub(0x80) as i8);
+    let ptr = raw.as_ptr();
+
+    let mut line_num = 0usize;
+    let mut counted_upto = 0usize;
+    let mut from = 0usize;
+
+    'outer: while from + min_other < raw_len {
+        let mut i = from + min_other;
+        let mut found: Option<(usize, usize)> = None;
+
+        while i + 128 <= raw_len {
+            let pc = ptr.add(i);
+            let pp = ptr.add(i - 1);
+            macro_rules! check32 {
+                ($off:expr) => {{
+                    let vc = _mm256_loadu_si256(pc.add($off) as *const __m256i);
+                    let vp = _mm256_loadu_si256(pp.add($off) as *const __m256i);
+                    let eq_c = _mm256_cmpeq_epi8(vc, v_anchor);
+                    let in_r = _mm256_cmpgt_epi8(v_thresh, _mm256_sub_epi8(vp, v_bias));
+                    _mm256_and_si256(eq_c, in_r)
+                }};
+            }
+            let h0 = check32!(0);
+            let h1 = check32!(32);
+            let h2 = check32!(64);
+            let h3 = check32!(96);
+            let any = _mm256_or_si256(_mm256_or_si256(h0, h1), _mm256_or_si256(h2, h3));
+            if _mm256_movemask_epi8(any) != 0 {
+                for (chunk_idx, hv) in [h0, h1, h2, h3].into_iter().enumerate() {
+                    let mut mask = _mm256_movemask_epi8(hv) as u32;
+                    let base = i + chunk_idx * 32;
+                    while mask != 0 {
+                        let p = base + mask.trailing_zeros() as usize;
+                        match chain.match_backward_head_after_adj(raw, from, p) {
+                            ChainMatch::Matched(m_start) => {
+                                found = Some((m_start, p + 1));
+                                break;
+                            }
+                            ChainMatch::NoMatch => {}
+                            ChainMatch::NonAscii => return None,
+                        }
+                        mask &= mask - 1;
+                    }
+                    if found.is_some() {
+                        break;
+                    }
+                }
+                if found.is_some() {
+                    break;
+                }
+            }
+            i += 128;
+        }
+
+        if found.is_none() {
+            while i + 32 <= raw_len {
+                let vc = _mm256_loadu_si256(ptr.add(i) as *const __m256i);
+                let vp = _mm256_loadu_si256(ptr.add(i - 1) as *const __m256i);
+                let eq_c = _mm256_cmpeq_epi8(vc, v_anchor);
+                let in_r = _mm256_cmpgt_epi8(v_thresh, _mm256_sub_epi8(vp, v_bias));
+                let mut mask = _mm256_movemask_epi8(_mm256_and_si256(eq_c, in_r)) as u32;
+                while mask != 0 {
+                    let p = i + mask.trailing_zeros() as usize;
+                    match chain.match_backward_head_after_adj(raw, from, p) {
+                        ChainMatch::Matched(m_start) => {
+                            found = Some((m_start, p + 1));
+                            break;
+                        }
+                        ChainMatch::NoMatch => {}
+                        ChainMatch::NonAscii => return None,
+                    }
+                    mask &= mask - 1;
+                }
+                if found.is_some() {
+                    break;
+                }
+                i += 32;
+            }
+        }
+
+        if found.is_none() {
+            while i < raw_len {
+                if *ptr.add(i) == anchor && (*ptr.add(i - 1)).wrapping_sub(lo) <= span {
+                    match chain.match_backward_head_after_adj(raw, from, i) {
+                        ChainMatch::Matched(m_start) => {
+                            found = Some((m_start, i + 1));
+                            break;
+                        }
+                        ChainMatch::NoMatch => {}
+                        ChainMatch::NonAscii => return None,
+                    }
+                }
+                i += 1;
+            }
+        }
+
+        let Some((m_start, m_end)) = found else {
+            break 'outer;
+        };
+
+        let line_start = find_nl_back_avx2(raw, from, m_start);
+        let nl_pos = find_nl_fwd_avx2(raw, m_end);
+        let line_end = if nl_pos > line_start && raw[nl_pos - 1] == b'\r' {
+            nl_pos - 1
+        } else {
+            nl_pos
+        };
+        if line_start > counted_upto {
+            let gap = &raw[counted_upto..line_start];
+            line_num += if gap.len() >= 32 {
+                count_newlines_avx2(gap)
+            } else {
+                gap.iter().filter(|&&b| b == b'\n').count()
+            };
+        }
+        let line_raw = &raw[line_start..line_end];
+        let line = if (line_raw.len() < 32 && is_ascii_no_nul_swar(line_raw))
+            || (line_raw.len() >= 32 && is_ascii_no_nul_avx2(line_raw))
+        {
+            std::str::from_utf8_unchecked(line_raw)
+        } else if memchr::memchr(0, line_raw).is_some() {
+            return None;
+        } else {
+            std::str::from_utf8(line_raw).ok()?
+        };
+        if !on_hit(LineHit {
+            line_num,
+            line,
+            start: m_start - line_start,
+            end: m_end - line_start,
+        }) {
+            return Some(());
+        }
+        if nl_pos < raw_len {
+            from = nl_pos + 1;
+            counted_upto = from;
+            line_num += 1;
+        } else {
+            break;
+        }
+    }
+    Some(())
+}
+
+/// Fused 4x-unrolled 128 B/iter AVX2 scanner for a `PrefixChain` with a 2-byte
+/// non-overlapping anchor literal (e.g. `fn\s+\w+\(`).
+///
+/// Eliminates per-hit `packedpair` calls and jumps straight to the next line on
+/// each match. Returns `None` if a matched line is not valid UTF-8 or a Unicode
+/// class encounters a non-ASCII byte.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn for_each_prefix_chain_2byte_avx2<'a>(
+    raw: &'a [u8],
+    chain: &crate::search::regex_search::AsciiChain,
+    mut on_hit: impl FnMut(LineHit<'a>) -> bool,
+) -> Option<()> {
+    use crate::search::regex_search::ChainMatch;
+    use std::arch::x86_64::*;
+
+    let raw_len = raw.len();
+    let min_other = chain.min_other_len;
+    let Some(max_start) = raw_len.checked_sub(2 + min_other) else {
+        return Some(());
+    };
+    let b0 = chain.anchor_byte;
+    let b1 = chain.anchor_byte2;
+    let vb0 = _mm256_set1_epi8(b0 as i8);
+    let vb1 = _mm256_set1_epi8(b1 as i8);
+    let adj_table = &chain.adj_table;
+    let ptr = raw.as_ptr();
+
+    let mut line_num = 0usize;
+    let mut counted_upto = 0usize;
+    let mut from = 0usize;
+
+    'outer: while from <= max_start {
+        let mut i = from;
+        let mut found: Option<(usize, usize)> = None;
+
+        while i + 127 <= max_start {
+            let p0 = ptr.add(i);
+            let p1 = ptr.add(i + 1);
+            macro_rules! pair32 {
+                ($off:expr) => {{
+                    let v0 = _mm256_loadu_si256(p0.add($off) as *const __m256i);
+                    let v1 = _mm256_loadu_si256(p1.add($off) as *const __m256i);
+                    _mm256_and_si256(_mm256_cmpeq_epi8(v0, vb0), _mm256_cmpeq_epi8(v1, vb1))
+                }};
+            }
+            let h0 = pair32!(0);
+            let h1 = pair32!(32);
+            let h2 = pair32!(64);
+            let h3 = pair32!(96);
+            let any = _mm256_or_si256(_mm256_or_si256(h0, h1), _mm256_or_si256(h2, h3));
+            if _mm256_movemask_epi8(any) != 0 {
+                for (chunk_idx, hv) in [h0, h1, h2, h3].into_iter().enumerate() {
+                    let mut mask = _mm256_movemask_epi8(hv) as u32;
+                    let base = i + chunk_idx * 32;
+                    while mask != 0 {
+                        let p = base + mask.trailing_zeros() as usize;
+                        let tail = p + 2;
+                        let adj = *adj_table.get_unchecked(*ptr.add(tail) as usize);
+                        if adj == 1 {
+                            match chain.match_forward_tail_after_adj(raw, tail) {
+                                ChainMatch::Matched(m_end) => {
+                                    found = Some((p, m_end));
+                                    break;
+                                }
+                                ChainMatch::NoMatch => {}
+                                ChainMatch::NonAscii => return None,
+                            }
+                        } else if adj == 2 {
+                            return None;
+                        }
+                        mask &= mask - 1;
+                    }
+                    if found.is_some() {
+                        break;
+                    }
+                }
+                if found.is_some() {
+                    break;
+                }
+            }
+            i += 128;
+        }
+
+        if found.is_none() {
+            while i + 31 <= max_start {
+                let v0 = _mm256_loadu_si256(ptr.add(i) as *const __m256i);
+                let v1 = _mm256_loadu_si256(ptr.add(i + 1) as *const __m256i);
+                let mut mask = _mm256_movemask_epi8(_mm256_and_si256(
+                    _mm256_cmpeq_epi8(v0, vb0),
+                    _mm256_cmpeq_epi8(v1, vb1),
+                )) as u32;
+                while mask != 0 {
+                    let p = i + mask.trailing_zeros() as usize;
+                    let tail = p + 2;
+                    let adj = *adj_table.get_unchecked(*ptr.add(tail) as usize);
+                    if adj == 1 {
+                        match chain.match_forward_tail_after_adj(raw, tail) {
+                            ChainMatch::Matched(m_end) => {
+                                found = Some((p, m_end));
+                                break;
+                            }
+                            ChainMatch::NoMatch => {}
+                            ChainMatch::NonAscii => return None,
+                        }
+                    } else if adj == 2 {
+                        return None;
+                    }
+                    mask &= mask - 1;
+                }
+                if found.is_some() {
+                    break;
+                }
+                i += 32;
+            }
+        }
+
+        if found.is_none() {
+            while i <= max_start {
+                if *ptr.add(i) == b0 && *ptr.add(i + 1) == b1 {
+                    let tail = i + 2;
+                    let adj = *adj_table.get_unchecked(*ptr.add(tail) as usize);
+                    if adj == 1 {
+                        match chain.match_forward_tail_after_adj(raw, tail) {
+                            ChainMatch::Matched(m_end) => {
+                                found = Some((i, m_end));
+                                break;
+                            }
+                            ChainMatch::NoMatch => {}
+                            ChainMatch::NonAscii => return None,
+                        }
+                    } else if adj == 2 {
+                        return None;
+                    }
+                }
+                i += 1;
+            }
+        }
+
+        let Some((m_start, m_end)) = found else {
+            break 'outer;
+        };
+
+        let line_start = find_nl_back_avx2(raw, from, m_start);
+        let nl_pos = find_nl_fwd_avx2(raw, m_end);
+        let line_end = if nl_pos > line_start && raw[nl_pos - 1] == b'\r' {
+            nl_pos - 1
+        } else {
+            nl_pos
+        };
+        if line_start > counted_upto {
+            let gap = &raw[counted_upto..line_start];
+            line_num += if gap.len() >= 32 {
+                count_newlines_avx2(gap)
+            } else {
+                gap.iter().filter(|&&b| b == b'\n').count()
+            };
+        }
+        let line_raw = &raw[line_start..line_end];
+        let line = if (line_raw.len() < 32 && is_ascii_no_nul_swar(line_raw))
+            || (line_raw.len() >= 32 && is_ascii_no_nul_avx2(line_raw))
+        {
+            std::str::from_utf8_unchecked(line_raw)
+        } else if memchr::memchr(0, line_raw).is_some() {
+            return None;
+        } else {
+            std::str::from_utf8(line_raw).ok()?
+        };
+        if !on_hit(LineHit {
+            line_num,
+            line,
+            start: m_start - line_start,
+            end: m_end - line_start,
+        }) {
+            return Some(());
+        }
+        if nl_pos < raw_len {
             from = nl_pos + 1;
             counted_upto = from;
             line_num += 1;
@@ -1287,27 +1780,43 @@ pub(super) fn prev_char_start(bytes: &[u8], idx: usize) -> Option<usize> {
     Some(i)
 }
 
+/// Word-character classification table: `0` = ASCII non-word, `1` = ASCII word
+/// (`[A-Za-z0-9_]`), `2` = non-ASCII (`>= 0x80`, requires UTF-8 boundary check).
+const ASCII_WORD_CLASS: [u8; 256] = {
+    let mut t = [0u8; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        t[i] = if i >= 0x80 {
+            2
+        } else if (i >= b'a' as usize && i <= b'z' as usize)
+            || (i >= b'A' as usize && i <= b'Z' as usize)
+            || (i >= b'0' as usize && i <= b'9' as usize)
+            || i == b'_' as usize
+        {
+            1
+        } else {
+            0
+        };
+        i += 1;
+    }
+    t
+};
+
 /// Whole-word test for a match at `[start, end)` within `line`.
 #[inline]
 pub(super) fn is_whole_word(line: &str, start: usize, end: usize) -> bool {
     let b = line.as_bytes();
     if start > 0 {
-        let prev = b[start - 1];
-        if prev < 0x80 {
-            if prev.is_ascii_alphanumeric() || prev == b'_' {
-                return false;
-            }
-        } else if prev_char_start(b, start).is_some_and(|i| is_word_char_at(b, i)) {
+        let cls = ASCII_WORD_CLASS[b[start - 1] as usize];
+        if cls != 0
+            && (cls == 1 || prev_char_start(b, start).is_some_and(|i| is_word_char_at(b, i)))
+        {
             return false;
         }
     }
     if end < b.len() {
-        let next = b[end];
-        if next < 0x80 {
-            if next.is_ascii_alphanumeric() || next == b'_' {
-                return false;
-            }
-        } else if is_word_char_at(b, end) {
+        let cls = ASCII_WORD_CLASS[b[end] as usize];
+        if cls != 0 && (cls == 1 || is_word_char_at(b, end)) {
             return false;
         }
     }
@@ -1759,5 +2268,73 @@ mod fast_scan_tests {
         // NUL byte on a matching line triggers `None` fallback.
         let with_nul = b"ok\nreturn\0here\n";
         assert!(for_each_ascii_ci_line_hit_bytes(with_nul, "return", |_| true).is_none());
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn test_simd_chain_scanners_match_regex() {
+        use crate::search::regex_search::{FastRegexPath, RegexAnalysis};
+        if !std::arch::is_x86_feature_detected!("avx2") {
+            return;
+        }
+
+        let mut text = String::new();
+        for i in 0..80 {
+            if i % 7 == 0 {
+                text.push_str(&format!("prefix padding {i}: [a-z] match_0{i}: value\n"));
+            } else if i % 5 == 0 {
+                text.push_str(&format!("line {i} has fn_helper_{i}(arg1, arg2) call\n"));
+            } else {
+                text.push_str(&format!(
+                    "ordinary filler line {i} with enough bytes to cross 128-byte avx2 blocks\n"
+                ));
+            }
+        }
+
+        // Suffix chain with range class (`[0-9]+:`) exercises `for_each_suffix_chain_range_avx2`.
+        let r1 = RegexAnalysis::analyze(r"[0-9]+:").unwrap();
+        let Some(FastRegexPath::SuffixChain(ref chain1)) = r1.fast_path else {
+            panic!("expected SuffixChain for `[0-9]+:`");
+        };
+        let (lo, span) = chain1.adj_range.expect("expected adj_range for `[0-9]+:`");
+        let mut fast1 = Vec::new();
+        // SAFETY: AVX2 checked above.
+        unsafe {
+            for_each_suffix_chain_range_avx2(text.as_bytes(), chain1, lo, span, |h| {
+                fast1.push((h.line_num, h.start, h.end));
+                true
+            })
+        }
+        .unwrap();
+        let re1 = regex::Regex::new(r"[0-9]+:").unwrap();
+        let ref1: Vec<(usize, usize, usize)> = text
+            .lines()
+            .enumerate()
+            .filter_map(|(ln, l)| re1.find(l).map(|m| (ln, m.start(), m.end())))
+            .collect();
+        assert_eq!(fast1, ref1);
+
+        // Prefix chain with 2-byte literal (`fn[a-z_]+`) exercises `for_each_prefix_chain_2byte_avx2`.
+        let r2 = RegexAnalysis::analyze(r"fn[a-z_]+").unwrap();
+        let Some(FastRegexPath::PrefixChain(ref chain2)) = r2.fast_path else {
+            panic!("expected PrefixChain for `fn[a-z_]+`");
+        };
+        assert_eq!(chain2.anchor_len, 2);
+        let mut fast2 = Vec::new();
+        // SAFETY: AVX2 checked above; `anchor_len == 2`.
+        unsafe {
+            for_each_prefix_chain_2byte_avx2(text.as_bytes(), chain2, |h| {
+                fast2.push((h.line_num, h.start, h.end));
+                true
+            })
+        }
+        .unwrap();
+        let re2 = regex::Regex::new(r"fn[a-z_]+").unwrap();
+        let ref2: Vec<(usize, usize, usize)> = text
+            .lines()
+            .enumerate()
+            .filter_map(|(ln, l)| re2.find(l).map(|m| (ln, m.start(), m.end())))
+            .collect();
+        assert_eq!(fast2, ref2);
     }
 }

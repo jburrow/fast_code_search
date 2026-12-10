@@ -36,7 +36,7 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         } else if ft.is_file()
             && matches!(
                 p.extension().and_then(|s| s.to_str()),
-                Some("rs" | "py" | "pyi" | "pyw")
+                Some("rs" | "py" | "pyi" | "pyw" | "js" | "mjs" | "cjs")
             )
         {
             out.push(p);
@@ -59,18 +59,18 @@ fn fast_extractors_lose_no_definitions() {
         walk(Path::new(root), &mut files);
     }
     files.sort();
-    assert!(!files.is_empty(), "no .rs/.py files under {roots}");
+    assert!(!files.is_empty(), "no .rs/.py/.js files under {roots}");
     let (mut fast, mut fallback) = (0usize, 0usize);
     let mut failures = Vec::new();
     for f in &files {
         let Ok(src) = std::fs::read_to_string(f) else {
             continue;
         };
-        let is_rust = f.extension().is_some_and(|e| e == "rs");
-        let res = if is_rust {
-            super::rs_fast::extract_rust_source(&src, true)
-        } else {
-            super::py_fast::extract_python_source(&src, true)
+        let ext = f.extension().and_then(|e| e.to_str()).unwrap_or("");
+        let res = match ext {
+            "rs" => super::rs_fast::extract_rust_source(&src, true),
+            "js" | "mjs" | "cjs" => super::js_fast::extract_js_source(&src, true),
+            _ => super::py_fast::extract_python_source(&src, true),
         };
         let Some((fast_syms, _, _)) = res else {
             fallback += 1;
