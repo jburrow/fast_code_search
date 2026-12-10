@@ -132,14 +132,60 @@ impl From<RoaringBitmap> for Posting<'_> {
 /// the mapping by [`PersistedIndex::restore_trigram_index`]; nothing is
 /// copied in between. Empty for an index built in memory for saving (the
 /// live map is passed to [`PersistedIndex::save`] instead).
-#[derive(Default)]
 pub struct PersistedTrigramIndex {
     dir: Vec<DirEntry>,
+    /// Start index in `dir` for each first trigram byte `0..=255`, with
+    /// `first_byte_offsets[256] == dir.len()`. Enables O(log N) prefix and
+    /// suffix lookups for 2-byte queries without changing the on-disk format.
+    first_byte_offsets: [u32; 257],
     region: Option<Arc<memmap2::Mmap>>,
     region_start: usize,
 }
 
+impl Default for PersistedTrigramIndex {
+    fn default() -> Self {
+        Self {
+            dir: Vec::new(),
+            first_byte_offsets: [0; 257],
+            region: None,
+            region_start: 0,
+        }
+    }
+}
+
+fn build_first_byte_offsets(dir: &[DirEntry]) -> [u32; 257] {
+    let mut offsets = [0u32; 257];
+    let mut byte = 0usize;
+    for (idx, e) in dir.iter().enumerate() {
+        let b0 = e.trigram.as_bytes()[0] as usize;
+        while byte <= b0 {
+            offsets[byte] = idx as u32;
+            byte += 1;
+        }
+    }
+    let total = dir.len() as u32;
+    while byte <= 256 {
+        offsets[byte] = total;
+        byte += 1;
+    }
+    offsets
+}
+
 impl PersistedTrigramIndex {
+    fn from_parts(
+        dir: Vec<DirEntry>,
+        region: Option<Arc<memmap2::Mmap>>,
+        region_start: usize,
+    ) -> Self {
+        let first_byte_offsets = build_first_byte_offsets(&dir);
+        Self {
+            dir,
+            first_byte_offsets,
+            region,
+            region_start,
+        }
+    }
+
     /// Number of trigrams in the loaded directory.
     pub fn len(&self) -> usize {
         self.dir.len()
@@ -159,21 +205,55 @@ impl PersistedTrigramIndex {
     /// mapped file (a binary search of the directory), or `None` when the
     /// index has no such trigram.
     pub fn posting_bytes(&self, trigram: Trigram) -> Option<&[u8]> {
-        let key = trigram.as_bytes();
-        let i = self
-            .dir
-            .binary_search_by_key(&key, |e| e.trigram.as_bytes())
-            .ok()?;
-        Some(self.bitmap_bytes(&self.dir[i]))
+        self.find(trigram).map(|e| self.bitmap_bytes(e))
     }
 
     /// The directory entry of `trigram`, if the index has one.
     pub fn find(&self, trigram: Trigram) -> Option<&DirEntry> {
         let key = trigram.as_bytes();
-        self.dir
+        let lo = self.first_byte_offsets[key[0] as usize] as usize;
+        let hi = self.first_byte_offsets[key[0] as usize + 1] as usize;
+        let slice = &self.dir[lo..hi];
+        slice
             .binary_search_by_key(&key, |e| e.trigram.as_bytes())
             .ok()
-            .map(|i| &self.dir[i])
+            .map(|i| &slice[i])
+    }
+
+    /// Union of every posting list whose trigram starts with `[a, b]` or ends
+    /// with `[a, b]`, minus `void`. Every document with content/stem length >= 3
+    /// containing the 2-byte sequence `[a, b]` appears in at least one such
+    /// trigram (`[a, b, c]` or `[c, a, b]`).
+    pub fn search_bigram(&self, a: u8, b: u8, void: &RoaringBitmap) -> RoaringBitmap {
+        let mut out = RoaringBitmap::new();
+        // 1. All trigrams `[a, b, *]`: contiguous subslice within `first_byte == a`.
+        let a_lo = self.first_byte_offsets[a as usize] as usize;
+        let a_hi = self.first_byte_offsets[a as usize + 1] as usize;
+        let a_slice = &self.dir[a_lo..a_hi];
+        let start = a_slice.partition_point(|e| e.trigram.as_bytes()[1] < b);
+        for e in &a_slice[start..] {
+            if e.trigram.as_bytes()[1] != b {
+                break;
+            }
+            out |= self.decode(e);
+        }
+        // 2. All trigrams `[c, a, b]` for each populated first byte `c`.
+        for c in 0usize..256 {
+            let lo = self.first_byte_offsets[c] as usize;
+            let hi = self.first_byte_offsets[c + 1] as usize;
+            if lo == hi {
+                continue;
+            }
+            let key = [c as u8, a, b];
+            let slice = &self.dir[lo..hi];
+            if let Ok(idx) = slice.binary_search_by_key(&key, |e| e.trigram.as_bytes()) {
+                out |= self.decode(&slice[idx]);
+            }
+        }
+        if !void.is_empty() {
+            out -= void;
+        }
+        out
     }
 
     /// Decode one posting list from the mapping. The file's checksum was
@@ -740,11 +820,12 @@ impl PersistedIndex {
                 // index waits for it.
                 FileExt::unlock(&file)
                     .with_context(|| format!("Failed to unlock: {}", tmp_path.display()))?;
-                Some(PersistedTrigramIndex {
-                    region_start: HEADER_LEN + meta_len as usize + dir.len() * DIR_ENTRY_LEN,
+                let region_start = HEADER_LEN + meta_len as usize + dir.len() * DIR_ENTRY_LEN;
+                Some(PersistedTrigramIndex::from_parts(
                     dir,
-                    region: Some(Arc::new(mmap)),
-                })
+                    Some(Arc::new(mmap)),
+                    region_start,
+                ))
             } else {
                 None
             }
@@ -894,11 +975,11 @@ impl PersistedIndex {
                 len,
             });
         }
-        index.trigram_index = PersistedTrigramIndex {
+        index.trigram_index = PersistedTrigramIndex::from_parts(
             dir,
-            region: Some(Arc::new(mmap)),
-            region_start: HEADER_LEN + meta_len + dir_count * DIR_ENTRY_LEN,
-        };
+            Some(Arc::new(mmap)),
+            HEADER_LEN + meta_len + dir_count * DIR_ENTRY_LEN,
+        );
 
         // The mapping outlives `file` and would keep the lock with it (the
         // posting lists stay mapped while the server runs): release it.

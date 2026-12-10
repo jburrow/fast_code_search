@@ -63,10 +63,12 @@ impl SearchEngine {
         new_ids: &[u32],
         persisted: &crate::index::PersistedIndex,
     ) {
+        self.short_docs.clear();
         for (&idx, &id) in valid_file_indices.iter().zip(new_ids.iter()) {
             if id != u32::MAX {
                 let m = &persisted.files[idx];
                 self.set_indexed_meta(id, m.mtime, m.size, false);
+                self.update_short_doc(id, m.size, &m.path);
             }
         }
     }

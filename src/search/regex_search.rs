@@ -16,6 +16,706 @@ const REGEX_SIZE_LIMIT: usize = 4 * 1024 * 1024;
 const REGEX_DFA_SIZE_LIMIT: usize = 2 * 1024 * 1024;
 use regex_syntax::hir::{Hir, HirKind, Literal};
 
+/// Fast deterministic byte-level matchers compiled directly from the regex HIR
+/// for common line-mode patterns (pure literals, case-insensitive ASCII literals,
+/// and non-backtracking ASCII literal/class chains).
+#[derive(Debug)]
+pub enum FastRegexPath {
+    /// Exact case-sensitive literal (non-empty, no `\n`/`\r`, no look-around).
+    ExactSensitive {
+        literal: String,
+        finder: memchr::memmem::Finder<'static>,
+    },
+    /// Exact ASCII case-insensitive literal (lowercase ASCII, non-empty, no
+    /// `\n`/`\r`, no look-around). Runs through the AVX2 raw-byte scanner.
+    ExactAsciiCi { lower: String },
+    /// Non-backtracking ASCII chain anchored on a leading literal (e.g. `fn\s+\w+\(`).
+    /// Falls back to `regex` only if a non-ASCII byte is touched by a non-ASCII class.
+    PrefixChain(AsciiChain),
+    /// Non-backtracking ASCII chain anchored on a trailing literal disjoint from
+    /// all earlier atoms (e.g. `[a-z]+_[a-z]+_[a-z]+\(`).
+    /// Falls back to `regex` only if a non-ASCII byte is touched by a non-ASCII class.
+    SuffixChain(AsciiChain),
+}
+
+impl FastRegexPath {
+    /// Fast exact check whether `s` (a single line or symbol name, no `\n`) matches.
+    #[inline]
+    pub fn is_match_str(&self, s: &str, regex: &Regex) -> bool {
+        let bytes = s.as_bytes();
+        match self {
+            Self::ExactSensitive { finder, .. } => finder.find(bytes).is_some(),
+            Self::ExactAsciiCi { .. } => regex.is_match(s),
+            Self::PrefixChain(chain) => {
+                if bytes.len() < chain.min_total_len {
+                    return false;
+                }
+                if memchr::memchr(chain.anchor_byte, bytes).is_none() {
+                    return false;
+                }
+                match chain.is_match_prefix_line(bytes) {
+                    Some(b) => b,
+                    None => regex.is_match(s),
+                }
+            }
+            Self::SuffixChain(chain) => {
+                if bytes.len() < chain.min_total_len {
+                    return false;
+                }
+                if memchr::memchr(chain.anchor_byte, bytes).is_none() {
+                    return false;
+                }
+                match chain.is_match_suffix_line(bytes) {
+                    Some(b) => b,
+                    None => regex.is_match(s),
+                }
+            }
+        }
+    }
+}
+
+/// One atom of an [`AsciiChain`] during HIR flattening.
+#[derive(Debug, Clone)]
+pub enum ChainAtom {
+    /// Non-empty pure ASCII literal bytes (never contains `\n` or `\r`).
+    Literal(Vec<u8>),
+    /// Greedy repetition of an ASCII byte class (`0..128`, never includes `\n` or `\r`).
+    ClassRep {
+        mask: [u64; 2],
+        min: usize,
+        max: Option<usize>,
+        /// True when the original regex class matches ONLY ASCII (`<= 0x7F`).
+        ascii_only: bool,
+    },
+}
+
+/// Precompiled matching step with a 256-byte lookup table (`0` = no match,
+/// `1` = ASCII match, `2` = non-ASCII byte in a Unicode class -> fallback).
+#[derive(Debug, Clone)]
+pub enum ChainStep {
+    Byte(u8),
+    Bytes(Vec<u8>),
+    /// Pure-ASCII class (`table` only contains `0` or `1`, never `2`).
+    ClassPlusAscii {
+        table: Box<[u8; 256]>,
+        min: usize,
+    },
+    /// Unicode class (`table` contains `2` for bytes `>= 0x80`).
+    ClassPlusUnicode {
+        table: Box<[u8; 256]>,
+        min: usize,
+    },
+    /// Pure-ASCII bounded class (`table` only contains `0` or `1`, never `2`).
+    ClassBoundedAscii {
+        table: Box<[u8; 256]>,
+        min: usize,
+        max: usize,
+    },
+    /// Unicode bounded class (`table` contains `2` for bytes `>= 0x80`).
+    ClassBoundedUnicode {
+        table: Box<[u8; 256]>,
+        min: usize,
+        max: usize,
+    },
+}
+
+/// Result of matching a forward tail or backward head of an [`AsciiChain`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChainMatch {
+    Matched(usize),
+    NoMatch,
+    /// Encountered a byte `>= 0x80` on a class that also accepts non-ASCII
+    /// characters; caller must fall back to the full `regex::Regex`.
+    NonAscii,
+}
+
+/// Non-backtracking pure-ASCII literal/class chain.
+#[derive(Debug)]
+pub struct AsciiChain {
+    pub atoms: Vec<ChainAtom>,
+    /// Prebuilt `memmem` finder for the anchor literal (first atom for
+    /// `PrefixChain`, last atom for `SuffixChain`).
+    pub anchor_finder: memchr::memmem::Finder<'static>,
+    /// Length and first byte of the anchor literal.
+    pub anchor_len: usize,
+    pub anchor_byte: u8,
+    /// Whether the anchor literal can overlap itself (e.g. `"aa"` or `"aba"`).
+    /// When false, non-overlapping `find_iter` visits every occurrence.
+    pub anchor_self_overlaps: bool,
+    /// Minimum total byte length of any match of the chain.
+    pub min_total_len: usize,
+    /// Minimum byte length of all atoms before the anchor (`SuffixChain`) or
+    /// after the anchor (`PrefixChain`).
+    pub min_other_len: usize,
+    /// Precompiled steps after the anchor (for `PrefixChain`) or before the
+    /// anchor in reverse order (for `SuffixChain`).
+    pub steps: Vec<ChainStep>,
+    /// 256-byte lookup table for the byte immediately adjacent to the anchor
+    /// (last byte of `atoms[len - 2]` for `SuffixChain`, first byte of
+    /// `atoms[1]` for `PrefixChain`): `0` = reject, `1` = continue, `2` = NonAscii.
+    pub adj_table: Box<[u8; 256]>,
+    /// Optional mandatory ASCII byte from `steps` distinct from `anchor_byte`
+    /// (e.g. `b'_'` in `[a-z]+_[a-z]+_[a-z]+\(`) for upfront whole-file skip.
+    pub required_byte: Option<u8>,
+}
+
+impl AsciiChain {
+    #[inline(always)]
+    pub fn mask_has(mask: [u64; 2], b: u8) -> bool {
+        if b >= 128 {
+            return false;
+        }
+        (mask[(b >> 6) as usize] & (1u64 << (b & 63))) != 0
+    }
+
+    fn build_class_table(mask: [u64; 2], ascii_only: bool) -> Box<[u8; 256]> {
+        let mut table = Box::new([0u8; 256]);
+        for b in 0..128u8 {
+            if Self::mask_has(mask, b) {
+                table[b as usize] = 1;
+            }
+        }
+        if !ascii_only {
+            for slot in &mut table[128..256] {
+                *slot = 2;
+            }
+        }
+        table
+    }
+
+    fn build_byte_table(byte: u8) -> Box<[u8; 256]> {
+        let mut table = Box::new([0u8; 256]);
+        table[byte as usize] = 1;
+        table
+    }
+
+    fn compile_step(atom: &ChainAtom) -> ChainStep {
+        match atom {
+            ChainAtom::Literal(lit) if lit.len() == 1 => ChainStep::Byte(lit[0]),
+            ChainAtom::Literal(lit) => ChainStep::Bytes(lit.clone()),
+            ChainAtom::ClassRep {
+                mask,
+                min,
+                max: None,
+                ascii_only: true,
+            } => ChainStep::ClassPlusAscii {
+                table: Self::build_class_table(*mask, true),
+                min: *min,
+            },
+            ChainAtom::ClassRep {
+                mask,
+                min,
+                max: None,
+                ascii_only: false,
+            } => ChainStep::ClassPlusUnicode {
+                table: Self::build_class_table(*mask, false),
+                min: *min,
+            },
+            ChainAtom::ClassRep {
+                mask,
+                min,
+                max: Some(max),
+                ascii_only: true,
+            } => ChainStep::ClassBoundedAscii {
+                table: Self::build_class_table(*mask, true),
+                min: *min,
+                max: *max,
+            },
+            ChainAtom::ClassRep {
+                mask,
+                min,
+                max: Some(max),
+                ascii_only: false,
+            } => ChainStep::ClassBoundedUnicode {
+                table: Self::build_class_table(*mask, false),
+                min: *min,
+                max: *max,
+            },
+        }
+    }
+
+    fn find_required_byte(steps: &[ChainStep], anchor_byte: u8) -> Option<u8> {
+        for step in steps {
+            match step {
+                ChainStep::Byte(b) if *b != anchor_byte => return Some(*b),
+                ChainStep::Bytes(lit) => {
+                    if let Some(&b) = lit.iter().find(|&&b| b != anchor_byte) {
+                        return Some(b);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn adj_table_for_first(atom: &ChainAtom) -> Box<[u8; 256]> {
+        match atom {
+            ChainAtom::Literal(lit) => Self::build_byte_table(lit[0]),
+            ChainAtom::ClassRep {
+                mask, ascii_only, ..
+            } => Self::build_class_table(*mask, *ascii_only),
+        }
+    }
+
+    fn adj_table_for_last(atom: &ChainAtom) -> Box<[u8; 256]> {
+        match atom {
+            ChainAtom::Literal(lit) => Self::build_byte_table(*lit.last().expect("non-empty")),
+            ChainAtom::ClassRep {
+                mask, ascii_only, ..
+            } => Self::build_class_table(*mask, *ascii_only),
+        }
+    }
+
+    /// Match `steps` (`atoms[1..]`) greedily forward starting at `pos` (right after
+    /// `atoms[0]`). Returns `ChainMatch::Matched(end)` on success.
+    #[inline(always)]
+    pub fn match_forward_tail(&self, bytes: &[u8], pos: usize) -> ChainMatch {
+        let len = bytes.len();
+        if pos + self.min_other_len > len {
+            return ChainMatch::NoMatch;
+        }
+        // SAFETY: `min_other_len >= 1` and `pos + min_other_len <= len`, so `pos < len`.
+        let adj = self.adj_table[unsafe { *bytes.get_unchecked(pos) } as usize];
+        if adj != 1 {
+            return if adj == 2 {
+                ChainMatch::NonAscii
+            } else {
+                ChainMatch::NoMatch
+            };
+        }
+        self.match_forward_tail_after_adj(bytes, pos)
+    }
+
+    /// Same as [`Self::match_forward_tail`], assuming caller already verified
+    /// `pos + self.min_other_len <= bytes.len()` and `self.adj_table[bytes[pos]] == 1`.
+    #[inline(always)]
+    pub fn match_forward_tail_after_adj(&self, bytes: &[u8], mut pos: usize) -> ChainMatch {
+        let len = bytes.len();
+        if pos + self.min_other_len > len || self.steps.is_empty() {
+            return ChainMatch::NoMatch;
+        }
+        // Step 0 already passed `adj_table[bytes[pos]] == 1`, so skip re-checking `bytes[pos]`.
+        match &self.steps[0] {
+            ChainStep::Byte(_) => {
+                pos += 1;
+            }
+            ChainStep::Bytes(lit) => {
+                let end = pos + lit.len();
+                if end > len || &bytes[pos..end] != lit.as_slice() {
+                    return ChainMatch::NoMatch;
+                }
+                pos = end;
+            }
+            ChainStep::ClassPlusAscii { table, min } => {
+                let start = pos;
+                pos += 1;
+                while pos < len {
+                    // SAFETY: `pos < len` and `table.len() == 256`.
+                    let b = unsafe { *bytes.get_unchecked(pos) };
+                    if unsafe { *table.get_unchecked(b as usize) } != 0 {
+                        pos += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if *min > 1 && pos - start < *min {
+                    return ChainMatch::NoMatch;
+                }
+            }
+            ChainStep::ClassPlusUnicode { table, min } => {
+                let start = pos;
+                pos += 1;
+                while pos < len {
+                    let b = unsafe { *bytes.get_unchecked(pos) };
+                    let code = unsafe { *table.get_unchecked(b as usize) };
+                    if code == 1 {
+                        pos += 1;
+                    } else if code == 2 {
+                        return ChainMatch::NonAscii;
+                    } else {
+                        break;
+                    }
+                }
+                if *min > 1 && pos - start < *min {
+                    return ChainMatch::NoMatch;
+                }
+            }
+            ChainStep::ClassBoundedAscii { table, min, max } => {
+                let limit = pos.saturating_add(*max).min(len);
+                let start = pos;
+                pos += 1;
+                while pos < limit {
+                    let b = unsafe { *bytes.get_unchecked(pos) };
+                    if unsafe { *table.get_unchecked(b as usize) } != 0 {
+                        pos += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if *min > 1 && pos - start < *min {
+                    return ChainMatch::NoMatch;
+                }
+            }
+            ChainStep::ClassBoundedUnicode { table, min, max } => {
+                let limit = pos.saturating_add(*max).min(len);
+                let start = pos;
+                pos += 1;
+                while pos < limit {
+                    let b = unsafe { *bytes.get_unchecked(pos) };
+                    let code = unsafe { *table.get_unchecked(b as usize) };
+                    if code == 1 {
+                        pos += 1;
+                    } else if code == 2 {
+                        return ChainMatch::NonAscii;
+                    } else {
+                        break;
+                    }
+                }
+                if *min > 1 && pos - start < *min {
+                    return ChainMatch::NoMatch;
+                }
+            }
+        }
+        for step in &self.steps[1..] {
+            match step {
+                ChainStep::Byte(b) => {
+                    if pos >= len || unsafe { *bytes.get_unchecked(pos) } != *b {
+                        return ChainMatch::NoMatch;
+                    }
+                    pos += 1;
+                }
+                ChainStep::Bytes(lit) => {
+                    let end = pos + lit.len();
+                    if end > len || &bytes[pos..end] != lit.as_slice() {
+                        return ChainMatch::NoMatch;
+                    }
+                    pos = end;
+                }
+                ChainStep::ClassPlusAscii { table, min } => {
+                    let start = pos;
+                    while pos < len {
+                        let b = unsafe { *bytes.get_unchecked(pos) };
+                        if unsafe { *table.get_unchecked(b as usize) } != 0 {
+                            pos += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    if pos - start < *min {
+                        return ChainMatch::NoMatch;
+                    }
+                }
+                ChainStep::ClassPlusUnicode { table, min } => {
+                    let start = pos;
+                    while pos < len {
+                        let b = unsafe { *bytes.get_unchecked(pos) };
+                        let code = unsafe { *table.get_unchecked(b as usize) };
+                        if code == 1 {
+                            pos += 1;
+                        } else if code == 2 {
+                            return ChainMatch::NonAscii;
+                        } else {
+                            break;
+                        }
+                    }
+                    if pos - start < *min {
+                        return ChainMatch::NoMatch;
+                    }
+                }
+                ChainStep::ClassBoundedAscii { table, min, max } => {
+                    let limit = pos.saturating_add(*max).min(len);
+                    let start = pos;
+                    while pos < limit {
+                        let b = unsafe { *bytes.get_unchecked(pos) };
+                        if unsafe { *table.get_unchecked(b as usize) } != 0 {
+                            pos += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    if pos - start < *min {
+                        return ChainMatch::NoMatch;
+                    }
+                }
+                ChainStep::ClassBoundedUnicode { table, min, max } => {
+                    let limit = pos.saturating_add(*max).min(len);
+                    let start = pos;
+                    while pos < limit {
+                        let b = unsafe { *bytes.get_unchecked(pos) };
+                        let code = unsafe { *table.get_unchecked(b as usize) };
+                        if code == 1 {
+                            pos += 1;
+                        } else if code == 2 {
+                            return ChainMatch::NonAscii;
+                        } else {
+                            break;
+                        }
+                    }
+                    if pos - start < *min {
+                        return ChainMatch::NoMatch;
+                    }
+                }
+            }
+        }
+        ChainMatch::Matched(pos)
+    }
+
+    /// Match `steps` (`atoms[..len - 1]` reversed) greedily backwards ending at `pos`
+    /// (start of the suffix anchor), stopping at `min_pos` (or any `\n`/`\r`).
+    /// Assumes caller already verified `self.adj_table[bytes[pos - 1] as usize] == 1`.
+    #[inline(always)]
+    pub fn match_backward_head_after_adj(
+        &self,
+        bytes: &[u8],
+        min_pos: usize,
+        mut pos: usize,
+    ) -> ChainMatch {
+        if pos > bytes.len() || pos < min_pos + self.min_other_len || self.steps.is_empty() {
+            return ChainMatch::NoMatch;
+        }
+        // Step 0 already passed `adj_table[bytes[pos - 1]] == 1`, so consume that byte directly.
+        match &self.steps[0] {
+            ChainStep::Byte(_) => {
+                pos -= 1;
+            }
+            ChainStep::Bytes(lit) => {
+                let l = lit.len();
+                if pos < min_pos + l || &bytes[pos - l..pos] != lit.as_slice() {
+                    return ChainMatch::NoMatch;
+                }
+                pos -= l;
+            }
+            ChainStep::ClassPlusAscii { table, min } => {
+                let end = pos;
+                pos -= 1;
+                while pos > min_pos {
+                    // SAFETY: `min_pos < pos <= bytes.len()`, so `pos - 1 < bytes.len()`.
+                    let b = unsafe { *bytes.get_unchecked(pos - 1) };
+                    if unsafe { *table.get_unchecked(b as usize) } != 0 {
+                        pos -= 1;
+                    } else {
+                        break;
+                    }
+                }
+                if *min > 1 && end - pos < *min {
+                    return ChainMatch::NoMatch;
+                }
+            }
+            ChainStep::ClassPlusUnicode { table, min } => {
+                let end = pos;
+                pos -= 1;
+                while pos > min_pos {
+                    let b = unsafe { *bytes.get_unchecked(pos - 1) };
+                    let code = unsafe { *table.get_unchecked(b as usize) };
+                    if code == 1 {
+                        pos -= 1;
+                    } else if code == 2 {
+                        return ChainMatch::NonAscii;
+                    } else {
+                        break;
+                    }
+                }
+                if *min > 1 && end - pos < *min {
+                    return ChainMatch::NoMatch;
+                }
+            }
+            ChainStep::ClassBoundedAscii { table, min, max } => {
+                let floor = pos.saturating_sub(*max).max(min_pos);
+                let end = pos;
+                pos -= 1;
+                while pos > floor {
+                    let b = unsafe { *bytes.get_unchecked(pos - 1) };
+                    if unsafe { *table.get_unchecked(b as usize) } != 0 {
+                        pos -= 1;
+                    } else {
+                        break;
+                    }
+                }
+                if *min > 1 && end - pos < *min {
+                    return ChainMatch::NoMatch;
+                }
+            }
+            ChainStep::ClassBoundedUnicode { table, min, max } => {
+                let floor = pos.saturating_sub(*max).max(min_pos);
+                let end = pos;
+                pos -= 1;
+                while pos > floor {
+                    let b = unsafe { *bytes.get_unchecked(pos - 1) };
+                    let code = unsafe { *table.get_unchecked(b as usize) };
+                    if code == 1 {
+                        pos -= 1;
+                    } else if code == 2 {
+                        return ChainMatch::NonAscii;
+                    } else {
+                        break;
+                    }
+                }
+                if *min > 1 && end - pos < *min {
+                    return ChainMatch::NoMatch;
+                }
+            }
+        }
+        for step in &self.steps[1..] {
+            match step {
+                ChainStep::Byte(b) => {
+                    if pos <= min_pos || unsafe { *bytes.get_unchecked(pos - 1) } != *b {
+                        return ChainMatch::NoMatch;
+                    }
+                    pos -= 1;
+                }
+                ChainStep::Bytes(lit) => {
+                    let l = lit.len();
+                    if pos < min_pos + l || &bytes[pos - l..pos] != lit.as_slice() {
+                        return ChainMatch::NoMatch;
+                    }
+                    pos -= l;
+                }
+                ChainStep::ClassPlusAscii { table, min } => {
+                    let end = pos;
+                    while pos > min_pos {
+                        let b = unsafe { *bytes.get_unchecked(pos - 1) };
+                        if unsafe { *table.get_unchecked(b as usize) } != 0 {
+                            pos -= 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    if end - pos < *min {
+                        return ChainMatch::NoMatch;
+                    }
+                }
+                ChainStep::ClassPlusUnicode { table, min } => {
+                    let end = pos;
+                    while pos > min_pos {
+                        let b = unsafe { *bytes.get_unchecked(pos - 1) };
+                        let code = unsafe { *table.get_unchecked(b as usize) };
+                        if code == 1 {
+                            pos -= 1;
+                        } else if code == 2 {
+                            return ChainMatch::NonAscii;
+                        } else {
+                            break;
+                        }
+                    }
+                    if end - pos < *min {
+                        return ChainMatch::NoMatch;
+                    }
+                }
+                ChainStep::ClassBoundedAscii { table, min, max } => {
+                    let floor = pos.saturating_sub(*max).max(min_pos);
+                    let end = pos;
+                    while pos > floor {
+                        let b = unsafe { *bytes.get_unchecked(pos - 1) };
+                        if unsafe { *table.get_unchecked(b as usize) } != 0 {
+                            pos -= 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    if end - pos < *min {
+                        return ChainMatch::NoMatch;
+                    }
+                }
+                ChainStep::ClassBoundedUnicode { table, min, max } => {
+                    let floor = pos.saturating_sub(*max).max(min_pos);
+                    let end = pos;
+                    while pos > floor {
+                        let b = unsafe { *bytes.get_unchecked(pos - 1) };
+                        let code = unsafe { *table.get_unchecked(b as usize) };
+                        if code == 1 {
+                            pos -= 1;
+                        } else if code == 2 {
+                            return ChainMatch::NonAscii;
+                        } else {
+                            break;
+                        }
+                    }
+                    if end - pos < *min {
+                        return ChainMatch::NoMatch;
+                    }
+                }
+            }
+        }
+        ChainMatch::Matched(pos)
+    }
+
+    /// Match `steps` (`atoms[..len - 1]` reversed) greedily backwards ending at `pos`
+    /// (start of the suffix anchor), stopping at `min_pos` (or any `\n`/`\r`).
+    #[inline(always)]
+    pub fn match_backward_head(&self, bytes: &[u8], min_pos: usize, pos: usize) -> ChainMatch {
+        if pos > bytes.len() || pos < min_pos + self.min_other_len {
+            return ChainMatch::NoMatch;
+        }
+        let adj = self.adj_table[unsafe { *bytes.get_unchecked(pos - 1) } as usize];
+        if adj != 1 {
+            return if adj == 2 {
+                ChainMatch::NonAscii
+            } else {
+                ChainMatch::NoMatch
+            };
+        }
+        self.match_backward_head_after_adj(bytes, min_pos, pos)
+    }
+
+    /// Test whether a single line/name matches a `PrefixChain`. Returns `None`
+    /// only if a non-ASCII byte is hit in a Unicode class.
+    #[inline]
+    pub fn is_match_prefix_line(&self, bytes: &[u8]) -> Option<bool> {
+        let mut from = 0usize;
+        while from < bytes.len() {
+            let rel = if self.anchor_len == 1 {
+                memchr::memchr(self.anchor_byte, &bytes[from..])
+            } else {
+                self.anchor_finder.find(&bytes[from..])
+            };
+            let Some(rel) = rel else {
+                return Some(false);
+            };
+            let p = from + rel;
+            match self.match_forward_tail(bytes, p + self.anchor_len) {
+                ChainMatch::Matched(_) => return Some(true),
+                ChainMatch::NonAscii => return None,
+                ChainMatch::NoMatch => from = p + 1,
+            }
+        }
+        Some(false)
+    }
+
+    /// Test whether a single line/name matches a `SuffixChain`. Returns `None`
+    /// only if a non-ASCII byte is hit in a Unicode class.
+    #[inline]
+    pub fn is_match_suffix_line(&self, bytes: &[u8]) -> Option<bool> {
+        let mut from = 0usize;
+        while from < bytes.len() {
+            let rel = if self.anchor_len == 1 {
+                memchr::memchr(self.anchor_byte, &bytes[from..])
+            } else {
+                self.anchor_finder.find(&bytes[from..])
+            };
+            let Some(rel) = rel else {
+                return Some(false);
+            };
+            let p = from + rel;
+            if p >= self.min_other_len {
+                let adj = self.adj_table[bytes[p - 1] as usize];
+                if adj == 2 {
+                    return None;
+                }
+                if adj == 1 {
+                    match self.match_backward_head_after_adj(bytes, 0, p) {
+                        ChainMatch::Matched(_) => return Some(true),
+                        ChainMatch::NonAscii => return None,
+                        ChainMatch::NoMatch => {}
+                    }
+                }
+            }
+            from = p + 1;
+        }
+        Some(false)
+    }
+}
+
 /// Result of analyzing a regex pattern for trigram acceleration.
 #[derive(Debug)]
 pub struct RegexAnalysis {
@@ -42,6 +742,11 @@ pub struct RegexAnalysis {
     /// (`\b`, `\B`) that could match at offset 0 of a trimmed line even when the
     /// leftmost match in the untrimmed line started later.
     pub has_start_look: bool,
+    /// Optional fast byte-level execution path compiled from the HIR.
+    pub fast_path: Option<FastRegexPath>,
+    /// Up to two mandatory exact ASCII bytes (when `constraints` is empty and
+    /// `fast_path` is `None`) that must appear in any matching pure-ASCII file.
+    pub required_bytes: Vec<u8>,
 }
 
 /// Does `pattern` ask to match across lines?
@@ -173,6 +878,16 @@ impl RegexAnalysis {
         let look = hir.properties().look_set();
         let has_start_look =
             look.contains_anchor_line() || look.contains_anchor_haystack() || look.contains_word();
+        let fast_path = if !multiline && look.is_empty() {
+            compile_fast_path(&hir)
+        } else {
+            None
+        };
+        let required_bytes = if constraints.is_empty() && fast_path.is_none() {
+            extract_required_ascii_bytes(&hir)
+        } else {
+            Vec::new()
+        };
 
         Ok(Self {
             regex,
@@ -180,6 +895,8 @@ impl RegexAnalysis {
             is_accelerated,
             multiline,
             has_start_look,
+            fast_path,
+            required_bytes,
         })
     }
 }
@@ -554,6 +1271,406 @@ fn literal_to_string(lit: &Literal) -> Option<String> {
     std::str::from_utf8(&lit.0).ok().map(|s| s.to_string())
 }
 
+/// Compile a sound, non-backtracking [`FastRegexPath`] from `hir` (already known
+/// to be line-mode with no look-around assertions).
+fn compile_fast_path(hir: &Hir) -> Option<FastRegexPath> {
+    if let Some(exact) = try_compile_exact_literal(hir) {
+        return Some(exact);
+    }
+    try_compile_ascii_chain(hir)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExactMode {
+    None,
+    Sensitive,
+    AsciiCi,
+}
+
+fn try_compile_exact_literal(hir: &Hir) -> Option<FastRegexPath> {
+    let mut bytes = Vec::new();
+    let mut mode = ExactMode::None;
+    let mut has_ascii_letter_lit = false;
+    fn walk(
+        hir: &Hir,
+        bytes: &mut Vec<u8>,
+        mode: &mut ExactMode,
+        has_ascii_letter_lit: &mut bool,
+    ) -> Option<()> {
+        match hir.kind() {
+            HirKind::Empty => Some(()),
+            HirKind::Capture(c) => walk(&c.sub, bytes, mode, has_ascii_letter_lit),
+            HirKind::Concat(subs) => {
+                for sub in subs {
+                    walk(sub, bytes, mode, has_ascii_letter_lit)?;
+                }
+                Some(())
+            }
+            HirKind::Repetition(rep) if rep.max == Some(rep.min) && rep.min <= 16 => {
+                for _ in 0..rep.min {
+                    walk(&rep.sub, bytes, mode, has_ascii_letter_lit)?;
+                }
+                Some(())
+            }
+            HirKind::Literal(lit) => {
+                if lit.0.contains(&b'\n') || lit.0.contains(&b'\r') {
+                    return None;
+                }
+                for &b in &lit.0 {
+                    if b.is_ascii_alphabetic() {
+                        *has_ascii_letter_lit = true;
+                        if *mode == ExactMode::AsciiCi {
+                            return None; // mixed case-sensitive and case-insensitive
+                        }
+                        *mode = ExactMode::Sensitive;
+                    } else if b >= 0x80 {
+                        if *mode == ExactMode::AsciiCi {
+                            return None;
+                        }
+                        *mode = ExactMode::Sensitive;
+                    }
+                }
+                bytes.extend_from_slice(&lit.0);
+                Some(())
+            }
+            HirKind::Class(class) => {
+                let lower = exact_unicode_ascii_ci_letter(class)?;
+                if *has_ascii_letter_lit || *mode == ExactMode::Sensitive {
+                    return None;
+                }
+                *mode = ExactMode::AsciiCi;
+                bytes.push(lower);
+                Some(())
+            }
+            _ => None,
+        }
+    }
+    walk(hir, &mut bytes, &mut mode, &mut has_ascii_letter_lit)?;
+    if bytes.is_empty() {
+        return None;
+    }
+    match mode {
+        ExactMode::AsciiCi => {
+            if !bytes.is_ascii() {
+                return None;
+            }
+            let lower = String::from_utf8(bytes).ok()?;
+            Some(FastRegexPath::ExactAsciiCi { lower })
+        }
+        ExactMode::None | ExactMode::Sensitive => {
+            let literal = String::from_utf8(bytes).ok()?;
+            let finder = memchr::memmem::Finder::new(literal.as_bytes()).into_owned();
+            Some(FastRegexPath::ExactSensitive { literal, finder })
+        }
+    }
+}
+
+/// If `class` is the exact Unicode simple case-fold equivalence class of a single
+/// ASCII letter (e.g. `{a, A}`, `{s, S, ſ}`, `{k, K, K}`), return its lowercase
+/// ASCII byte.
+fn exact_unicode_ascii_ci_letter(class: &regex_syntax::hir::Class) -> Option<u8> {
+    use regex_syntax::hir::Class;
+    let Class::Unicode(u) = class else {
+        return None;
+    };
+    let mut chars = [char::default(); 4];
+    let mut n = 0usize;
+    for r in u.ranges() {
+        for c in r.start()..=r.end() {
+            if n >= 4 {
+                return None;
+            }
+            chars[n] = c;
+            n += 1;
+        }
+    }
+    let slice = &chars[..n];
+    // `ClassUnicode` ranges are sorted ascending.
+    match slice {
+        [up, lo] if up.is_ascii_uppercase() && *lo == up.to_ascii_lowercase() => {
+            let b = *lo as u8;
+            if b == b's' || b == b'k' {
+                None // missing `ſ`/`K`
+            } else {
+                Some(b)
+            }
+        }
+        ['S', 's', '\u{017F}'] => Some(b's'),
+        ['K', 'k', '\u{212A}'] => Some(b'k'),
+        _ => None,
+    }
+}
+
+/// Build a 128-bit ASCII byte membership mask from a character class, excluding
+/// `\n` and `\r` (line-mode semantics). Also returns `ascii_only` (`true` when
+/// the class cannot match any code point `>= 0x80`). Returns `None` if no ASCII
+/// byte matches.
+fn class_ascii_mask_line_mode(class: &regex_syntax::hir::Class) -> Option<([u64; 2], bool)> {
+    use regex_syntax::hir::Class;
+    let mut mask = [0u64; 2];
+    let mut set = |b: u8| {
+        if b < 128 && b != b'\n' && b != b'\r' {
+            mask[(b >> 6) as usize] |= 1u64 << (b & 63);
+        }
+    };
+    let ascii_only = match class {
+        Class::Unicode(u) => {
+            for r in u.ranges() {
+                let start = r.start() as u32;
+                if start >= 128 {
+                    break;
+                }
+                let end = (r.end() as u32).min(127);
+                for b in start..=end {
+                    set(b as u8);
+                }
+            }
+            u.ranges().last().is_none_or(|r| (r.end() as u32) < 128)
+        }
+        Class::Bytes(b) => {
+            for r in b.ranges() {
+                if r.start() >= 128 {
+                    break;
+                }
+                let end = r.end().min(127);
+                for byte in r.start()..=end {
+                    set(byte);
+                }
+            }
+            b.ranges().last().is_none_or(|r| r.end() < 128)
+        }
+    };
+    if mask == [0, 0] {
+        None
+    } else {
+        Some((mask, ascii_only))
+    }
+}
+
+#[inline]
+fn masks_disjoint(a: [u64; 2], b: [u64; 2]) -> bool {
+    (a[0] & b[0]) == 0 && (a[1] & b[1]) == 0
+}
+
+fn atom_first_mask(atom: &ChainAtom) -> [u64; 2] {
+    match atom {
+        ChainAtom::Literal(lit) => {
+            let b = lit[0];
+            let mut m = [0u64; 2];
+            m[(b >> 6) as usize] |= 1u64 << (b & 63);
+            m
+        }
+        ChainAtom::ClassRep { mask, .. } => *mask,
+    }
+}
+
+fn atom_last_mask(atom: &ChainAtom) -> [u64; 2] {
+    match atom {
+        ChainAtom::Literal(lit) => {
+            let b = *lit.last().expect("non-empty literal");
+            let mut m = [0u64; 2];
+            m[(b >> 6) as usize] |= 1u64 << (b & 63);
+            m
+        }
+        ChainAtom::ClassRep { mask, .. } => *mask,
+    }
+}
+
+fn atom_min_len(atom: &ChainAtom) -> usize {
+    match atom {
+        ChainAtom::Literal(lit) => lit.len(),
+        ChainAtom::ClassRep { min, .. } => *min,
+    }
+}
+
+fn literal_self_overlaps(lit: &[u8]) -> bool {
+    (1..lit.len()).any(|k| lit[..k] == lit[lit.len() - k..])
+}
+
+fn try_compile_ascii_chain(hir: &Hir) -> Option<FastRegexPath> {
+    let mut atoms: Vec<ChainAtom> = Vec::new();
+    fn flatten(hir: &Hir, atoms: &mut Vec<ChainAtom>) -> Option<()> {
+        match hir.kind() {
+            HirKind::Empty => Some(()),
+            HirKind::Capture(c) => flatten(&c.sub, atoms),
+            HirKind::Concat(subs) => {
+                for sub in subs {
+                    flatten(sub, atoms)?;
+                }
+                Some(())
+            }
+            HirKind::Literal(lit) => {
+                if lit.0.is_empty() || lit.0.iter().any(|&b| b >= 128 || b == b'\n' || b == b'\r') {
+                    return None;
+                }
+                if let Some(ChainAtom::Literal(prev)) = atoms.last_mut() {
+                    prev.extend_from_slice(&lit.0);
+                } else {
+                    atoms.push(ChainAtom::Literal(lit.0.to_vec()));
+                }
+                Some(())
+            }
+            HirKind::Class(class) => {
+                let (mask, ascii_only) = class_ascii_mask_line_mode(class)?;
+                atoms.push(ChainAtom::ClassRep {
+                    mask,
+                    min: 1,
+                    max: Some(1),
+                    ascii_only,
+                });
+                Some(())
+            }
+            HirKind::Repetition(rep) => {
+                if !rep.greedy || rep.min == 0 {
+                    return None;
+                }
+                let (mask, ascii_only) = match rep.sub.kind() {
+                    HirKind::Class(class) => class_ascii_mask_line_mode(class)?,
+                    HirKind::Literal(lit)
+                        if lit.0.len() == 1
+                            && lit.0[0] < 128
+                            && lit.0[0] != b'\n'
+                            && lit.0[0] != b'\r' =>
+                    {
+                        let b = lit.0[0];
+                        let mut m = [0u64; 2];
+                        m[(b >> 6) as usize] |= 1u64 << (b & 63);
+                        (m, true)
+                    }
+                    _ => return None,
+                };
+                atoms.push(ChainAtom::ClassRep {
+                    mask,
+                    min: rep.min as usize,
+                    max: rep.max.map(|m| m as usize),
+                    ascii_only,
+                });
+                Some(())
+            }
+            _ => None,
+        }
+    }
+    flatten(hir, &mut atoms)?;
+    if atoms.len() < 2 {
+        return None;
+    }
+
+    // 1. Prefix-anchored chain: `atoms[0]` is a literal, and every variable-length
+    //    `ClassRep` is disjoint from the start bytes of the following atom.
+    if let ChainAtom::Literal(prefix) = &atoms[0] {
+        let prefix_ok = (1..atoms.len() - 1).all(|k| match &atoms[k] {
+            ChainAtom::ClassRep { mask, min, max, .. } if *max != Some(*min) => {
+                masks_disjoint(*mask, atom_first_mask(&atoms[k + 1]))
+            }
+            _ => true,
+        });
+        if prefix_ok {
+            let anchor_finder = memchr::memmem::Finder::new(prefix).into_owned();
+            let anchor_len = prefix.len();
+            let anchor_byte = prefix[0];
+            let anchor_self_overlaps = literal_self_overlaps(prefix);
+            let min_other_len: usize = atoms[1..].iter().map(atom_min_len).sum();
+            let min_total_len = anchor_len + min_other_len;
+            let steps: Vec<ChainStep> = atoms[1..].iter().map(AsciiChain::compile_step).collect();
+            let adj_table = AsciiChain::adj_table_for_first(&atoms[1]);
+            let required_byte = AsciiChain::find_required_byte(&steps, anchor_byte);
+            return Some(FastRegexPath::PrefixChain(AsciiChain {
+                atoms,
+                anchor_finder,
+                anchor_len,
+                anchor_byte,
+                anchor_self_overlaps,
+                min_total_len,
+                min_other_len,
+                steps,
+                adj_table,
+                required_byte,
+            }));
+        }
+    }
+
+    // 2. Suffix-anchored chain: `atoms.last()` is a literal whose first byte cannot
+    //    appear in any earlier atom, and every variable-length `ClassRep` is disjoint
+    //    from its adjacent atoms so backward greedy matching is exact leftmost-first.
+    if let ChainAtom::Literal(suffix) = atoms.last()? {
+        let anchor_byte = suffix[0];
+        let suffix_disjoint_from_earlier = atoms[..atoms.len() - 1].iter().all(|a| match a {
+            ChainAtom::Literal(l) => !l.contains(&anchor_byte),
+            ChainAtom::ClassRep { mask, .. } => !AsciiChain::mask_has(*mask, anchor_byte),
+        });
+        let adj_ok = (0..atoms.len() - 1).all(|k| match &atoms[k] {
+            ChainAtom::ClassRep { mask, min, max, .. } if *max != Some(*min) => {
+                let right_ok = masks_disjoint(*mask, atom_first_mask(&atoms[k + 1]));
+                let left_ok = k == 0 || masks_disjoint(*mask, atom_last_mask(&atoms[k - 1]));
+                right_ok && left_ok
+            }
+            _ => true,
+        });
+        if suffix_disjoint_from_earlier && adj_ok {
+            let anchor_finder = memchr::memmem::Finder::new(suffix).into_owned();
+            let anchor_len = suffix.len();
+            let anchor_self_overlaps = literal_self_overlaps(suffix);
+            let head = &atoms[..atoms.len() - 1];
+            let min_other_len: usize = head.iter().map(atom_min_len).sum();
+            let min_total_len = anchor_len + min_other_len;
+            let steps: Vec<ChainStep> = head.iter().rev().map(AsciiChain::compile_step).collect();
+            let adj_table = AsciiChain::adj_table_for_last(head.last().expect("head non-empty"));
+            let required_byte = AsciiChain::find_required_byte(&steps, anchor_byte);
+            return Some(FastRegexPath::SuffixChain(AsciiChain {
+                atoms,
+                anchor_finder,
+                anchor_len,
+                anchor_byte,
+                anchor_self_overlaps,
+                min_total_len,
+                min_other_len,
+                steps,
+                adj_table,
+                required_byte,
+            }));
+        }
+    }
+
+    None
+}
+
+/// Extract up to two mandatory exact ASCII bytes (excluding whitespace/newlines)
+/// that must appear in any match of `hir`, used for a fast `memchr` file skip
+/// when no trigram constraint or fast path applies.
+fn extract_required_ascii_bytes(hir: &Hir) -> Vec<u8> {
+    let mut out = Vec::new();
+    fn walk(hir: &Hir, out: &mut Vec<u8>) {
+        if out.len() >= 2 {
+            return;
+        }
+        match hir.kind() {
+            HirKind::Literal(lit) => {
+                for &b in &lit.0 {
+                    if b < 128 && !b.is_ascii_whitespace() && !out.contains(&b) {
+                        out.push(b);
+                        if out.len() >= 2 {
+                            return;
+                        }
+                    }
+                }
+            }
+            HirKind::Concat(subs) => {
+                for s in subs {
+                    walk(s, out);
+                    if out.len() >= 2 {
+                        return;
+                    }
+                }
+            }
+            HirKind::Capture(c) => walk(&c.sub, out),
+            HirKind::Repetition(rep) if rep.min >= 1 => walk(&rep.sub, out),
+            _ => {}
+        }
+    }
+    walk(hir, &mut out);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -824,6 +1941,75 @@ mod tests {
                         "{pattern}: {sample:?} lacks every literal of {group:?}"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn test_fast_regex_path_classification_and_parity() {
+        let exact_sens = RegexAnalysis::analyze(r"unwrap\(").unwrap();
+        assert!(matches!(
+            exact_sens.fast_path,
+            Some(FastRegexPath::ExactSensitive { .. })
+        ));
+
+        let exact_ci = RegexAnalysis::analyze(r"(?i)unwrap\(").unwrap();
+        assert!(matches!(
+            exact_ci.fast_path,
+            Some(FastRegexPath::ExactAsciiCi { .. })
+        ));
+
+        let prefix = RegexAnalysis::analyze(r"fn\s+\w+\(").unwrap();
+        assert!(matches!(
+            prefix.fast_path,
+            Some(FastRegexPath::PrefixChain(_))
+        ));
+
+        let suffix = RegexAnalysis::analyze(r"[a-z]+_[a-z]+_[a-z]+\(").unwrap();
+        assert!(matches!(
+            suffix.fast_path,
+            Some(FastRegexPath::SuffixChain(_))
+        ));
+
+        let overlap = RegexAnalysis::analyze(r"aa\w+").unwrap();
+        match &overlap.fast_path {
+            Some(FastRegexPath::PrefixChain(c)) => assert!(c.anchor_self_overlaps),
+            other => panic!("expected PrefixChain, got {other:?}"),
+        }
+
+        let bounded = RegexAnalysis::analyze(r"[a-z]{2,4}_[0-9]{1,3}\(").unwrap();
+        assert!(matches!(
+            bounded.fast_path,
+            Some(FastRegexPath::SuffixChain(_))
+        ));
+
+        let lines = [
+            "fn foo_bar_baz(x: i32) {",
+            "  fn\tbar(y)",
+            "fn  \u{00A0}café(z)",
+            "let x = a_b_c(1);",
+            "let y = foo_bar(2);",
+            "let z = a_b_c_d(3);",
+            "ab_12(ok)",
+            "a_12(too_short)",
+            "aaa_ident",
+            "xaa_ident",
+            "aa!aa_ok",
+            "UNWRAP(x)",
+            "unwrap(x)",
+            "// café comment without match",
+            "let s = \"\\u{017F}\";",
+        ];
+
+        for analysis in [&exact_sens, &exact_ci, &prefix, &suffix, &overlap, &bounded] {
+            let fp = analysis.fast_path.as_ref().unwrap();
+            for line in lines {
+                assert_eq!(
+                    fp.is_match_str(line, &analysis.regex),
+                    analysis.regex.is_match(line),
+                    "is_match_str mismatch for regex={} on line={line:?}",
+                    analysis.regex.as_str()
+                );
             }
         }
     }

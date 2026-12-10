@@ -482,6 +482,7 @@ pub fn apply_burst(
     let removals = ChangePlan {
         remove: plan.remove,
         index: Vec::new(),
+        canonical_known: Vec::new(),
     };
     let removing = removals.remove.len();
     install(

@@ -661,6 +661,34 @@ impl TrigramIndex {
         result
     }
 
+    /// Candidate documents that may contain the 2-byte folded sequence `[a, b]`
+    /// (union of all `[a, b, *]` and `[*, a, b]` posting lists).
+    ///
+    /// Note: documents whose content AND filename stem are both `< 3` bytes have
+    /// no trigrams and must be unioned separately by the caller (`short_docs`).
+    pub fn search_bigram(&self, a: u8, b: u8) -> RoaringBitmap {
+        let base = self.base();
+        let mut result = match base.as_deref() {
+            Some(base_ref) => base_ref.postings.search_bigram(a, b, &base_ref.void),
+            None => RoaringBitmap::new(),
+        };
+        if !self.shards_empty() {
+            for c in 0u8..=255 {
+                let t1 = Trigram([a, b, c]);
+                if let Some(docs) = self.shards[shard_of(&t1)].get(&t1) {
+                    result |= docs;
+                }
+                let t2 = Trigram([c, a, b]);
+                if t2 != t1 {
+                    if let Some(docs) = self.shards[shard_of(&t2)].get(&t2) {
+                        result |= docs;
+                    }
+                }
+            }
+        }
+        result
+    }
+
     /// `trigram`'s documents: the mapped list (decoded, without the void
     /// documents) united with the heap list. `None` when neither has it.
     fn list<'s>(
@@ -1011,5 +1039,32 @@ mod tests {
         assert!(results.contains(0));
         assert!(!results.contains(1));
         assert!(results.contains(2));
+    }
+
+    #[test]
+    fn test_search_bigram_in_memory_and_removals() {
+        let mut index = TrigramIndex::new();
+        index.add_document(0, "fn main() {}"); // contains "fn " -> starts with "fn"
+        index.add_document(1, "let x = 1; fn"); // ends with "fn" -> trigram " fn"
+        index.add_document(2, "hello world"); // no "fn"
+        index.add_document(3, "fn"); // 2-byte doc has no trigrams (handled via SearchEngine::short_docs)
+        index.finalize();
+
+        let hits = index.search_bigram(b'f', b'n');
+        assert!(hits.contains(0), "doc 0 starts trigram with fn");
+        assert!(hits.contains(1), "doc 1 ends trigram with fn");
+        assert!(!hits.contains(2), "doc 2 has no fn");
+        assert!(
+            !hits.contains(3),
+            "2-byte doc has no trigrams in TrigramIndex"
+        );
+
+        // Removing doc 0 must exclude it from bigram results.
+        let mut doomed = RoaringBitmap::new();
+        doomed.insert(0);
+        index.remove_documents(&doomed);
+        let hits = index.search_bigram(b'f', b'n');
+        assert!(!hits.contains(0));
+        assert!(hits.contains(1));
     }
 }

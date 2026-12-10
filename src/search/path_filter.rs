@@ -8,12 +8,23 @@ use globset::{Glob, GlobSet, GlobSetBuilder};
 use roaring::RoaringBitmap;
 use std::path::PathBuf;
 
-/// A compiled glob group, with a zero-DFA fast path when every pattern is a
-/// simple extension glob (`**/*.ext` / `*.ext`, e.g. `file:*.rs` or `lang:rust`).
+/// A compiled glob group, with zero-DFA fast paths for simple extension globs
+/// (`**/*.ext` / `*.ext`) and directory-segment globs (`**/<seg>/**`).
 #[derive(Debug, Clone)]
 enum CompiledGroup {
     /// Every pattern is `**/*.<ext>` (matches any path ending in one of `.ext`).
     Extensions(Vec<String>),
+    /// Single `**/<segment>/**` pattern with a prebuilt `memmem::Finder`.
+    DirSegment {
+        prefix: String,
+        mid: Box<memchr::memmem::Finder<'static>>,
+    },
+    /// Multiple `**/<segment>/**` patterns matched in a single pass over the
+    /// path's directory components using a first-byte bitmask prefilter.
+    DirSegments {
+        segments: Vec<String>,
+        first_byte_mask: [u64; 4],
+    },
     /// General `GlobSet` fallback.
     Globs(GlobSet),
 }
@@ -48,6 +59,38 @@ impl CompiledGroup {
             return Ok(Self::Extensions(exts));
         }
 
+        // Check if every expanded pattern is of the form `**/<literal_seg>/**`.
+        let mut segs: Vec<String> = Vec::with_capacity(expanded.len());
+        let mut all_dir_seg = !expanded.is_empty();
+        for norm in &expanded {
+            if let Some(seg) = norm.strip_prefix("**/").and_then(|s| s.strip_suffix("/**")) {
+                if !seg.is_empty() && !seg.contains(['/', '*', '?', '[', ']', '{', '}', '\\']) {
+                    segs.push(seg.to_string());
+                    continue;
+                }
+            }
+            all_dir_seg = false;
+            break;
+        }
+        if all_dir_seg {
+            if segs.len() == 1 {
+                let seg = segs.pop().expect("len == 1");
+                let prefix = format!("{seg}/");
+                let mid_str = format!("/{seg}/");
+                let mid = Box::new(memchr::memmem::Finder::new(mid_str.as_bytes()).into_owned());
+                return Ok(Self::DirSegment { prefix, mid });
+            }
+            let mut first_byte_mask = [0u64; 4];
+            for seg in &segs {
+                let b = seg.as_bytes()[0];
+                first_byte_mask[(b >> 6) as usize] |= 1u64 << (b & 63);
+            }
+            return Ok(Self::DirSegments {
+                segments: segs,
+                first_byte_mask,
+            });
+        }
+
         let mut builder = GlobSetBuilder::new();
         for normalized in &expanded {
             builder.add(Glob::new(normalized)?);
@@ -61,6 +104,29 @@ impl CompiledGroup {
     fn is_match(&self, path: &str) -> bool {
         match self {
             Self::Extensions(exts) => exts.iter().any(|suffix| path.ends_with(suffix.as_str())),
+            Self::DirSegment { prefix, mid } => {
+                path.starts_with(prefix.as_str()) || mid.find(path.as_bytes()).is_some()
+            }
+            Self::DirSegments {
+                segments,
+                first_byte_mask,
+            } => {
+                let bytes = path.as_bytes();
+                let mut start = 0usize;
+                for slash in memchr::memchr_iter(b'/', bytes) {
+                    if slash > start {
+                        let seg = &bytes[start..slash];
+                        let b0 = seg[0];
+                        if (first_byte_mask[(b0 >> 6) as usize] & (1u64 << (b0 & 63))) != 0
+                            && segments.iter().any(|s| s.as_bytes() == seg)
+                        {
+                            return true;
+                        }
+                    }
+                    start = slash + 1;
+                }
+                false
+            }
             Self::Globs(set) => set.is_match(path),
         }
     }
@@ -410,5 +476,59 @@ mod tests {
         assert!(filtered.contains(2));
         assert!(!filtered.contains(3));
         assert_eq!(filtered.len(), 2);
+    }
+
+    #[test]
+    fn test_dir_segment_fast_paths_match_globset() {
+        let cases = [
+            "",
+            "tests",
+            "tests/",
+            "tests/a.rs",
+            "/tests/a.rs",
+            "a/tests",
+            "a/tests/",
+            "a/tests/b.rs",
+            "a/mytests/b.rs",
+            "a/tests2/b.rs",
+            "a/vendor/x.py",
+            "vendor/x.py",
+            "a/node_modules/pkg/index.js",
+            "a\\tests\\b.rs",
+            "a\\vendor\\x.py",
+            "src/lib.rs",
+        ];
+
+        for patterns in [
+            vec!["**/tests/**".to_string()],
+            vec![
+                "**/tests/**".to_string(),
+                "**/vendor/**".to_string(),
+                "**/node_modules/**".to_string(),
+            ],
+        ] {
+            let group = CompiledGroup::build(&patterns, "test").unwrap();
+            if patterns.len() == 1 {
+                assert!(matches!(group, CompiledGroup::DirSegment { .. }));
+            } else {
+                assert!(matches!(group, CompiledGroup::DirSegments { .. }));
+            }
+            let filter = PathFilter::new(&[], &patterns).unwrap();
+            let mut gs = GlobSetBuilder::new();
+            for p in &patterns {
+                gs.add(Glob::new(p).unwrap());
+            }
+            let globset = gs.build().unwrap();
+
+            for path in cases {
+                let norm = path.replace('\\', "/");
+                let expected_excluded = globset.is_match(&norm);
+                assert_eq!(
+                    !filter.matches(path),
+                    expected_excluded,
+                    "parity mismatch for patterns={patterns:?} path={path:?}"
+                );
+            }
+        }
     }
 }

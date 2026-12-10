@@ -655,6 +655,15 @@ impl SymbolExtractor {
     }
 
     pub fn extract(&self, source: &str) -> Result<Vec<Symbol>> {
+        if self.extension == "rs" {
+            if let Some((symbols, _, _)) = super::rs_fast::extract_rust_source(source, false) {
+                return Ok(symbols);
+            }
+        } else if matches!(self.extension.as_str(), "py" | "pyi" | "pyw") {
+            if let Some((symbols, _, _)) = super::py_fast::extract_python_source(source, false) {
+                return Ok(symbols);
+            }
+        }
         let language = match self.language {
             Some(lang) => lang,
             None => return Ok(Vec::new()), // No symbols for unknown languages
@@ -1385,6 +1394,15 @@ impl SymbolExtractor {
 
     /// Extract import statements from source code
     pub fn extract_imports(&self, source: &str) -> Result<Vec<ImportStatement>> {
+        if self.extension == "rs" {
+            if let Some((_, imports, _)) = super::rs_fast::extract_rust_source(source, true) {
+                return Ok(imports);
+            }
+        } else if matches!(self.extension.as_str(), "py" | "pyi" | "pyw") {
+            if let Some((_, imports, _)) = super::py_fast::extract_python_source(source, true) {
+                return Ok(imports);
+            }
+        }
         let language = match self.language {
             Some(lang) => lang,
             None => return Ok(Vec::new()),
@@ -1427,6 +1445,23 @@ impl SymbolExtractor {
     /// the grammar's tags query reports, from the same single parse.
     #[allow(clippy::type_complexity)]
     pub fn extract_all_with_refs(
+        &self,
+        source: &str,
+    ) -> Result<(Vec<Symbol>, Vec<ImportStatement>, Vec<SymbolRef>)> {
+        if self.extension == "rs" {
+            if let Some(res) = super::rs_fast::extract_rust_source(source, true) {
+                return Ok(res);
+            }
+        } else if matches!(self.extension.as_str(), "py" | "pyi" | "pyw") {
+            if let Some(res) = super::py_fast::extract_python_source(source, true) {
+                return Ok(res);
+            }
+        }
+        self.extract_all_with_refs_tree_sitter(source)
+    }
+
+    #[allow(clippy::type_complexity)]
+    pub(super) fn extract_all_with_refs_tree_sitter(
         &self,
         source: &str,
     ) -> Result<(Vec<Symbol>, Vec<ImportStatement>, Vec<SymbolRef>)> {

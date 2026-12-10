@@ -2,6 +2,78 @@
 
 use super::*;
 
+/// Precomputed rare-pair ASCII case-insensitive substring matcher for scanning
+/// many short strings (such as symbol names) with zero per-item setup.
+#[derive(Clone, Copy)]
+pub(super) struct AsciiCiNeedle<'a> {
+    needle: &'a [u8],
+    pos1: usize,
+    b1_lo: u8,
+    b1_hi: u8,
+    pos2: usize,
+    b2_lo: u8,
+    b2_hi: u8,
+}
+
+impl<'a> AsciiCiNeedle<'a> {
+    #[inline]
+    pub(super) fn new(needle_lower: &'a [u8]) -> Self {
+        let (pos1, pos2) = if needle_lower.len() >= 2 {
+            select_rare_pair(needle_lower)
+        } else {
+            (0, 0)
+        };
+        let b1_lo = needle_lower.get(pos1).copied().unwrap_or(0);
+        let b2_lo = needle_lower.get(pos2).copied().unwrap_or(0);
+        Self {
+            needle: needle_lower,
+            pos1,
+            b1_lo,
+            b1_hi: b1_lo.to_ascii_uppercase(),
+            pos2,
+            b2_lo,
+            b2_hi: b2_lo.to_ascii_uppercase(),
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn contains_bytes(&self, haystack: &[u8]) -> bool {
+        let nlen = self.needle.len();
+        if nlen == 0 {
+            return true;
+        }
+        if haystack.len() < nlen {
+            return false;
+        }
+        let max_start = haystack.len() - nlen;
+        let mut i = 0usize;
+        if nlen == 1 {
+            while i <= max_start {
+                let h = haystack[i];
+                if h == self.b1_lo || h == self.b1_hi {
+                    return true;
+                }
+                i += 1;
+            }
+            return false;
+        }
+        while i <= max_start {
+            // SAFETY: `i <= haystack.len() - nlen` and `pos1, pos2 < nlen`.
+            let h1 = unsafe { *haystack.get_unchecked(i + self.pos1) };
+            if h1 == self.b1_lo || h1 == self.b1_hi {
+                let h2 = unsafe { *haystack.get_unchecked(i + self.pos2) };
+                if (h2 == self.b2_lo || h2 == self.b2_hi)
+                    && haystack[i..i + nlen].eq_ignore_ascii_case(self.needle)
+                {
+                    return true;
+                }
+            }
+            i += 1;
+        }
+        false
+    }
+}
+
 /// Case-insensitive substring search without heap allocation.
 /// `needle_lower` must be folded ([`fold_str`]). An ASCII needle is compared
 /// byte by byte, ASCII-case-insensitively; otherwise (or when the haystack
@@ -15,45 +87,7 @@ pub(super) fn contains_case_insensitive(haystack: &str, needle_lower: &str) -> b
     if !ascii_fold_suffices(haystack, needle_lower) {
         return unicode_ci_find(haystack, needle_lower).is_some();
     }
-    let needle_len = needle_lower.len();
-    if haystack.len() < needle_len {
-        return false;
-    }
-
-    let needle_bytes = needle_lower.as_bytes();
-    let haystack_bytes = haystack.as_bytes();
-    let first_needle = needle_bytes[0];
-    // Also match uppercase variant of first byte for faster skip
-    let first_needle_upper = if first_needle.is_ascii_lowercase() {
-        first_needle - 32
-    } else {
-        first_needle
-    };
-
-    let mut i = 0;
-    let max_start = haystack_bytes.len() - needle_len;
-
-    while i <= max_start {
-        let h = haystack_bytes[i];
-        // Quick first-byte check (handles both cases)
-        if h == first_needle || h == first_needle_upper {
-            // Check rest of needle
-            let mut matched = true;
-            for j in 1..needle_len {
-                let h = haystack_bytes[i + j];
-                let h_lower = if h.is_ascii_uppercase() { h + 32 } else { h };
-                if h_lower != needle_bytes[j] {
-                    matched = false;
-                    break;
-                }
-            }
-            if matched {
-                return true;
-            }
-        }
-        i += 1;
-    }
-    false
+    AsciiCiNeedle::new(needle_lower.as_bytes()).contains_bytes(haystack.as_bytes())
 }
 
 /// Maximum length of content to return per match (in bytes)
@@ -337,7 +371,7 @@ impl<'a> SymbolLineMaps<'a> {
     }
 
     #[inline(always)]
-    fn line_slice(&mut self, line: usize) -> &'a [crate::symbols::store::PackedSymbol] {
+    pub(super) fn line_slice(&mut self, line: usize) -> &'a [crate::symbols::store::PackedSymbol] {
         let packed = self.symbols.packed();
         let len = packed.len();
         if len == 0 {
@@ -378,15 +412,13 @@ impl<'a> SymbolLineMaps<'a> {
         &packed[start..end]
     }
 
-    /// Whether `line` (0-based, with its current text) holds a definition.
-    /// Symbols are captured at index time; when the file has changed on
-    /// disk since (file watching off, or not caught up) a recorded line may
-    /// now hold something else. It only counts while a symbol name
-    /// recorded for it is still on it, so an edit above a definition drops
-    /// the boost instead of moving it onto an unrelated line.
+    /// Check whether a pre-fetched symbol slice for a line holds a still-present definition.
     #[inline]
-    pub(super) fn is_definition_line(&mut self, line: usize, text: &str) -> bool {
-        let slice = self.line_slice(line);
+    pub(super) fn is_definition_in_slice(
+        &self,
+        slice: &[crate::symbols::store::PackedSymbol],
+        text: &str,
+    ) -> bool {
         if slice.is_empty() {
             return false;
         }
@@ -402,13 +434,13 @@ impl<'a> SymbolLineMaps<'a> {
             })
     }
 
+    /// Check whether any non-FileName symbol in a pre-fetched slice satisfies `pred`.
     #[inline]
-    pub(super) fn any_name_on_line(
-        &mut self,
-        line: usize,
+    pub(super) fn any_name_in_slice(
+        &self,
+        slice: &[crate::symbols::store::PackedSymbol],
         mut pred: impl FnMut(&str) -> bool,
     ) -> bool {
-        let slice = self.line_slice(line);
         if slice.is_empty() {
             return false;
         }
@@ -596,8 +628,71 @@ unsafe fn find_ascii_ci_avx2(
     let vm2 = _mm256_set1_epi8(m2 as i8);
     let ptr = bytes.as_ptr();
 
-    // Process 32 start positions per iteration while `i + 31 <= max_start`
-    // (guarantees `i + pos2 + 32 <= bytes.len()` since `pos2 < nlen`).
+    // 4x-unrolled 128 start positions per iteration while `i + 127 <= max_start`.
+    // Single `movemask` + branch per 128 bytes eliminates per-32B branch and
+    // newline-counting overhead on non-matching stretches.
+    while i + 127 <= max_start {
+        let p1 = ptr.add(i + pos1);
+        let p2 = ptr.add(i + pos2);
+        let e0 = _mm256_and_si256(
+            _mm256_cmpeq_epi8(
+                _mm256_or_si256(_mm256_loadu_si256(p1 as *const __m256i), vm1),
+                vb1,
+            ),
+            _mm256_cmpeq_epi8(
+                _mm256_or_si256(_mm256_loadu_si256(p2 as *const __m256i), vm2),
+                vb2,
+            ),
+        );
+        let e1 = _mm256_and_si256(
+            _mm256_cmpeq_epi8(
+                _mm256_or_si256(_mm256_loadu_si256(p1.add(32) as *const __m256i), vm1),
+                vb1,
+            ),
+            _mm256_cmpeq_epi8(
+                _mm256_or_si256(_mm256_loadu_si256(p2.add(32) as *const __m256i), vm2),
+                vb2,
+            ),
+        );
+        let e2 = _mm256_and_si256(
+            _mm256_cmpeq_epi8(
+                _mm256_or_si256(_mm256_loadu_si256(p1.add(64) as *const __m256i), vm1),
+                vb1,
+            ),
+            _mm256_cmpeq_epi8(
+                _mm256_or_si256(_mm256_loadu_si256(p2.add(64) as *const __m256i), vm2),
+                vb2,
+            ),
+        );
+        let e3 = _mm256_and_si256(
+            _mm256_cmpeq_epi8(
+                _mm256_or_si256(_mm256_loadu_si256(p1.add(96) as *const __m256i), vm1),
+                vb1,
+            ),
+            _mm256_cmpeq_epi8(
+                _mm256_or_si256(_mm256_loadu_si256(p2.add(96) as *const __m256i), vm2),
+                vb2,
+            ),
+        );
+        let any = _mm256_or_si256(_mm256_or_si256(e0, e1), _mm256_or_si256(e2, e3));
+        if _mm256_movemask_epi8(any) != 0 {
+            for (chunk_idx, ev) in [e0, e1, e2, e3].into_iter().enumerate() {
+                let mut mask = _mm256_movemask_epi8(ev) as u32;
+                let base = i + chunk_idx * 32;
+                while mask != 0 {
+                    let tz = mask.trailing_zeros() as usize;
+                    let cand = base + tz;
+                    if eq_ascii_ci_at(bytes, cand, needle) {
+                        return Some(cand);
+                    }
+                    mask &= mask - 1;
+                }
+            }
+        }
+        i += 128;
+    }
+
+    // 32 start positions per iteration for remaining chunks.
     while i + 31 <= max_start {
         let v1 = _mm256_loadu_si256(ptr.add(i + pos1) as *const __m256i);
         let v2 = _mm256_loadu_si256(ptr.add(i + pos2) as *const __m256i);
@@ -696,7 +791,7 @@ pub(super) fn for_each_ascii_ci_line_hit<'a>(
             nl_pos
         };
         if line_start > counted_upto {
-            line_num += memchr::memchr_iter(b'\n', &bytes[counted_upto..line_start]).count();
+            line_num += count_newlines_fast(&bytes[counted_upto..line_start]);
         }
         // Both bounds sit on newline bytes (or the buffer edges), which are
         // always char boundaries in valid UTF-8.
@@ -720,6 +815,431 @@ pub(super) fn for_each_ascii_ci_line_hit<'a>(
             break;
         }
     }
+}
+
+/// Fast 4x-unrolled AVX2 newline counter using `vpcmpeqb` + `vpsubb` + `vpsadbw`.
+#[inline]
+pub(super) fn count_newlines_fast(bytes: &[u8]) -> usize {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if bytes.len() >= 32 && std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 checked above; all loads stay within `bytes`.
+            return unsafe { count_newlines_avx2(bytes) };
+        }
+    }
+    if bytes.len() < 32 {
+        return bytes.iter().filter(|&&b| b == b'\n').count();
+    }
+    memchr::memchr_iter(b'\n', bytes).count()
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn count_newlines_avx2(bytes: &[u8]) -> usize {
+    use std::arch::x86_64::*;
+    let nl = _mm256_set1_epi8(b'\n' as i8);
+    let zero = _mm256_setzero_si256();
+    let ptr = bytes.as_ptr();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut total = 0usize;
+
+    // Accumulate up to 63 * 4 = 252 <= 255 newline matches per u8 lane before
+    // reducing with a single `_mm256_sad_epu8` (12 instructions per 128 bytes).
+    while i + 128 <= len {
+        let mut acc = zero;
+        let block_end = (i + 63 * 128).min(len - 127);
+        while i < block_end {
+            let c0 = _mm256_cmpeq_epi8(_mm256_loadu_si256(ptr.add(i) as *const __m256i), nl);
+            let c1 = _mm256_cmpeq_epi8(_mm256_loadu_si256(ptr.add(i + 32) as *const __m256i), nl);
+            let c2 = _mm256_cmpeq_epi8(_mm256_loadu_si256(ptr.add(i + 64) as *const __m256i), nl);
+            let c3 = _mm256_cmpeq_epi8(_mm256_loadu_si256(ptr.add(i + 96) as *const __m256i), nl);
+            acc = _mm256_sub_epi8(acc, c0);
+            acc = _mm256_sub_epi8(acc, c1);
+            acc = _mm256_sub_epi8(acc, c2);
+            acc = _mm256_sub_epi8(acc, c3);
+            i += 128;
+        }
+        let sad = _mm256_sad_epu8(acc, zero);
+        total += (_mm256_extract_epi64::<0>(sad)
+            + _mm256_extract_epi64::<1>(sad)
+            + _mm256_extract_epi64::<2>(sad)
+            + _mm256_extract_epi64::<3>(sad)) as usize;
+    }
+    while i + 32 <= len {
+        let m = _mm256_movemask_epi8(_mm256_cmpeq_epi8(
+            _mm256_loadu_si256(ptr.add(i) as *const __m256i),
+            nl,
+        )) as u32;
+        total += m.count_ones() as usize;
+        i += 32;
+    }
+    for &b in &bytes[i..] {
+        total += usize::from(b == b'\n');
+    }
+    total
+}
+
+/// Whether `bytes` contains UTF-8 `ſ` (U+017F) or `K` (U+212A), the only
+/// non-ASCII code points that simple-case-fold to ASCII (`'s'` and `'k'`).
+#[inline]
+pub(super) fn contains_long_s_or_kelvin(bytes: &[u8]) -> bool {
+    memmem::find(bytes, "\u{017F}".as_bytes()).is_some()
+        || memmem::find(bytes, "\u{212A}".as_bytes()).is_some()
+}
+
+/// Fast 8-byte SWAR check that every byte in `bytes` is in `1..=127`.
+#[inline(always)]
+fn is_ascii_no_nul_swar(bytes: &[u8]) -> bool {
+    const LO: u64 = 0x0101_0101_0101_0101;
+    const HI: u64 = 0x8080_8080_8080_8080;
+    let mut i = 0usize;
+    let len = bytes.len();
+    let ptr = bytes.as_ptr();
+    while i + 8 <= len {
+        // SAFETY: `i + 8 <= len`.
+        let w = unsafe { (ptr.add(i) as *const u64).read_unaligned() };
+        if ((w | w.wrapping_sub(LO)) & HI) != 0 {
+            return false;
+        }
+        i += 8;
+    }
+    while i < len {
+        // SAFETY: `i < len`.
+        if unsafe { *ptr.add(i) }.wrapping_sub(1) >= 0x7F {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Single-pass check that every byte in `bytes` is in `1..=127` (pure ASCII
+/// and NUL-free, so valid UTF-8 and not UTF-16).
+#[inline]
+pub(super) fn is_ascii_no_nul_fast(bytes: &[u8]) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if bytes.len() >= 32 && std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 checked above; all loads stay within `bytes`.
+            return unsafe { is_ascii_no_nul_avx2(bytes) };
+        }
+    }
+    is_ascii_no_nul_swar(bytes)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn is_ascii_no_nul_avx2(bytes: &[u8]) -> bool {
+    use std::arch::x86_64::*;
+    let zero = _mm256_setzero_si256();
+    let ptr = bytes.as_ptr();
+    let len = bytes.len();
+    let mut i = 0usize;
+    while i + 128 <= len {
+        let a = _mm256_loadu_si256(ptr.add(i) as *const __m256i);
+        let b = _mm256_loadu_si256(ptr.add(i + 32) as *const __m256i);
+        let c = _mm256_loadu_si256(ptr.add(i + 64) as *const __m256i);
+        let d = _mm256_loadu_si256(ptr.add(i + 96) as *const __m256i);
+        let hi = _mm256_or_si256(_mm256_or_si256(a, b), _mm256_or_si256(c, d));
+        let z0 = _mm256_or_si256(_mm256_cmpeq_epi8(a, zero), _mm256_cmpeq_epi8(b, zero));
+        let z1 = _mm256_or_si256(_mm256_cmpeq_epi8(c, zero), _mm256_cmpeq_epi8(d, zero));
+        let bad = _mm256_or_si256(hi, _mm256_or_si256(z0, z1));
+        if _mm256_movemask_epi8(bad) != 0 {
+            return false;
+        }
+        i += 128;
+    }
+    while i + 32 <= len {
+        let v = _mm256_loadu_si256(ptr.add(i) as *const __m256i);
+        let bad = _mm256_or_si256(v, _mm256_cmpeq_epi8(v, zero));
+        if _mm256_movemask_epi8(bad) != 0 {
+            return false;
+        }
+        i += 32;
+    }
+    is_ascii_no_nul_swar(&bytes[i..])
+}
+
+/// Validate a single raw line slice as UTF-8 (rejecting NUL bytes so UTF-16
+/// falls back to transcoding). Returns `(line_str, is_ascii)`.
+#[inline]
+pub(super) fn validate_line_utf8(raw: &[u8]) -> Option<(&str, bool)> {
+    if is_ascii_no_nul_fast(raw) {
+        // SAFETY: `is_ascii_no_nul_fast` verified every byte is in `1..=127`.
+        return Some((unsafe { std::str::from_utf8_unchecked(raw) }, true));
+    }
+    if memchr::memchr(0, raw).is_some() {
+        return None;
+    }
+    std::str::from_utf8(raw).ok().map(|s| (s, false))
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn for_each_ascii_ci_line_hit_bytes_avx2<'a>(
+    raw: &'a [u8],
+    needle: &[u8],
+    pos1: usize,
+    pos2: usize,
+    whole_file_ascii_no_nul: bool,
+    on_hit: &mut impl FnMut(LineHit<'a>) -> bool,
+) -> Option<()> {
+    use std::arch::x86_64::*;
+
+    let nlen = needle.len();
+    let max_start = raw.len() - nlen;
+    let b1 = needle[pos1];
+    let b2 = needle[pos2];
+    let m1 = if b1.is_ascii_lowercase() { 0x20u8 } else { 0u8 };
+    let m2 = if b2.is_ascii_lowercase() { 0x20u8 } else { 0u8 };
+    let vb1 = _mm256_set1_epi8(b1 as i8);
+    let vm1 = _mm256_set1_epi8(m1 as i8);
+    let vb2 = _mm256_set1_epi8(b2 as i8);
+    let vm2 = _mm256_set1_epi8(m2 as i8);
+    let ptr = raw.as_ptr();
+
+    let mut line_num = 0usize;
+    let mut counted_upto = 0usize;
+    let mut from = 0usize;
+
+    'outer: while from <= max_start {
+        let mut i = from;
+        let mut found: Option<usize> = None;
+
+        while i + 127 <= max_start {
+            let p1 = ptr.add(i + pos1);
+            let p2 = ptr.add(i + pos2);
+            let e0 = _mm256_and_si256(
+                _mm256_cmpeq_epi8(
+                    _mm256_or_si256(_mm256_loadu_si256(p1 as *const __m256i), vm1),
+                    vb1,
+                ),
+                _mm256_cmpeq_epi8(
+                    _mm256_or_si256(_mm256_loadu_si256(p2 as *const __m256i), vm2),
+                    vb2,
+                ),
+            );
+            let e1 = _mm256_and_si256(
+                _mm256_cmpeq_epi8(
+                    _mm256_or_si256(_mm256_loadu_si256(p1.add(32) as *const __m256i), vm1),
+                    vb1,
+                ),
+                _mm256_cmpeq_epi8(
+                    _mm256_or_si256(_mm256_loadu_si256(p2.add(32) as *const __m256i), vm2),
+                    vb2,
+                ),
+            );
+            let e2 = _mm256_and_si256(
+                _mm256_cmpeq_epi8(
+                    _mm256_or_si256(_mm256_loadu_si256(p1.add(64) as *const __m256i), vm1),
+                    vb1,
+                ),
+                _mm256_cmpeq_epi8(
+                    _mm256_or_si256(_mm256_loadu_si256(p2.add(64) as *const __m256i), vm2),
+                    vb2,
+                ),
+            );
+            let e3 = _mm256_and_si256(
+                _mm256_cmpeq_epi8(
+                    _mm256_or_si256(_mm256_loadu_si256(p1.add(96) as *const __m256i), vm1),
+                    vb1,
+                ),
+                _mm256_cmpeq_epi8(
+                    _mm256_or_si256(_mm256_loadu_si256(p2.add(96) as *const __m256i), vm2),
+                    vb2,
+                ),
+            );
+            let any = _mm256_or_si256(_mm256_or_si256(e0, e1), _mm256_or_si256(e2, e3));
+            if _mm256_movemask_epi8(any) != 0 {
+                for (chunk_idx, ev) in [e0, e1, e2, e3].into_iter().enumerate() {
+                    let mut mask = _mm256_movemask_epi8(ev) as u32;
+                    let base = i + chunk_idx * 32;
+                    while mask != 0 {
+                        let tz = mask.trailing_zeros() as usize;
+                        let cand = base + tz;
+                        if eq_ascii_ci_at(raw, cand, needle) {
+                            found = Some(cand);
+                            break;
+                        }
+                        mask &= mask - 1;
+                    }
+                    if found.is_some() {
+                        break;
+                    }
+                }
+                if found.is_some() {
+                    break;
+                }
+            }
+            i += 128;
+        }
+
+        if found.is_none() {
+            while i + 31 <= max_start {
+                let v1 = _mm256_loadu_si256(ptr.add(i + pos1) as *const __m256i);
+                let v2 = _mm256_loadu_si256(ptr.add(i + pos2) as *const __m256i);
+                let eq1 = _mm256_cmpeq_epi8(_mm256_or_si256(v1, vm1), vb1);
+                let eq2 = _mm256_cmpeq_epi8(_mm256_or_si256(v2, vm2), vb2);
+                let mut mask = _mm256_movemask_epi8(_mm256_and_si256(eq1, eq2)) as u32;
+                while mask != 0 {
+                    let tz = mask.trailing_zeros() as usize;
+                    let cand = i + tz;
+                    if eq_ascii_ci_at(raw, cand, needle) {
+                        found = Some(cand);
+                        break;
+                    }
+                    mask &= mask - 1;
+                }
+                if found.is_some() {
+                    break;
+                }
+                i += 32;
+            }
+        }
+
+        let pos = match found {
+            Some(p) => p,
+            None => match find_ascii_ci_sse2(raw, i, needle, pos1, b1, m1, pos2, b2, m2) {
+                Some(p) => p,
+                None => break 'outer,
+            },
+        };
+
+        let line_start = memchr::memrchr(b'\n', &raw[from..pos]).map_or(from, |k| from + k + 1);
+        let nl_pos = memchr::memchr(b'\n', &raw[pos..]).map_or(raw.len(), |k| pos + k);
+        let line_end = if nl_pos > line_start && raw[nl_pos - 1] == b'\r' {
+            nl_pos - 1
+        } else {
+            nl_pos
+        };
+        if line_start > counted_upto {
+            let gap = &raw[counted_upto..line_start];
+            line_num += if gap.len() >= 32 {
+                count_newlines_avx2(gap)
+            } else {
+                gap.iter().filter(|&&b| b == b'\n').count()
+            };
+        }
+        let line_raw = &raw[line_start..line_end];
+        let line = if whole_file_ascii_no_nul {
+            // SAFETY: `is_ascii_no_nul_fast(raw)` verified every byte in `raw` is in `1..=127`.
+            std::str::from_utf8_unchecked(line_raw)
+        } else if (line_raw.len() < 32 && is_ascii_no_nul_swar(line_raw))
+            || (line_raw.len() >= 32 && is_ascii_no_nul_avx2(line_raw))
+        {
+            std::str::from_utf8_unchecked(line_raw)
+        } else if memchr::memchr(0, line_raw).is_some() {
+            return None;
+        } else {
+            std::str::from_utf8(line_raw).ok()?
+        };
+        let end = (pos - line_start + nlen).min(line.len());
+        if !on_hit(LineHit {
+            line_num,
+            line,
+            start: pos - line_start,
+            end,
+        }) {
+            return Some(());
+        }
+        if nl_pos < raw.len() {
+            from = nl_pos + 1;
+            counted_upto = from;
+            line_num += 1;
+        } else {
+            break;
+        }
+    }
+    Some(())
+}
+
+/// Raw-byte ASCII case-insensitive line scanner.
+///
+/// Uses the 4x-unrolled 128 B/iter AVX2 prefilter (hoisted once per file) and
+/// lazily counts newlines only up to matched lines, validating UTF-8 only on
+/// matched lines. Returns `None` if a matched line is not valid UTF-8 (e.g.
+/// Latin-1 / UTF-16) or if `needle_lower` contains `'s'`/`'k'` and `raw`
+/// contains `ſ`/`K`, signalling the caller to fall back to the decoded `&str`.
+#[inline]
+pub(super) fn for_each_ascii_ci_line_hit_bytes<'a>(
+    raw: &'a [u8],
+    needle_lower: &str,
+    mut on_hit: impl FnMut(LineHit<'a>) -> bool,
+) -> Option<()> {
+    let needle = needle_lower.as_bytes();
+    let nlen = needle.len();
+    if nlen == 0 || raw.len() < nlen {
+        return Some(());
+    }
+    let has_s_or_k = needle.contains(&b's') || needle.contains(&b'k');
+    let whole_file_ascii_no_nul = if has_s_or_k {
+        if is_ascii_no_nul_fast(raw) {
+            true
+        } else {
+            if contains_long_s_or_kelvin(raw) {
+                return None;
+            }
+            false
+        }
+    } else {
+        false
+    };
+    let pair = (nlen >= 2).then(|| select_rare_pair(needle));
+    #[cfg(target_arch = "x86_64")]
+    if let Some((pos1, pos2)) = pair {
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 checked above; all loads stay within `raw`.
+            return unsafe {
+                for_each_ascii_ci_line_hit_bytes_avx2(
+                    raw,
+                    needle,
+                    pos1,
+                    pos2,
+                    whole_file_ascii_no_nul,
+                    &mut on_hit,
+                )
+            };
+        }
+    }
+    let mut line_num = 0usize;
+    let mut counted_upto = 0usize;
+    let mut from = 0usize;
+    while let Some(pos) = find_ascii_ci_from(raw, from, needle, pair) {
+        let line_start = memchr::memrchr(b'\n', &raw[from..pos]).map_or(from, |k| from + k + 1);
+        let nl_pos = memchr::memchr(b'\n', &raw[pos..]).map_or(raw.len(), |k| pos + k);
+        let line_end = if nl_pos > line_start && raw[nl_pos - 1] == b'\r' {
+            nl_pos - 1
+        } else {
+            nl_pos
+        };
+        if line_start > counted_upto {
+            line_num += count_newlines_fast(&raw[counted_upto..line_start]);
+        }
+        let line = if whole_file_ascii_no_nul {
+            // SAFETY: `is_ascii_no_nul_fast(raw)` verified every byte in `raw` is in `1..=127`.
+            unsafe { std::str::from_utf8_unchecked(&raw[line_start..line_end]) }
+        } else {
+            validate_line_utf8(&raw[line_start..line_end])?.0
+        };
+        let end = (pos - line_start + nlen).min(line.len());
+        if !on_hit(LineHit {
+            line_num,
+            line,
+            start: pos - line_start,
+            end,
+        }) {
+            return Some(());
+        }
+        if nl_pos < raw.len() {
+            from = nl_pos + 1;
+            counted_upto = from;
+            line_num += 1;
+        } else {
+            break;
+        }
+    }
+    Some(())
 }
 
 /// Find the lines of `content` containing `needle_lower` (ASCII, lowercase),
@@ -771,8 +1291,27 @@ pub(super) fn prev_char_start(bytes: &[u8], idx: usize) -> Option<usize> {
 #[inline]
 pub(super) fn is_whole_word(line: &str, start: usize, end: usize) -> bool {
     let b = line.as_bytes();
-    let before = prev_char_start(b, start).is_some_and(|i| is_word_char_at(b, i));
-    !before && !is_word_char_at(b, end)
+    if start > 0 {
+        let prev = b[start - 1];
+        if prev < 0x80 {
+            if prev.is_ascii_alphanumeric() || prev == b'_' {
+                return false;
+            }
+        } else if prev_char_start(b, start).is_some_and(|i| is_word_char_at(b, i)) {
+            return false;
+        }
+    }
+    if end < b.len() {
+        let next = b[end];
+        if next < 0x80 {
+            if next.is_ascii_alphanumeric() || next == b'_' {
+                return false;
+            }
+        } else if is_word_char_at(b, end) {
+            return false;
+        }
+    }
+    true
 }
 
 /// Lines containing `needle` under `opts` (first qualifying hit per line).
@@ -1000,8 +1539,10 @@ pub(super) fn calculate_score_inline(
 
     // Boost for exact case-sensitive matches (using the original un-lowered query).
     // Fast-path: check the matched span first so matching-case hits avoid a full line scan.
-    if line.get(match_start..match_end) == Some(original_query)
-        || contains_bytes_fast(line.as_bytes(), original_query.as_bytes())
+    let line_bytes = line.as_bytes();
+    let orig_bytes = original_query.as_bytes();
+    if (match_end <= line_bytes.len() && &line_bytes[match_start..match_end] == orig_bytes)
+        || contains_bytes_fast(line_bytes, orig_bytes)
     {
         score *= w.exact_case;
     }
@@ -1017,7 +1558,7 @@ pub(super) fn calculate_score_inline(
     }
 
     // Boost for shorter lines (more relevant) — gentle logarithmic curve
-    score *= w.line_length_factor(line.len());
+    score *= w.line_length_factor(line_bytes.len());
 
     // A public definition is what a reader usually wants first: `pub fn
     // block_on` in runtime.rs over the scheduler's internal `fn block_on`.
@@ -1034,8 +1575,12 @@ pub(super) fn calculate_score_inline(
     // visibility and other item modifiers: `pub fn block_on` starts with
     // `fn block_on` as far as a reader is concerned.
     let head = strip_item_modifiers(trimmed);
-    if head.len() >= query_lower.len()
-        && head.as_bytes()[..query_lower.len()].eq_ignore_ascii_case(query_lower.as_bytes())
+    let head_bytes = head.as_bytes();
+    let ql_bytes = query_lower.as_bytes();
+    if !ql_bytes.is_empty()
+        && head_bytes.len() >= ql_bytes.len()
+        && head_bytes[0].eq_ignore_ascii_case(&ql_bytes[0])
+        && head_bytes[1..ql_bytes.len()].eq_ignore_ascii_case(&ql_bytes[1..])
     {
         score *= w.line_start;
     }
@@ -1104,4 +1649,115 @@ pub(super) fn calculate_score_regex_inline(
 
     // Apply pre-computed dependency boost
     score * dependency_boost
+}
+
+#[cfg(test)]
+mod fast_scan_tests {
+    use super::*;
+
+    #[test]
+    fn test_ascii_ci_needle_parity() {
+        let needles = ["e", "fn", "error", "config", "return", "x"];
+        let haystacks = [
+            "",
+            "e",
+            "E",
+            "Error",
+            "IoError",
+            "MyConfigBuilder",
+            "return_value",
+            "RETURN",
+            "no_match_here",
+            "short",
+            "a_very_long_symbol_name_with_Error_at_the_end",
+        ];
+        for n in needles {
+            let needle = AsciiCiNeedle::new(n.as_bytes());
+            for h in haystacks {
+                let expected = h.to_ascii_lowercase().contains(n);
+                assert_eq!(
+                    needle.contains_bytes(h.as_bytes()),
+                    expected,
+                    "needle={n:?} haystack={h:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_count_newlines_fast_across_simd_and_sad_boundaries() {
+        for len in [0, 1, 15, 16, 31, 32, 33, 63, 64, 127, 128, 255, 256, 1024] {
+            let mut buf = vec![b'a'; len];
+            for i in (0..len).step_by(7) {
+                buf[i] = b'\n';
+            }
+            let expected = buf.iter().filter(|&&b| b == b'\n').count();
+            assert_eq!(count_newlines_fast(&buf), expected, "len={len}");
+        }
+        // Exceed 63 * 128 = 8064 bytes of consecutive '\n' to exercise the SAD flush boundary.
+        let all_nl = vec![b'\n'; 20_000];
+        assert_eq!(count_newlines_fast(&all_nl), 20_000);
+        let mut mixed = vec![b'\n'; 17_000];
+        for i in (0..mixed.len()).step_by(3) {
+            mixed[i] = b'x';
+        }
+        let expected = mixed.iter().filter(|&&b| b == b'\n').count();
+        assert_eq!(count_newlines_fast(&mixed), expected);
+    }
+
+    #[test]
+    fn test_is_ascii_no_nul_fast_boundaries() {
+        for len in [0, 1, 7, 8, 9, 15, 16, 31, 32, 33, 64, 128, 200] {
+            let clean = vec![b'x'; len];
+            assert!(is_ascii_no_nul_fast(&clean), "clean len={len}");
+            if len > 0 {
+                for pos in [0, len / 2, len - 1] {
+                    let mut with_nul = clean.clone();
+                    with_nul[pos] = 0;
+                    assert!(!is_ascii_no_nul_fast(&with_nul), "nul len={len} pos={pos}");
+                    let mut with_hi = clean.clone();
+                    with_hi[pos] = 0x80;
+                    assert!(!is_ascii_no_nul_fast(&with_hi), "hi len={len} pos={pos}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_for_each_ascii_ci_line_hit_bytes_edge_cases() {
+        // Multi-line CRLF + LF + AVX2 boundary offsets.
+        let mut text = String::new();
+        for i in 0..40 {
+            if i % 5 == 0 {
+                text.push_str(&format!("line {i}: ReTuRn value_{i};\r\n"));
+            } else {
+                text.push_str(&format!("line {i}: ordinary padding text here\n"));
+            }
+        }
+        let mut hits = Vec::new();
+        let res = for_each_ascii_ci_line_hit_bytes(text.as_bytes(), "return", |h| {
+            hits.push((h.line_num, h.line.to_string(), h.start, h.end));
+            true
+        });
+        assert!(res.is_some());
+        assert_eq!(hits.len(), 8);
+        assert_eq!(hits[0].0, 0);
+        assert_eq!(&hits[0].1[hits[0].2..hits[0].3], "ReTuRn");
+        assert!(!hits[0].1.ends_with('\r'));
+        assert_eq!(hits[7].0, 35);
+
+        // Long-s / Kelvin sign triggers `None` fallback when needle contains 's' or 'k'.
+        let kelvin = "temperature \u{212A}elvin\n".as_bytes();
+        assert!(for_each_ascii_ci_line_hit_bytes(kelvin, "kelvin", |_| true).is_none());
+        let long_s = "long \u{017F}ound\n".as_bytes();
+        assert!(for_each_ascii_ci_line_hit_bytes(long_s, "sound", |_| true).is_none());
+
+        // Invalid UTF-8 on a matching line triggers `None` fallback.
+        let bad_utf8 = b"before\nreturn \xFF\xFE bad\nafter\n";
+        assert!(for_each_ascii_ci_line_hit_bytes(bad_utf8, "return", |_| true).is_none());
+
+        // NUL byte on a matching line triggers `None` fallback.
+        let with_nul = b"ok\nreturn\0here\n";
+        assert!(for_each_ascii_ci_line_hit_bytes(with_nul, "return", |_| true).is_none());
+    }
 }
