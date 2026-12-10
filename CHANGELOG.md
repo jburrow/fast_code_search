@@ -24,10 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   text (-15% to -78% wall-clock), regex (-25% to -35% wall-clock, -31%
   to -55% instructions), and symbols/references (-14% to -28% wall-clock,
   -25% to -42% instructions) on `tokio` + `Django` via native single-pass
-  Rust/Python extractors with transparent tree-sitter fallback and mimalloc
-  tree-sitter allocation, 2-byte bigram trigram lookup, Unix `openat` root
-  descriptors with 8 KiB partial prefix reads and 4×-unrolled AVX2
-  scanning, precompiled ASCII regex chain matchers, SWAR clean-path
+  Rust/Python extractors with transparent tree-sitter fallback, 2-byte
+  bigram trigram lookup, Unix `openat` root descriptors with 8 KiB partial
+  prefix reads and 4×-unrolled AVX2 scanning, precompiled ASCII regex chain matchers, SWAR clean-path
   hashing, zero-DFA directory-segment glob matching, exact Phase-1 symbol
   upper-bound pruning, and mtime-cached `.gitignore` probes.
 
