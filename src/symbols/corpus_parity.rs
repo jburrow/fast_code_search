@@ -4,7 +4,7 @@
 //! pinned corpora:
 //!
 //! ```bash
-//! FCS_PARITY_CORPUS=bench-corpus/tokio:bench-corpus/django \
+//! FCS_PARITY_CORPUS=bench-corpus/tokio:bench-corpus/django:bench-corpus/express:bench-corpus/nest \
 //!   cargo test --release --lib symbols::corpus_parity -- --ignored
 //! ```
 //!
@@ -12,7 +12,7 @@
 //! (same name and line), or when it stops early in a file, which is how a
 //! derailed parse shows (the rest of the file's symbols missing). Kinds,
 //! spans and references are allowed to differ: the known differences are
-//! listed in `docs/book/src/reference/symbols.md`.
+//! listed in `docs/book/src/reference/reference-support.md`.
 
 use super::extractor::{Symbol, SymbolExtractor};
 use std::collections::BTreeSet;

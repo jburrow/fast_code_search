@@ -62,6 +62,23 @@ jobs:
           path: bench-corpus/django
           fetch-depth: 1
 
+      # JavaScript and TypeScript for the symbol parser check below.
+      - name: Check out express (corpus)
+        uses: actions/checkout@v4
+        with:
+          repository: expressjs/express
+          ref: v5.1.0
+          path: bench-corpus/express
+          fetch-depth: 1
+      - name: Check out nest (corpus)
+        uses: actions/checkout@v4
+        with:
+          repository: nestjs/nest
+          ref: v11.1.0
+          path: bench-corpus/nest
+          fetch-depth: 1
+          sparse-checkout: packages
+
       - name: Install Protoc and ripgrep
         run: sudo apt-get update && sudo apt-get install -y protobuf-compiler ripgrep
 
@@ -83,14 +100,14 @@ jobs:
         env:
           SEED: ${{ github.event_name == 'pull_request' && '1' || github.run_id }}
 
-      # Rust and Python symbols come from fcs's own single-pass parsers
-      # (src/symbols/rs_fast.rs, py_fast.rs). On the same corpora, they must
+      # Rust, Python, JavaScript and TypeScript symbols come from fcs's own
+      # single-pass parsers (src/symbols/*_fast.rs). On these corpora, they must
       # find every definition the tree-sitter path finds, and must not stop
       # early in a file (src/symbols/corpus_parity.rs).
       - name: Symbol parsers against tree-sitter
         run: cargo test --release --lib symbols::corpus_parity -- --ignored --nocapture
         env:
-          FCS_PARITY_CORPUS: bench-corpus/tokio:bench-corpus/django
+          FCS_PARITY_CORPUS: bench-corpus/tokio:bench-corpus/django:bench-corpus/express:bench-corpus/nest
 
       # The same backtest on an index that got there another way: built by
       # the server's indexer, saved and loaded again as a restart does; and

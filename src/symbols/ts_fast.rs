@@ -355,6 +355,73 @@ fn is_ident_like(kind: TokKind) -> bool {
     )
 }
 
+/// Reserved words are ordinary names after `.` / `?.` (`map.delete(k)`,
+/// `p.catch(f)`, `key.export()`) and as method names (`delete(key) { .. }`,
+/// `get class() { .. }`, `async import(..) { .. }`). Lexed as keywords there,
+/// those methods and the calls to them were lost. A keyword is a method name
+/// when it follows `{`, `}`, `;`, `,`, `*` or a member modifier and is
+/// followed by `( .. )` and then `{` or `:` (a return type).
+fn demote_keyword_names(toks: &mut [Tok], close_of: &[u32]) {
+    for i in 0..toks.len() {
+        let TokKind::Kw(kw) = toks[i].kind else {
+            continue;
+        };
+        let prev = i.checked_sub(1).map(|p| toks[p].kind);
+        let name = if matches!(prev, Some(TokKind::Dot | TokKind::QDot)) {
+            true
+        } else {
+            let after_modifier = matches!(
+                prev,
+                Some(
+                    TokKind::Star
+                        | TokKind::Kw(
+                            TsKw::Public
+                                | TsKw::Private
+                                | TsKw::Protected
+                                | TsKw::Static
+                                | TsKw::Override
+                                | TsKw::Readonly
+                                | TsKw::Abstract
+                                | TsKw::Async
+                                | TsKw::Get
+                                | TsKw::Set
+                                | TsKw::Declare
+                        )
+                )
+            );
+            let statement_kw = matches!(
+                kw,
+                TsKw::If
+                    | TsKw::Else
+                    | TsKw::For
+                    | TsKw::While
+                    | TsKw::Do
+                    | TsKw::Switch
+                    | TsKw::Catch
+                    | TsKw::With
+                    | TsKw::Case
+                    | TsKw::New
+            );
+            let method_start = after_modifier
+                || matches!(
+                    prev,
+                    None | Some(TokKind::LBrace | TokKind::RBrace | TokKind::Semi | TokKind::Comma)
+                );
+            method_start
+                && !matches!(kw, TsKw::Function)
+                && (after_modifier || !statement_kw)
+                && toks.get(i + 1).is_some_and(|t| t.kind == TokKind::LParen)
+                && close_of
+                    .get(i + 1)
+                    .and_then(|&c| toks.get(c as usize + 1))
+                    .is_some_and(|t| matches!(t.kind, TokKind::LBrace | TokKind::Colon))
+        };
+        if name {
+            toks[i].kind = TokKind::Ident;
+        }
+    }
+}
+
 #[inline]
 fn is_prop_name(kind: TokKind) -> bool {
     matches!(kind, TokKind::Ident | TokKind::Kw(_))
@@ -1526,6 +1593,7 @@ pub(super) fn extract_ts_source(
             let mut toks = toks_cell.borrow_mut();
             let mut close_of = close_cell.borrow_mut();
             lex_ts(source, is_jsx, &mut toks, &mut close_of)?;
+            demote_keyword_names(&mut toks, &close_of);
             let n = toks.len().saturating_sub(1); // exclude Eof
 
             let mut symbols: Vec<Symbol> = Vec::new();
@@ -1537,6 +1605,8 @@ pub(super) fn extract_ts_source(
             let mut ref_ranges: Vec<(u32, u32)> = Vec::new();
             let mut class_bodies: FxHashSet<usize> = FxHashSet::default();
             let mut interface_bodies: FxHashSet<usize> = FxHashSet::default();
+            // `type Name = { .. }`: like an interface, its members are signatures.
+            let mut type_literal_bodies: FxHashSet<usize> = FxHashSet::default();
             // Variable declarators marked as `const`/`let`/`var` name -> decl_start_idx
             // (handled directly at `const`/`let`/`var` so `const x: Type = () => {}` works!).
 
@@ -1831,6 +1901,9 @@ pub(super) fn extract_ts_source(
                                 }
                             }
                             if j < n && toks[j].kind == TokKind::Eq {
+                                if j + 1 < n && toks[j + 1].kind == TokKind::LBrace {
+                                    type_literal_bodies.insert(j + 1);
+                                }
                                 let type_start = decl_start_back(&toks, i);
                                 record_def!(
                                     &toks[nt],
@@ -2364,6 +2437,14 @@ pub(super) fn extract_ts_source(
                     if has_optional {
                         after_name += 1;
                     }
+                    // Optional call `f?.()` / `obj.m?.()`: a call, never a definition.
+                    let optional_call = !has_optional
+                        && after_name + 1 < n
+                        && toks[after_name].kind == TokKind::QDot
+                        && toks[after_name + 1].kind == TokKind::LParen;
+                    if optional_call {
+                        after_name += 1;
+                    }
                     let mut after_generics = after_name;
                     let mut had_generics = false;
                     if after_generics < n && toks[after_generics].kind == TokKind::Lt {
@@ -2401,7 +2482,15 @@ pub(super) fn extract_ts_source(
                                 || has_return_colon);
 
                         let body_brace = find_body_brace_after_params(&toks, &close_of, rp + 1);
+                        // In an interface every member is a signature: `{ .. }` after
+                        // `:` is an object return type (`sizes(): { a: number };`).
+                        let in_type_literal = open_braces
+                            .last()
+                            .is_some_and(|b_idx| type_literal_bodies.contains(b_idx));
+                        let body_brace =
+                            body_brace.filter(|_| !in_interface_body && !in_type_literal);
                         let is_method_def = body_brace.is_some()
+                            && !optional_call
                             && !is_member_access
                             && !disallowed_kw
                             && (in_class_body
@@ -2412,6 +2501,7 @@ pub(super) fn extract_ts_source(
                                     && toks[i].line > toks[i - 1].end_line));
 
                         let is_method_sig = body_brace.is_none()
+                            && !optional_call
                             && !is_member_access
                             && !disallowed_kw
                             && (in_interface_body || in_class_body || has_return_colon)
@@ -2531,6 +2621,23 @@ pub(super) fn extract_ts_source(
                 }
 
                 i += 1;
+            }
+
+            // Tagged templates (`dedent`...``, `String.raw`...``) are calls.
+            for k in 0..n.saturating_sub(1) {
+                let tok = toks[k];
+                if tok.kind == TokKind::Ident
+                    && matches!(toks[k + 1].kind, TokKind::TplPlain | TokKind::TplHead)
+                {
+                    record_ref!(
+                        tok.start,
+                        tok.end,
+                        tok.line,
+                        tok.col,
+                        tok.text(source),
+                        RefKind::Call
+                    );
+                }
             }
 
             // Drop references that coincide with a definition's name byte range.
@@ -2754,5 +2861,67 @@ export async function run(runner: { import(id: string): Promise<void> }) {\n\
         assert!(extract_ts_source("const s = 'unterminated\n", false, true).is_none());
         assert!(extract_ts_source("/* unclosed comment", false, true).is_none());
         assert!(extract_ts_source("const t = `unclosed ${x}", false, true).is_none());
+    }
+
+    fn has_def(v: &[Symbol], name: &str, line: usize) -> bool {
+        v.iter().any(|s| s.name == name && s.line == line)
+    }
+
+    fn has_call(v: &[SymbolRef], name: &str, line: u32) -> bool {
+        v.iter()
+            .any(|r| r.name == name && r.line == line && r.kind == RefKind::Call)
+    }
+
+    /// Reserved-word method names and member calls, optional calls, tagged
+    /// templates, and signatures returning an object type, all of which the
+    /// first version of this parser lost.
+    #[test]
+    fn test_ts_fast_reserved_words_optional_calls_and_object_returns() {
+        let src = r#"interface Cache {
+  delete(key: string): boolean;
+  sizes(): { hits: number; misses: number };
+  get(key: string): string;
+}
+type Cluster = {
+  leaders(topic: string): { [leader: string]: number[] };
+};
+class Store implements Cache {
+  delete(key: string): boolean { return this.map.delete(key); }
+  sizes(): { hits: number; misses: number } { return { hits: 0, misses: 0 }; }
+  get(key: string): string { return key; }
+  get class(): string { return ''; }
+}
+host.getCurrentDirectory?.();
+p.catch(onError);
+const t = dedent`x`;
+const v = cond ? delete obj.k : 0;
+"#;
+        let (syms, _, refs) = extract_ts_source(src, false, true).expect("fast path");
+        for (name, line) in [
+            ("delete", 1),
+            ("sizes", 2),
+            ("get", 3),
+            ("leaders", 6),
+            ("delete", 9),
+            ("sizes", 10),
+            ("get", 11),
+            ("class", 12),
+        ] {
+            assert!(
+                has_def(&syms, name, line),
+                "{name}:{line} missing: {syms:?}"
+            );
+        }
+        for (name, line) in [
+            ("delete", 9),
+            ("getCurrentDirectory", 14),
+            ("catch", 15),
+            ("dedent", 16),
+        ] {
+            assert!(
+                has_call(&refs, name, line),
+                "call {name}:{line} missing: {refs:?}"
+            );
+        }
     }
 }

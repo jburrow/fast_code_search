@@ -44,7 +44,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `hashbrown::HashTable` zero-duplicate reference interning, parallel
   batch merge & `finalize`, hoisted per-file Python/JS/Rust import
   resolution with directory pruning, and AVX2 regex chain / SAD newline
-  skipping.
+  skipping. **Memory after an index build is about 10% higher** (tokio +
+  Django: 126 → 139 MB; a 12,103-file mixed tree: +18 MB, +8.5%;
+  same-machine A/B), the price of the faster build (-46% on that A/B,
+  2.8 s → 1.1 s on the 12,103 files). The index's own estimated heap
+  went down, so the rise is memory the allocator keeps after the
+  parallel merge, not more data held.
 - Performance (TypeScript/TSX): added a native zero-AST single-pass
   TypeScript/TSX extractor (`ts_fast`) for `.ts`, `.mts`, `.cts`, and
   `.tsx` files with transparent `tree-sitter-typescript` fallback,
@@ -61,6 +66,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- JavaScript and TypeScript methods named with a reserved word
+  (`delete(key) {}`, `get class()`, `async import()`, `export()`) and calls
+  to them (`map.delete(k)`, `promise.catch(f)`, `key.export()`) were
+  missing from symbol search and references since the single-pass JS and
+  TS parsers (VS Code: about 2,600 lost calls). TypeScript optional calls
+  (`f?.()`, `obj.m?.()`), tagged templates (`` dedent`…` ``) and method
+  signatures returning an object type (`sizes(): { hits: number }` in an
+  interface or `type X = { .. }`) were also missing; JavaScript tagged
+  templates too.
 - JavaScript fast-path import extraction (`js_fast`) now strips a leading
   UTF-8 BOM before lexing and no longer treats member-access
   `obj.import('...')` calls as dynamic `import(...)` statements.

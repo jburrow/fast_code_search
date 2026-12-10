@@ -6,7 +6,8 @@ What the **References** mode (REFERENCES in the web UI, `fcs refs`,
 References are search-based, not compiler-based. While indexing, each file
 is parsed with tree-sitter, and the grammar's tags query marks some names
 as references: call sites, type mentions, `new` expressions, base classes.
-Rust and Python files are parsed by fcs's own single-pass parsers instead,
+Rust, Python, JavaScript and TypeScript files are parsed by fcs's own
+single-pass parsers instead,
 which record the same positions faster; a file they cannot read is parsed
 with tree-sitter.
 A reference search returns the lines where the identifier appears in one of
@@ -113,6 +114,13 @@ is such a use of something else with the same name.
 | Functions as values (`const cb = helper`, `arr.map(helper)`) | **no** |
 | Property reads (`this.prop`) and object keys | **no** |
 | `import { helper } from "./x"` | **no** |
+| Tagged templates: `` dedent`…` ``, `` String.raw`…` `` | yes (a call) |
+| Optional calls: `f?.()`, `obj.m?.()` | yes |
+| Method names that are reserved words: `map.delete(k)`, `p.catch(f)`, `key.export()` | yes |
+
+Methods with computed names (`[Symbol.iterator]() {}`) are not symbols.
+Flow-typed `.js` files (as in React) are read as JavaScript: type
+annotations can hide or invent a few definitions.
 
 ## TypeScript (`.ts`, `.mts`, `.cts`, `.tsx`)
 
