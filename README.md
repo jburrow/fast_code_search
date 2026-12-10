@@ -225,26 +225,26 @@ measurement per commit with an explanation of what each chart means. The
 page says what is deliberately not claimed.
 
 <!-- bench:readme-run -->
-The numbers below are from [run 40476203033](https://github.com/jburrow/fast_code_search/actions/runs/40476203033)
-on commit `3e05273` (2026-10-27, version 0.19.0), GitHub-hosted `ubuntu-latest` (AMD EPYC 7763, 4 vCPU, Ubuntu 24.04):
-6,268 files, 41.4 MB of text, 385k symbol references.
+The numbers below are from [run 48624264765](https://github.com/jburrow/fast_code_search/actions/runs/48624264765)
+on commit `6845693` (2026-12-10, version 0.24.0), GitHub-hosted `ubuntu-latest` (Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz, 4 vCPU, Ubuntu 26.04):
+6,268 files, 41.4 MB of text, 390k symbol references.
 <!-- /bench:readme-run -->
 
 <!-- bench:readme-table -->
 | Measure | Value |
 |---------|-------|
-| Full build (read, trigrams, symbols, imports, merge) | 4.33 s (1,447 files/s) |
-| Resident memory after build | 111 MB |
-| Index save / reconciling load | 58.6 ms / 64.8 ms (24.9 MB on disk) |
-| Text search, common word, p50 / p95 | 21.0 ms / 21.5 ms |
-| Text search, identifier, p50 | 6.93 ms |
-| Regex with literal / case-insensitive / no literal, p50 | 24.4 ms / 2.79 ms / 34.3 ms |
-| Symbol search, p50 | 3.55 ms |
-| Reference search, p50 | 1.99 ms |
-| Incremental update of one file, p50 / p95 | 1.64 ms / 30.8 ms |
+| Full build (read, trigrams, symbols, imports, merge) | 304 ms (20,649 files/s) |
+| Resident memory after build | 135 MB |
+| Index save / reconciling load | 35.9 ms / 38.1 ms (25.1 MB on disk) |
+| Text search, common word, p50 / p95 | 7.46 ms / 8.16 ms |
+| Text search, identifier, p50 | 1.98 ms |
+| Regex with literal / case-insensitive / no literal, p50 | 1.99 ms / 782 µs / 11.0 ms |
+| Symbol search, p50 | 503 µs |
+| Reference search, p50 | 526 µs |
+| Incremental update of one file, p50 / p95 | 102 µs / 515 µs |
 <!-- /bench:readme-table -->
 
-A common word costs tens of milliseconds because fcs ranks the matches it
+A common word costs the most of any query because fcs ranks the matches it
 finds before it returns page one. Since v0.17.0 it ranks up to 32,768 matches
 (it was 512), so page one now holds 81% of the exhaustive top 50 instead of
 10%; before v0.17.0 the same query took about 1 ms and its first page mostly
