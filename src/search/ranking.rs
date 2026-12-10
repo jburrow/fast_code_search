@@ -33,7 +33,28 @@ pub fn is_src_or_lib_path(path: &str) -> bool {
 /// The path-based ranking signals of a root-relative path:
 /// `(under src/ or lib/, test or example)`.
 pub fn path_signals(path: &str) -> (bool, bool) {
-    (is_src_or_lib_path(path), is_test_or_example_path(path))
+    let lower = if path.contains('\\') {
+        path.replace('\\', "/").to_ascii_lowercase()
+    } else {
+        path.to_ascii_lowercase()
+    };
+    let mut is_src_lib = false;
+    let mut dir_test = false;
+    for d in lower.rsplit('/').skip(1) {
+        if d == "src" || d == "lib" {
+            is_src_lib = true;
+        }
+        if !dir_test
+            && (d.starts_with("test")
+                || d.starts_with("example")
+                || d.starts_with("mock")
+                || d.starts_with("fixture"))
+        {
+            dir_test = true;
+        }
+    }
+    let is_test = dir_test || crate::dependencies::graph::is_test_path(&lower);
+    (is_src_lib, is_test)
 }
 
 /// Multiplicative boosts applied to a line-level match score.
@@ -105,6 +126,16 @@ impl RankingWeights {
     /// long definition line is never obliterated by a short comment.
     #[inline]
     pub fn line_length_factor(&self, line_len: usize) -> f64 {
+        if line_len <= 512 && self.min_line_length_factor == Self::DEFAULT.min_line_length_factor {
+            static LUT: std::sync::OnceLock<[f64; 513]> = std::sync::OnceLock::new();
+            let table = LUT.get_or_init(|| {
+                std::array::from_fn(|len| {
+                    (1.0 / (1.0 + (len as f64 / 100.0).ln_1p()))
+                        .max(Self::DEFAULT.min_line_length_factor)
+                })
+            });
+            return table[line_len];
+        }
         (1.0 / (1.0 + (line_len as f64 / 100.0).ln_1p())).max(self.min_line_length_factor)
     }
 }

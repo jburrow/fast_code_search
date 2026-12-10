@@ -1,6 +1,8 @@
 //! Split out of the search engine module; see `engine/mod.rs`.
 
 use super::*;
+#[cfg(test)]
+use crate::symbols::SymbolView;
 use std::borrow::Cow;
 
 impl SearchEngine {
@@ -112,6 +114,7 @@ struct SymbolLines<'a> {
 }
 
 impl<'a> SymbolLines<'a> {
+    #[cfg(test)]
     fn new(content: &'a str, symbols: &[SymbolView<'_>]) -> Self {
         let mut wanted: Vec<usize> = symbols
             .iter()
@@ -120,30 +123,42 @@ impl<'a> SymbolLines<'a> {
             .collect();
         wanted.sort_unstable();
         wanted.dedup();
+        Self::from_sorted_lines(content, &wanted)
+    }
+
+    /// Resolve only the requested 0-based line numbers (must be sorted & unique)
+    /// in a single pass stopping at the last requested line, skipping intervening
+    /// newlines in 32-byte SIMD chunks.
+    fn from_sorted_lines(content: &'a str, wanted: &[usize]) -> Self {
         let bytes = content.as_bytes();
         let mut lines = Vec::with_capacity(wanted.len());
-        let mut newlines = memchr::memchr_iter(b'\n', bytes);
-        // `start` is where line `line_no` begins.
+        if wanted.is_empty() {
+            return Self { lines };
+        }
         let (mut line_no, mut start) = (0usize, 0usize);
-        for want in wanted {
-            while line_no < want {
-                match newlines.next() {
-                    Some(nl) => (line_no, start) = (line_no + 1, nl + 1),
-                    None => return Self { lines },
-                }
+        for &want in wanted {
+            if want > line_no {
+                let Some(next_start) = skip_newlines_fast(bytes, start, want - line_no) else {
+                    return Self { lines };
+                };
+                start = next_start;
+                line_no = want;
             }
-            if start == bytes.len() {
+            if start >= bytes.len() {
                 break;
             }
-            let line = match newlines.next() {
-                Some(nl) => {
+            let line = match memchr::memchr(b'\n', &bytes[start..]) {
+                Some(rel) => {
+                    let nl = start + rel;
                     let line = &content[start..nl];
-                    (line_no, start) = (line_no + 1, nl + 1);
+                    line_no += 1;
+                    start = nl + 1;
                     line.strip_suffix('\r').unwrap_or(line)
                 }
                 None => {
                     let line = &content[start..];
-                    (line_no, start) = (line_no + 1, bytes.len());
+                    line_no += 1;
+                    start = bytes.len();
                     line
                 }
             };
@@ -152,12 +167,126 @@ impl<'a> SymbolLines<'a> {
         Self { lines }
     }
 
+    /// Resolve only the requested 0-based line numbers from raw (UTF-8 BOM
+    /// stripped) bytes, validating UTF-8 only on those lines. Returns `None` if
+    /// any target line is not valid UTF-8 or contains a NUL byte (e.g. UTF-16),
+    /// signalling the caller to fall back to full transcoding.
+    fn from_sorted_bytes_utf8(bytes: &'a [u8], wanted: &[usize]) -> Option<Self> {
+        let mut lines = Vec::with_capacity(wanted.len());
+        if wanted.is_empty() {
+            return Some(Self { lines });
+        }
+        let (mut line_no, mut start) = (0usize, 0usize);
+        for &want in wanted {
+            if want > line_no {
+                let Some(next_start) = skip_newlines_fast(bytes, start, want - line_no) else {
+                    return Some(Self { lines });
+                };
+                start = next_start;
+                line_no = want;
+            }
+            if start >= bytes.len() {
+                break;
+            }
+            let raw = match memchr::memchr(b'\n', &bytes[start..]) {
+                Some(rel) => {
+                    let nl = start + rel;
+                    let end = if nl > start && bytes[nl - 1] == b'\r' {
+                        nl - 1
+                    } else {
+                        nl
+                    };
+                    let slice = &bytes[start..end];
+                    line_no += 1;
+                    start = nl + 1;
+                    slice
+                }
+                None => {
+                    let slice = &bytes[start..];
+                    line_no += 1;
+                    start = bytes.len();
+                    slice
+                }
+            };
+            if memchr::memchr(0, raw).is_some() {
+                return None;
+            }
+            let line = if crate::index::lazy_file_store::is_ascii_fast(raw) {
+                // SAFETY: `is_ascii_fast` verified every byte is `< 0x80`.
+                unsafe { std::str::from_utf8_unchecked(raw) }
+            } else {
+                std::str::from_utf8(raw).ok()?
+            };
+            lines.push((want, line));
+        }
+        Some(Self { lines })
+    }
+
     fn get(&self, line: usize) -> Option<&'a str> {
         self.lines
             .binary_search_by_key(&line, |&(n, _)| n)
             .ok()
             .map(|i| self.lines[i].1)
     }
+}
+
+/// Advance `skip` (`>= 1`) newlines starting at `bytes[start..]`, returning the
+/// byte offset immediately after the `skip`-th `b'\n'` (or `None` if fewer than
+/// `skip` newlines remain).
+#[inline]
+fn skip_newlines_fast(bytes: &[u8], start: usize, skip: usize) -> Option<usize> {
+    if skip == 0 {
+        return Some(start);
+    }
+    if skip == 1 {
+        return memchr::memchr(b'\n', &bytes[start..]).map(|rel| start + rel + 1);
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if bytes.len().saturating_sub(start) >= 64 && std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 checked above; all loads stay within `bytes`.
+            return unsafe { skip_newlines_avx2(bytes, start, skip) };
+        }
+    }
+    skip_newlines_scalar(bytes, start, skip)
+}
+
+#[inline]
+fn skip_newlines_scalar(bytes: &[u8], start: usize, mut skip: usize) -> Option<usize> {
+    for rel in memchr::memchr_iter(b'\n', &bytes[start..]) {
+        skip -= 1;
+        if skip == 0 {
+            return Some(start + rel + 1);
+        }
+    }
+    None
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn skip_newlines_avx2(bytes: &[u8], start: usize, mut skip: usize) -> Option<usize> {
+    use std::arch::x86_64::*;
+    let nl = _mm256_set1_epi8(b'\n' as i8);
+    let ptr = bytes.as_ptr();
+    let len = bytes.len();
+    let mut i = start;
+
+    while i + 32 <= len {
+        let v = _mm256_loadu_si256(ptr.add(i) as *const __m256i);
+        let mut mask = _mm256_movemask_epi8(_mm256_cmpeq_epi8(v, nl)) as u32;
+        let cnt = mask.count_ones() as usize;
+        if cnt < skip {
+            skip -= cnt;
+            i += 32;
+        } else {
+            // `skip >= 1` and `cnt >= skip`: clear the first `skip - 1` set bits.
+            for _ in 1..skip {
+                mask &= mask - 1;
+            }
+            return Some(i + mask.trailing_zeros() as usize + 1);
+        }
+    }
+    skip_newlines_scalar(bytes, i, skip)
 }
 
 /// Candidate files best first (score descending, then id), sorted only as
@@ -268,6 +397,23 @@ impl SearchEngine {
         Ok(self.run_terms(&terms, &candidates, limits, rank_mode))
     }
 
+    /// Whether a single live file passes `path_filter` (using precomputed
+    /// `FileMetadata::qualified_path()` when available).
+    #[inline]
+    fn matches_path_filter(&self, doc_id: u32, path_filter: &PathFilter) -> bool {
+        if path_filter.is_empty() {
+            return true;
+        }
+        match self.file_metadata.get(doc_id as usize) {
+            Some(meta) if meta.is_computed() => path_filter.matches(meta.qualified_path()),
+            _ => self
+                .file_store
+                .get(doc_id)
+                .map(|f| path_filter.matches(&self.root_qualified_path(&f.path)))
+                .unwrap_or(false),
+        }
+    }
+
     /// Symbol search honouring the query's globs and matching options
     /// (case-sensitive compares names exactly; whole-word requires the name
     /// to equal the term).
@@ -285,11 +431,6 @@ impl SearchEngine {
         let limits = self.limits_with_query_scope(parsed, limits)?;
         let path_filter = merged_path_filter(parsed, include_patterns, exclude_patterns)?;
         let query_lower = fold_str(query).into_owned();
-        let mut candidates =
-            self.apply_path_filter(self.text_candidates(&query_lower), &path_filter);
-        if let Some(scope) = &limits.scope {
-            candidates = Cow::Owned(scope.restrict(&candidates));
-        }
         let opts = parsed.options;
 
         // Phase 1, no I/O: score every matching symbol from the cache alone
@@ -332,34 +473,36 @@ impl SearchEngine {
         // Symbol by symbol: files the name dictionary does not describe, and
         // every case-sensitive search (the dictionary holds folded names).
         let score_file = |id: u32| -> Option<(f32, u32)> {
-            let best = self
-                .symbol_cache
-                .get(id)?
-                .iter()
-                .filter(|s| name_matches(s.name))
-                .map(|s| {
-                    score(
-                        name_factor(&fold_str(s.name)),
-                        kind_factor(&s.symbol_type),
+            let syms = self.symbol_cache.get(id)?;
+            let mut best: Option<f32> = None;
+            for s in syms.packed() {
+                let name = syms.name(s.name);
+                if name_matches(name) {
+                    let v = score(
+                        name_factor(&fold_str(name)),
+                        kind_factor(&SymbolType::from_index(s.kind())),
                         id,
-                    )
-                })
-                .fold(None, |acc: Option<f32>, v| {
-                    Some(acc.map_or(v, |a| a.max(v)))
-                })?;
-            Some((best, id))
+                    );
+                    best = Some(best.map_or(v, |a| a.max(v)));
+                }
+            }
+            best.map(|b| (b, id))
         };
         let num_files = self.symbol_cache.len();
         let hits = self.symbol_names.matching_names(&query_lower);
         let mut scored: Vec<(f32, u32)> = match hits {
-            // Case-insensitive: a name matches exactly when its folded form
-            // contains the folded query (whole word: equals it), so the
-            // dictionary's matching names and their files are the answer.
-            // At 302,000 files `Error` is in the text of 85,000 files and a
-            // symbol name of 7,000; testing the symbols of the 85,000 was 95%
-            // of the search.
+            // Case-insensitive: the name dictionary already indexes every
+            // folded symbol name, so we skip the trigram index completely and
+            // only check liveness, scope and path filter on matching files.
             Some(hits) if !opts.case_sensitive => {
                 let unindexed = self.symbol_names.unindexed(num_files);
+                let has_unindexed = !unindexed.is_empty();
+                let has_filter = !path_filter.is_empty();
+                let is_eligible = |id: u32| -> bool {
+                    self.file_store.is_live(id)
+                        && limits.scope.as_ref().is_none_or(|s| s.allows(id))
+                        && (!has_filter || self.matches_path_filter(id, &path_filter))
+                };
                 let mut best: FxHashMap<u32, f32> = FxHashMap::default();
                 for hit in hits {
                     if opts.whole_word && hit.name != query_lower {
@@ -367,7 +510,7 @@ impl SearchEngine {
                     }
                     let factor = name_factor(hit.name);
                     for (&id, &kinds) in hit.files.iter().zip(hit.kinds) {
-                        if unindexed.contains(id) || !candidates.contains(id) {
+                        if (has_unindexed && unindexed.contains(id)) || !is_eligible(id) {
                             continue;
                         }
                         let v = score(factor, symbol_names::kind_factor(kinds, kind_factor), id);
@@ -375,21 +518,40 @@ impl SearchEngine {
                     }
                 }
                 let mut scored: Vec<(f32, u32)> = best.into_iter().map(|(id, v)| (v, id)).collect();
-                scored.extend((&*candidates & &unindexed).iter().filter_map(score_file));
+                if has_unindexed {
+                    scored.extend(
+                        unindexed
+                            .iter()
+                            .filter(|&id| is_eligible(id))
+                            .filter_map(score_file),
+                    );
+                }
                 scored
             }
-            // Case-sensitive: the dictionary only narrows the files to test.
+            // Case-sensitive: the dictionary narrows the files to test.
             Some(_) => {
                 let defining = self
                     .symbol_names
                     .files_matching(&query_lower, num_files)
                     .expect("matching_names returned names");
-                (&*candidates & &defining)
+                defining
                     .iter()
+                    .filter(|&id| {
+                        self.file_store.is_live(id)
+                            && limits.scope.as_ref().is_none_or(|s| s.allows(id))
+                            && self.matches_path_filter(id, &path_filter)
+                    })
                     .filter_map(score_file)
                     .collect()
             }
-            None => candidates.iter().filter_map(score_file).collect(),
+            None => {
+                let mut candidates =
+                    self.apply_path_filter(self.text_candidates(&query_lower), &path_filter);
+                if let Some(scope) = &limits.scope {
+                    candidates = Cow::Owned(scope.restrict(&candidates));
+                }
+                candidates.iter().filter_map(score_file).collect()
+            }
         };
         // Ties by path, as results are: file ids follow discovery order,
         // which differs between machines.
@@ -474,7 +636,7 @@ impl SearchEngine {
     ) -> (Vec<SearchMatch>, SearchRankingInfo)
     where
         S: Fn(u32, &FileMetadata) -> f32,
-        F: Fn(u32, &QueryRun) -> Option<Vec<SearchMatch>> + Sync,
+        F: Fn(u32, &QueryRun) -> Option<Vec<RawMatch>> + Sync,
     {
         let scoped;
         let candidates = match &limits.scope {
@@ -525,14 +687,9 @@ impl SearchEngine {
 
         // Deterministic scan: documents are read in parallel in chunks, but
         // their hits are taken in candidate order, so the match budget always
-        // keeps the same prefix of documents. The old single parallel pass
-        // spent the budget on whichever files threads reached first, so a
-        // query that hit the budget returned a different first page on
-        // almost every run, and paging (each page re-runs the scan with a
-        // larger budget) repeated some hits and skipped others. Each step
-        // reads about as many documents as the remaining budget needs at the
-        // hit rate so far, so a broad query reads little past its budget, and
-        // steps double while hits are rare.
+        // keeps the same prefix of documents. Hits stay grouped per file so
+        // `sort_and_page` needs no `FxHashMap` and `file_path` is only
+        // materialized for the returned page.
         let base_cap = limits.doc_cap();
         let mut budget = limits.match_budget;
         let mut budget_cut = false;
@@ -540,12 +697,15 @@ impl SearchEngine {
         if use_fast && candidates_searched < total_candidates {
             hit.insert(SearchLimit::FileCap);
         }
-        let mut matches: Vec<SearchMatch> = Vec::new();
-        // Files that may hold more hits than they gave (per-file cap or the
-        // budget cut them), so their hit counts are lower bounds.
-        let mut capped_files: FxHashSet<u32> = FxHashSet::default();
+        // `(file_id, hits, capped)`
+        let mut file_groups: Vec<(u32, Vec<RawMatch>, bool)> = Vec::new();
+        let mut found = 0usize;
         let threads = rayon::current_num_threads().max(1);
-        let (mut i, mut chunk) = (0usize, threads);
+        // Any prefix of `budget / base_cap` documents can emit at most `budget`
+        // hits total, so starting at that width skips tiny initial Rayon barriers
+        // without ever scanning past the match budget.
+        let safe_initial = (budget / base_cap.max(1)).clamp(threads, Self::SCAN_CHUNK_MAX);
+        let (mut i, mut chunk) = (0usize, safe_initial);
         let (mut docs_read, mut hits_seen) = (0usize, 0usize);
         'scan: while i < doc_ids.len() {
             // No document in this chunk can usefully emit more than the
@@ -563,15 +723,21 @@ impl SearchEngine {
                 break;
             }
             let end = (i + chunk).min(doc_ids.len());
-            let per: Vec<Option<Vec<SearchMatch>>> = doc_ids.upto(end)[i..end]
-                .par_iter()
-                .map(|&(doc_id, _)| {
-                    if doc_run.exhausted() {
-                        return None;
-                    }
-                    per_doc(doc_id, &doc_run)
-                })
-                .collect();
+            let per: Vec<(u32, Option<Vec<RawMatch>>)> = if end - i <= 1 {
+                let doc_id = doc_ids.upto(end)[i].0;
+                vec![(doc_id, per_doc(doc_id, &doc_run))]
+            } else {
+                let slice = &doc_ids.upto(end)[i..end];
+                slice
+                    .par_iter()
+                    .map(|&(doc_id, _)| {
+                        if doc_run.exhausted() {
+                            return (doc_id, None);
+                        }
+                        (doc_id, per_doc(doc_id, &doc_run))
+                    })
+                    .collect()
+            };
             let stopped = doc_run.stopped_by();
             if stopped & QueryRun::DEADLINE != 0 {
                 hit.insert(SearchLimit::Deadline);
@@ -585,23 +751,24 @@ impl SearchEngine {
                 hit.insert(SearchLimit::MatchBudget);
             }
             docs_read += end - i;
-            for hits in per.into_iter().flatten() {
-                if hits.len() >= chunk_cap || hits.len() > budget {
-                    if let Some(m) = hits.first() {
-                        capped_files.insert(m.file_id);
-                    }
-                }
+            for (doc_id, maybe_hits) in per {
+                let Some(mut hits) = maybe_hits else {
+                    continue;
+                };
+                let capped = hits.len() >= chunk_cap || hits.len() > budget;
                 if hits.len() > budget {
                     // The file's best hits, not its first ones.
-                    let mut hits = hits;
                     sort_doc_hits(&mut hits);
-                    matches.extend(hits.into_iter().take(budget));
+                    hits.truncate(budget);
+                    found += hits.len();
+                    file_groups.push((doc_id, hits, true));
                     budget_cut = true;
                     break 'scan;
                 }
                 budget -= hits.len();
                 hits_seen += hits.len();
-                matches.extend(hits);
+                found += hits.len();
+                file_groups.push((doc_id, hits, capped));
             }
             i = end;
             // Size the next step to what should fill the remaining budget at
@@ -616,13 +783,17 @@ impl SearchEngine {
                 .map_or(grow, |n| n.saturating_add(1).min(grow));
             chunk = wanted.clamp(threads, Self::SCAN_CHUNK_MAX);
         }
-        let found = matches.len();
         if limits.scope.is_some() {
-            for m in &mut matches {
-                m.score *= boost(m.file_id);
+            for (doc_id, hits, _) in &mut file_groups {
+                let b = boost(*doc_id);
+                if b != 1.0 {
+                    for m in hits.iter_mut() {
+                        m.score *= b;
+                    }
+                }
             }
         }
-        Self::sort_and_page(&mut matches, &limits, &capped_files);
+        let matches = self.sort_and_page(file_groups, &limits);
 
         if budget_cut {
             hit.insert(SearchLimit::MatchBudget);
@@ -643,6 +814,18 @@ impl SearchEngine {
         )
     }
 
+    /// Borrowed display path for `file_id` (zero-allocation when finalized).
+    #[inline]
+    fn display_path_cow(&self, file_id: u32) -> Cow<'_, str> {
+        match self.file_metadata.get(file_id as usize) {
+            Some(m) if m.is_computed() => Cow::Borrowed(m.shown_path()),
+            _ => match self.file_store.get(file_id) {
+                Some(f) => Cow::Owned(self.make_display_path(&f.path)),
+                None => Cow::Borrowed(""),
+            },
+        }
+    }
+
     /// Deterministic ordering and paging by `offset`/`max_results`.
     ///
     /// Plain rank order, with each file's hits kept together: files in the
@@ -654,48 +837,47 @@ impl SearchEngine {
     /// result (`file_hits`), so a file cut at a page boundary does not read
     /// as a file with only the hits shown.
     pub(super) fn sort_and_page(
-        matches: &mut Vec<SearchMatch>,
+        &self,
+        file_groups: Vec<(u32, Vec<RawMatch>, bool)>,
         limits: &SearchLimits,
-        capped_files: &FxHashSet<u32>,
-    ) {
-        // Ties break on the display path, not the file id: ids follow
-        // discovery order, which differs between machines and runs, and a
-        // result page must not.
-        let by_score = |a: &SearchMatch, b: &SearchMatch| {
-            b.score
-                .partial_cmp(&a.score)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.file_path.cmp(&b.file_path))
-                .then_with(|| a.line_number.cmp(&b.line_number))
-                .then_with(|| a.file_id.cmp(&b.file_id))
-        };
+    ) -> Vec<SearchMatch> {
         // Each file's place is where its best hit ranks; its other hits
-        // follow it, still in score order. Only the page is returned, so
-        // only the files it reaches have their hits sorted: sorting every
-        // hit (tens of thousands for a common word) to return 50 was a
-        // third of such a search.
-        let mut by_file: FxHashMap<u32, Vec<usize>> = FxHashMap::default();
-        for (i, m) in matches.iter().enumerate() {
-            by_file.entry(m.file_id).or_default().push(i);
-        }
-        let mut files: Vec<(usize, Vec<usize>)> = by_file
-            .into_values()
-            .map(|hits| {
-                let best = hits
-                    .iter()
-                    .copied()
-                    .min_by(|&a, &b| by_score(&matches[a], &matches[b]))
-                    .expect("a file in the map has a hit");
-                (best, hits)
+        // follow it, still in score order. Only the files that reach the
+        // returned page have their hits sorted and `SearchMatch` materialized.
+        let mut ranked: Vec<_> = file_groups
+            .into_iter()
+            .filter_map(|(file_id, hits, capped)| {
+                let mut best_score = f64::NEG_INFINITY;
+                let mut best_line = usize::MAX;
+                for m in &hits {
+                    if m.score > best_score || (m.score == best_score && m.line_number < best_line)
+                    {
+                        best_score = m.score;
+                        best_line = m.line_number;
+                    }
+                }
+                if hits.is_empty() {
+                    return None;
+                }
+                let path = self.display_path_cow(file_id);
+                Some((best_score, best_line, file_id, path, hits, capped))
             })
             .collect();
-        files.sort_unstable_by(|a, b| by_score(&matches[a.0], &matches[b.0]));
+
+        // Ties break on the display path, then line, then file id.
+        ranked.sort_unstable_by(|a, b| {
+            b.0.partial_cmp(&a.0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.3.as_ref().cmp(b.3.as_ref()))
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.2.cmp(&b.2))
+        });
 
         let start = limits.offset;
         let end = start.saturating_add(limits.max_results);
-        let mut page: Vec<SearchMatch> = Vec::with_capacity(limits.max_results.min(matches.len()));
+        let mut page: Vec<SearchMatch> = Vec::with_capacity(limits.max_results.min(64));
         let mut pos = 0usize;
-        for (_, mut hits) in files {
+        for (_, _, file_id, path, mut hits, capped) in ranked {
             if pos >= end {
                 break;
             }
@@ -704,21 +886,24 @@ impl SearchEngine {
                 pos += file_hits;
                 continue;
             }
-            hits.sort_unstable_by(|&a, &b| by_score(&matches[a], &matches[b]));
-            for i in hits {
+            sort_doc_hits(&mut hits);
+            let path_str = path.as_ref();
+            for raw in hits {
                 if pos >= end {
                     break;
                 }
                 if pos >= start {
-                    let mut m = matches[i].clone();
-                    m.file_hits = file_hits as u32;
-                    m.file_hits_capped = capped_files.contains(&m.file_id);
-                    page.push(m);
+                    page.push(raw.into_search_match(
+                        file_id,
+                        path_str.to_string(),
+                        file_hits as u32,
+                        capped,
+                    ));
                 }
                 pos += 1;
             }
         }
-        *matches = page;
+        page
     }
 
     /// Search for a query using parallel processing (uses Auto ranking mode).
@@ -947,12 +1132,15 @@ impl SearchEngine {
         let candidates = self.apply_path_filter(candidate_docs, &path_filter);
         let regex = &analysis.regex;
         let multiline = analysis.multiline;
+        let has_start_look = analysis.has_start_look;
         Ok(self.run_candidates(
             &candidates,
             rank_mode,
             limits,
             |_, meta| meta.base_score,
-            |doc_id, run| self.search_in_document_regex(doc_id, regex, multiline, run),
+            |doc_id, run| {
+                self.search_in_document_regex(doc_id, regex, multiline, has_start_look, run)
+            },
         ))
     }
 
@@ -1080,19 +1268,28 @@ impl SearchEngine {
         name: &str,
         kinds: Option<u8>,
         run: &QueryRun,
-    ) -> Option<Vec<SearchMatch>> {
+    ) -> Option<Vec<RawMatch>> {
         let wanted =
             |r: &PackedRef| r.name == name_id && kinds.is_none_or(|k| k & r.kind().bit() != 0);
         // Consult the reference list before touching file content: most
         // candidates mention the text without referencing the symbol.
         let refs = self.references_of(doc_id);
-        if !refs.iter().any(wanted) {
+        let mut wanted_lines: Vec<usize> = Vec::new();
+        for r in refs.iter().filter(|r| wanted(r)) {
+            let ln = r.line as usize;
+            if wanted_lines.last() != Some(&ln) {
+                wanted_lines.push(ln);
+            }
+        }
+        if wanted_lines.is_empty() {
             return None;
         }
+        if !wanted_lines.is_sorted() {
+            wanted_lines.sort_unstable();
+            wanted_lines.dedup();
+        }
         let file = self.file_store.get(doc_id)?;
-        let content = file.as_str().ok()?;
         let dependency_count = self.dependency_index.get_import_count(doc_id);
-        let display_path = self.make_display_path(&file.path);
         // Every hit is an equally good reference, so the file decides: the
         // precomputed score carries the dependency boost and the test,
         // example and fixture penalty, which puts a call site in shipped
@@ -1100,49 +1297,56 @@ impl SearchEngine {
         // order to file ids, which follow discovery order and differ
         // between machines.
         let score = f64::from(self.get_file_metadata(doc_id).base_score.max(f32::EPSILON));
-        let lines: Vec<&str> = content.lines().collect();
-        let mut matches = Vec::new();
-        let mut last_line = usize::MAX;
-        for r in refs.iter().filter(|r| wanted(r)) {
-            let line_num = r.line as usize;
-            if line_num == last_line {
-                continue; // one result per line
+        let build_matches = |lines: &SymbolLines<'_>| -> Vec<RawMatch> {
+            let mut matches = Vec::with_capacity(wanted_lines.len());
+            let mut last_line = usize::MAX;
+            for r in refs.iter().filter(|r| wanted(r)) {
+                let line_num = r.line as usize;
+                if line_num == last_line {
+                    continue; // one result per line
+                }
+                let Some(line) = lines.get(line_num) else {
+                    continue; // file changed under us; the watcher will refresh it
+                };
+                // tree-sitter columns are byte offsets into the line as indexed.
+                let start = r.column() as usize;
+                let end = start + name.len();
+                if line.get(start..end) != Some(name) {
+                    continue; // stale position: the content moved under it
+                }
+                if !run.take_match() {
+                    break;
+                }
+                last_line = line_num;
+                let truncated = truncate_around_match(line, start, end, run.line_cap());
+                matches.push(RawMatch {
+                    line_number: line_num + 1,
+                    content: truncated.content,
+                    match_start: truncated.match_start,
+                    match_end: truncated.match_end,
+                    content_truncated: truncated.was_truncated,
+                    line_bytes: line.len(),
+                    line_match_start: start,
+                    line_match_end: end,
+                    match_column: char_column(line, start),
+                    score,
+                    is_symbol: false,
+                    is_reference: true,
+                    reference_kind: Some(r.kind()),
+                    dependency_count,
+                });
             }
-            let Some(line) = lines.get(line_num) else {
-                continue; // file changed under us; the watcher will refresh it
-            };
-            // tree-sitter columns are byte offsets into the line as indexed.
-            let start = r.column() as usize;
-            let end = start + name.len();
-            if line.get(start..end) != Some(name) {
-                continue; // stale position: the content moved under it
-            }
-            if !run.take_match() {
-                break;
-            }
-            last_line = line_num;
-            let truncated = truncate_around_match(line, start, end, run.line_cap());
-            matches.push(SearchMatch {
-                file_id: doc_id,
-                file_path: display_path.clone(),
-                line_number: line_num + 1,
-                content: truncated.content,
-                match_start: truncated.match_start,
-                match_end: truncated.match_end,
-                content_truncated: truncated.was_truncated,
-                line_bytes: line.len(),
-                line_match_start: start,
-                line_match_end: end,
-                match_column: char_column(line, start),
-                score,
-                is_symbol: false,
-                is_reference: true,
-                reference_kind: Some(r.kind()),
-                dependency_count,
-                file_hits: 0,
-                file_hits_capped: false,
-            });
-        }
+            matches
+        };
+        let matches = file
+            .with_utf8_or_raw(
+                |raw| {
+                    SymbolLines::from_sorted_bytes_utf8(raw, &wanted_lines)
+                        .map(|lines| build_matches(&lines))
+                },
+                |content| build_matches(&SymbolLines::from_sorted_lines(content, &wanted_lines)),
+            )
+            .ok()?;
         (!matches.is_empty()).then_some(matches)
     }
 
@@ -1155,28 +1359,42 @@ impl SearchEngine {
         query_lower: &str,
         opts: SearchOptions,
         run: &QueryRun,
-    ) -> Option<Vec<SearchMatch>> {
+    ) -> Option<Vec<RawMatch>> {
         // Consult the symbol cache BEFORE touching file content: most
         // candidates have no matching symbol and must cost no I/O.
         let symbols = self.symbol_cache.get(doc_id)?;
         let name_matches = |name: &str| -> bool {
             match (opts.case_sensitive, opts.whole_word) {
                 (true, true) => name == original_query,
-                (true, false) => name.contains(original_query),
+                (true, false) => contains_bytes_fast(name.as_bytes(), original_query.as_bytes()),
                 (false, true) => {
                     name.eq_ignore_ascii_case(original_query) || *fold_str(name) == *query_lower
                 }
                 (false, false) => contains_case_insensitive(name, query_lower),
             }
         };
-        let matching_symbols: Vec<SymbolView<'_>> =
-            symbols.iter().filter(|s| name_matches(s.name)).collect();
+        let mut matching_symbols: Vec<(&str, SymbolType, usize)> = Vec::new();
+        let mut wanted_lines: Vec<usize> = Vec::new();
+        for s in symbols.packed() {
+            let name = symbols.name(s.name);
+            if name_matches(name) {
+                let kind = SymbolType::from_index(s.kind());
+                let line = s.line as usize;
+                matching_symbols.push((name, kind, line));
+                if kind != SymbolType::FileName && wanted_lines.last() != Some(&line) {
+                    wanted_lines.push(line);
+                }
+            }
+        }
         if matching_symbols.is_empty() {
             return None;
         }
+        if !wanted_lines.is_sorted() {
+            wanted_lines.sort_unstable();
+            wanted_lines.dedup();
+        }
 
         let file = self.file_store.get(doc_id)?;
-        let content = file.as_str().ok()?;
 
         // Get dependency count for this file
         let dependency_count = self.dependency_index.get_import_count(doc_id);
@@ -1185,147 +1403,149 @@ impl SearchEngine {
         let dependency_boost = RankingWeights::DEFAULT.dependency_boost(dependency_count);
 
         let (is_src_lib, is_test_path) = self.path_signals_for(doc_id, &file.path);
-        let display_path = self.make_display_path(&file.path);
 
-        // Only the lines the matching symbols sit on: splitting the whole
-        // file into lines was three quarters of a symbol search.
-        let lines = SymbolLines::new(&content, &matching_symbols);
+        let build_matches = |lines: &SymbolLines<'_>| -> Vec<RawMatch> {
+            let mut matches: Vec<RawMatch> = Vec::with_capacity(matching_symbols.len());
 
-        // Build matches from matching symbols
-        let mut matches = Vec::with_capacity(matching_symbols.len());
+            for &(sym_name, sym_type, sym_line) in &matching_symbols {
+                if !run.take_match() {
+                    break;
+                }
+                // FileName symbols are synthetic (not from file content) — show the file path
+                if sym_type == SymbolType::FileName {
+                    let display = self.display_path_for(doc_id, &file.path);
+                    let (match_start, match_end) =
+                        find_match_position_case_insensitive(&display, query_lower)
+                            .unwrap_or((0, 0));
+                    let match_column = char_column(&display, match_start);
+                    matches.push(RawMatch {
+                        line_number: 0,
+                        line_bytes: display.len(),
+                        content: display,
+                        match_start,
+                        match_end,
+                        content_truncated: false,
+                        line_match_start: match_start,
+                        line_match_end: match_end,
+                        match_column,
+                        score: RankingWeights::DEFAULT.filename_hit * dependency_boost,
+                        is_symbol: true,
+                        is_reference: false,
+                        reference_kind: None,
+                        dependency_count,
+                    });
+                    continue;
+                }
 
-        for symbol in matching_symbols {
-            if !run.take_match() {
-                break;
-            }
-            // FileName symbols are synthetic (not from file content) — show the file path
-            if symbol.symbol_type == SymbolType::FileName {
-                let display = display_path.clone();
+                // Get the line content (sym_line is 0-based)
+                let line = match lines.get(sym_line) {
+                    Some(l) => l,
+                    None => continue,
+                };
+                // Symbols are captured at index time. If the file changed on
+                // disk since (watching off, or not caught up), the recorded line
+                // may now hold something else: report the definition only while
+                // its name is still on that line, never an unrelated line.
+                if !contains_bytes_fast(line.as_bytes(), sym_name.as_bytes()) {
+                    continue;
+                }
+
+                let name_lower = fold_str(sym_name);
+                // Find where the symbol name appears in the line
                 let (match_start, match_end) =
-                    find_match_position_case_insensitive(&display, query_lower).unwrap_or((0, 0));
-                let match_column = char_column(&display, match_start);
-                matches.push(SearchMatch {
-                    file_id: doc_id,
-                    file_path: display_path.clone(),
-                    line_number: 0,
-                    line_bytes: display.len(),
-                    content: display,
-                    match_start,
-                    match_end,
-                    content_truncated: false,
+                    match find_match_position_case_insensitive(line, query_lower) {
+                        Some(pos) => pos,
+                        None => find_match_position_case_insensitive(line, &name_lower)
+                            .unwrap_or((0, 0)),
+                    };
+
+                // Calculate score - symbols always get the symbol definition boost
+                let base_score = calculate_score_inline(
+                    line,
+                    (match_start, match_end),
+                    original_query,
+                    query_lower,
+                    true,
+                    is_src_lib,
+                    is_test_path,
+                    dependency_boost,
+                );
+
+                // exact > prefix > substring, and definitions of types/functions
+                // slightly above variables/constants with the same match quality.
+                let w = &RankingWeights::DEFAULT;
+                let name_factor = if name_lower.as_ref() == query_lower {
+                    w.symbol_exact_name
+                } else if name_lower.starts_with(query_lower) {
+                    w.symbol_prefix_name
+                } else {
+                    1.0
+                };
+                let kind_factor = match sym_type {
+                    SymbolType::Variable | SymbolType::Constant => w.symbol_value_kind,
+                    // `impl Runtime {` is a definition too, but the reader asking
+                    // for `Runtime` wants the struct first.
+                    _ if {
+                        let t = trim_start_ascii_fast(line);
+                        let t = trim_start_ascii_fast(t.strip_prefix("unsafe ").unwrap_or(t));
+                        t.starts_with("impl ") || t.starts_with("impl<")
+                    } =>
+                    {
+                        w.symbol_impl_kind
+                    }
+                    _ => 1.0,
+                };
+                let score = base_score * name_factor * kind_factor;
+
+                // One row per line: several symbols on one line (e.g. a struct and
+                // its impl, or a re-exported alias) keep the best-scoring one.
+                if let Some(existing) = matches
+                    .iter_mut()
+                    .find(|m: &&mut RawMatch| m.line_number == sym_line + 1)
+                {
+                    if score > existing.score {
+                        existing.score = score;
+                    }
+                    continue;
+                }
+
+                // Truncate long lines around the match
+                let truncated = truncate_around_match(line, match_start, match_end, run.line_cap());
+
+                matches.push(RawMatch {
+                    line_number: sym_line + 1, // 1-based line numbers
+                    content: truncated.content,
+                    match_start: truncated.match_start,
+                    match_end: truncated.match_end,
+                    content_truncated: truncated.was_truncated,
+                    line_bytes: line.len(),
                     line_match_start: match_start,
                     line_match_end: match_end,
-                    match_column,
-                    score: RankingWeights::DEFAULT.filename_hit * dependency_boost,
+                    match_column: char_column(line, match_start),
+                    score,
                     is_symbol: true,
                     is_reference: false,
                     reference_kind: None,
                     dependency_count,
-                    file_hits: 0,
-                    file_hits_capped: false,
                 });
-                continue;
             }
 
-            // Get the line content (symbol.line is 0-based)
-            let line = match lines.get(symbol.line) {
-                Some(l) => l,
-                None => continue,
-            };
-            // Symbols are captured at index time. If the file changed on
-            // disk since (watching off, or not caught up), the recorded line
-            // may now hold something else: report the definition only while
-            // its name is still on that line, never an unrelated line.
-            if !line.contains(symbol.name) {
-                continue;
-            }
+            matches
+        };
 
-            // Find where the symbol name appears in the line
-            let (match_start, match_end) =
-                match find_match_position_case_insensitive(line, query_lower) {
-                    Some(pos) => pos,
-                    None => {
-                        // Try to find the symbol name instead
-                        let name_lower = fold_str(symbol.name).into_owned();
-                        find_match_position_case_insensitive(line, &name_lower).unwrap_or((0, 0))
-                    }
-                };
-
-            // Calculate score - symbols always get the symbol definition boost
-            let base_score = calculate_score_inline(
-                line,
-                (match_start, match_end),
-                original_query,
-                query_lower,
-                true,
-                is_src_lib,
-                is_test_path,
-                dependency_boost,
-            );
-
-            // exact > prefix > substring, and definitions of types/functions
-            // slightly above variables/constants with the same match quality.
-            let w = &RankingWeights::DEFAULT;
-            let name_lower = fold_str(symbol.name).into_owned();
-            let name_factor = if name_lower == query_lower {
-                w.symbol_exact_name
-            } else if name_lower.starts_with(query_lower) {
-                w.symbol_prefix_name
-            } else {
-                1.0
-            };
-            let kind_factor = match symbol.symbol_type {
-                SymbolType::Variable | SymbolType::Constant => w.symbol_value_kind,
-                // `impl Runtime {` is a definition too, but the reader asking
-                // for `Runtime` wants the struct first.
-                _ if {
-                    let t = line.trim_start();
-                    let t = t.strip_prefix("unsafe ").unwrap_or(t).trim_start();
-                    t.starts_with("impl ") || t.starts_with("impl<")
-                } =>
-                {
-                    w.symbol_impl_kind
-                }
-                _ => 1.0,
-            };
-            let score = base_score * name_factor * kind_factor;
-
-            // One row per line: several symbols on one line (e.g. a struct and
-            // its impl, or a re-exported alias) keep the best-scoring one.
-            if let Some(existing) = matches
-                .iter_mut()
-                .find(|m: &&mut SearchMatch| m.line_number == symbol.line + 1)
-            {
-                if score > existing.score {
-                    existing.score = score;
-                }
-                continue;
-            }
-
-            // Truncate long lines around the match
-            let truncated = truncate_around_match(line, match_start, match_end, run.line_cap());
-
-            matches.push(SearchMatch {
-                file_id: doc_id,
-                file_path: display_path.clone(),
-                line_number: symbol.line + 1, // 1-based line numbers
-                content: truncated.content,
-                match_start: truncated.match_start,
-                match_end: truncated.match_end,
-                content_truncated: truncated.was_truncated,
-                line_bytes: line.len(),
-                line_match_start: match_start,
-                line_match_end: match_end,
-                match_column: char_column(line, match_start),
-                score,
-                is_symbol: true,
-                is_reference: false,
-                reference_kind: None,
-                dependency_count,
-                file_hits: 0,
-                file_hits_capped: false,
-            });
-        }
+        // Filename-only matches need no file content at all.
+        let matches = if wanted_lines.is_empty() {
+            build_matches(&SymbolLines { lines: Vec::new() })
+        } else {
+            file.with_utf8_or_raw(
+                |raw| {
+                    SymbolLines::from_sorted_bytes_utf8(raw, &wanted_lines)
+                        .map(|lines| build_matches(&lines))
+                },
+                |content| build_matches(&SymbolLines::from_sorted_lines(content, &wanted_lines)),
+            )
+            .ok()?
+        };
 
         if matches.is_empty() {
             None
@@ -1340,10 +1560,10 @@ impl SearchEngine {
         doc_id: u32,
         regex: &Regex,
         multiline: bool,
+        has_start_look: bool,
         run: &QueryRun,
-    ) -> Option<Vec<SearchMatch>> {
+    ) -> Option<Vec<RawMatch>> {
         let file = self.file_store.get(doc_id)?;
-        let content = file.as_str().ok()?;
 
         // Symbols for this file. The cache slot may be missing (index loaded
         // without symbols, or a file added before its symbols were stored);
@@ -1357,227 +1577,217 @@ impl SearchEngine {
         // Pre-compute dependency boost (done once per document, not per match)
         let dependency_boost = RankingWeights::DEFAULT.dependency_boost(dependency_count);
 
-        // The file's best hits up to its cap (not its first ones).
-        let mut top = TopHits::new(run.per_doc_cap());
-        let mut seen = 0usize;
+        let matches = file
+            .with_str(|content| {
+                // The file's best hits up to its cap (not its first ones).
+                let mut top = TopHits::new(run.per_doc_cap());
+                let mut seen = 0usize;
 
-        // Lazy-compute path info and symbol lookups only if we find matches
-        let mut display_path: Option<String> = None;
-        let mut is_src_lib = false;
-        let mut is_test_path = false;
-        let mut symbol_maps: Option<SymbolLineMaps<'_>> = None;
+                // Lazy-compute path signals only if we find matches
+                let mut path_signals: Option<(bool, bool)> = None;
+                let mut maps = SymbolLineMaps::build(symbols);
 
-        {
-            // Turn one matching line into a result. Returns false to stop
-            // (the deadline passed).
-            let mut emit = |line_num: usize, line: &str, m_start: usize, m_end: usize| -> bool {
-                seen += 1;
-                if seen.is_multiple_of(4096) && run.past_deadline() {
-                    return false;
-                }
-                let path_ref = display_path.get_or_insert_with(|| {
-                    (is_src_lib, is_test_path) = self.path_signals_for(doc_id, &file.path);
-                    self.make_display_path(&file.path)
-                });
-                let maps = symbol_maps.get_or_insert_with(|| SymbolLineMaps::build(symbols));
+                {
+                    // Turn one matching line into a result. Returns false to stop
+                    // (the deadline passed).
+                    let mut emit =
+                        |line_num: usize, line: &str, m_start: usize, m_end: usize| -> bool {
+                            seen += 1;
+                            if seen.is_multiple_of(4096) && run.past_deadline() {
+                                return false;
+                            }
+                            let (is_src_lib, is_test_path) = *path_signals
+                                .get_or_insert_with(|| self.path_signals_for(doc_id, &file.path));
 
-                let is_symbol_def = maps.is_definition_line(line_num, line);
-                let score = calculate_score_regex_inline(
-                    line,
-                    regex,
-                    is_symbol_def,
-                    is_src_lib,
-                    is_test_path,
-                    dependency_boost,
-                );
-                if !top.admits(score) {
-                    return true;
-                }
+                            let is_symbol_def = maps.is_definition_line(line_num, line);
+                            let score = calculate_score_regex_inline(
+                                line,
+                                m_start,
+                                regex,
+                                has_start_look,
+                                is_symbol_def,
+                                is_src_lib,
+                                is_test_path,
+                                dependency_boost,
+                            );
+                            if !top.admits(score) {
+                                return true;
+                            }
 
-                // Is a symbol whose name matches the regex on this line?
-                let is_symbol = maps
-                    .names_on_line(line_num)
-                    .is_some_and(|names| names.iter().any(|name| regex.is_match(name)));
+                            // Is a symbol whose name matches the regex on this line?
+                            let is_symbol =
+                                maps.any_name_on_line(line_num, |name| regex.is_match(name));
 
-                // Truncate long lines around the match
-                let truncated = truncate_around_match(line, m_start, m_end, run.line_cap());
+                            // Truncate long lines around the match
+                            let truncated =
+                                truncate_around_match(line, m_start, m_end, run.line_cap());
 
-                top.push(SearchMatch {
-                    file_id: doc_id,
-                    file_path: path_ref.clone(),
-                    line_number: line_num + 1, // 1-based line numbers
-                    content: truncated.content,
-                    match_start: truncated.match_start,
-                    match_end: truncated.match_end,
-                    content_truncated: truncated.was_truncated,
-                    line_bytes: line.len(),
-                    line_match_start: m_start,
-                    line_match_end: m_end,
-                    match_column: char_column(line, m_start),
-                    score,
-                    is_symbol,
-                    is_reference: false,
-                    reference_kind: None,
-                    dependency_count,
-                    file_hits: 0,
-                    file_hits_capped: false,
-                });
-                true
-            };
-
-            if multiline {
-                // Whole-content matching: each match is reported on the line
-                // where it starts (one result per line), with the in-line
-                // offsets clamped to that line.
-                let text: &str = &content;
-                let mut line_num = 0usize;
-                let mut scan_pos = 0usize;
-                let mut last_line: Option<usize> = None;
-                for m in regex.find_iter(text) {
-                    if past_last_line(text, m.start()) {
-                        break;
-                    }
-                    line_num += text[scan_pos..m.start()]
-                        .bytes()
-                        .filter(|&b| b == b'\n')
-                        .count();
-                    scan_pos = m.start();
-                    if last_line == Some(line_num) {
-                        continue;
-                    }
-                    let line_start = text[..m.start()].rfind('\n').map_or(0, |i| i + 1);
-                    let line_end = text[m.start()..]
-                        .find('\n')
-                        .map_or(text.len(), |i| i + m.start());
-                    let line = text[line_start..line_end]
-                        .strip_suffix('\r')
-                        .unwrap_or(&text[line_start..line_end]);
-                    let m_start = m.start() - line_start;
-                    let m_end = (m.end().min(line_end) - line_start).min(line.len());
-                    if !emit(line_num, line, m_start, m_end) {
-                        break;
-                    }
-                    last_line = Some(line_num);
-                }
-            } else {
-                // Line-mode matching in one pass over the whole content:
-                // the regex engine's prefilter and start-up cost is paid
-                // once per file instead of once per line (a `\s+` pattern
-                // was ten times slower than a plain literal over the same
-                // candidates). The regex is compiled with `(?mR)` so `^`
-                // and `$` keep their per-line meaning; one match is reported
-                // per line, and a match that would span a line break is
-                // resolved by re-running the regex on the lines it touches.
-                let text: &str = &content;
-                let mut pos = 0usize;
-                let mut line_num = 0usize;
-                'scan: while pos <= text.len() {
-                    let Some(m) = regex.find_at(text, pos) else {
-                        break;
-                    };
-                    if past_last_line(text, m.start()) {
-                        break;
-                    }
-                    line_num += text[pos..m.start()].bytes().filter(|&b| b == b'\n').count();
-                    let line_start = text[..m.start()].rfind('\n').map_or(0, |i| i + 1);
-                    let mut line_end = text[m.start()..]
-                        .find('\n')
-                        .map_or(text.len(), |i| i + m.start());
-                    // A line's `\r\n` ends it, as in ripgrep's `--crlf`: a
-                    // match that takes in the `\r` (`one[^a-z]` on
-                    // `one\r\n`) is not a match on that line, so it is
-                    // checked again on the line without it, below.
-                    let content_end =
-                        if text.as_bytes()[line_start..line_end].last() == Some(&b'\r') {
-                            line_end - 1
-                        } else {
-                            line_end
+                            top.push(RawMatch {
+                                line_number: line_num + 1, // 1-based line numbers
+                                content: truncated.content,
+                                match_start: truncated.match_start,
+                                match_end: truncated.match_end,
+                                content_truncated: truncated.was_truncated,
+                                line_bytes: line.len(),
+                                line_match_start: m_start,
+                                line_match_end: m_end,
+                                match_column: char_column(line, m_start),
+                                score,
+                                is_symbol,
+                                is_reference: false,
+                                reference_kind: None,
+                                dependency_count,
+                            });
+                            true
                         };
-                    if m.end() <= content_end {
-                        let raw = &text[line_start..line_end];
-                        let line = raw.strip_suffix('\r').unwrap_or(raw);
-                        let m_start = (m.start() - line_start).min(line.len());
-                        let m_end = (m.end() - line_start).min(line.len());
-                        if !emit(line_num, line, m_start, m_end) {
-                            break;
+
+                    let bytes = content.as_bytes();
+                    if multiline {
+                        // Whole-content matching: each match is reported on the line
+                        // where it starts (one result per line), with the in-line
+                        // offsets clamped to that line.
+                        let mut line_num = 0usize;
+                        let mut scan_pos = 0usize;
+                        let mut last_line: Option<usize> = None;
+                        for m in regex.find_iter(content) {
+                            if past_last_line(content, m.start()) {
+                                break;
+                            }
+                            line_num +=
+                                memchr::memchr_iter(b'\n', &bytes[scan_pos..m.start()]).count();
+                            scan_pos = m.start();
+                            if last_line == Some(line_num) {
+                                continue;
+                            }
+                            let line_start =
+                                memchr::memrchr(b'\n', &bytes[..m.start()]).map_or(0, |i| i + 1);
+                            let line_end = memchr::memchr(b'\n', &bytes[m.start()..])
+                                .map_or(bytes.len(), |i| i + m.start());
+                            let raw = &content[line_start..line_end];
+                            let line = raw.strip_suffix('\r').unwrap_or(raw);
+                            let m_start = m.start() - line_start;
+                            let m_end = (m.end().min(line_end) - line_start).min(line.len());
+                            if !emit(line_num, line, m_start, m_end) {
+                                break;
+                            }
+                            last_line = Some(line_num);
                         }
                     } else {
-                        // The match crosses a line break (e.g. `\s+`), or takes
-                        // in a line's `\r`: per-line semantics evaluate each
-                        // line on its own.
-                        let span_end = text[m.end()..]
-                            .find('\n')
-                            .map_or(text.len(), |i| i + m.end());
-                        let mut ln = line_num;
-                        // When the span runs to the end of a file that ends
-                        // in a newline, `split` yields an empty piece after
-                        // it that is no line of the file.
-                        let span = &text[line_start..span_end];
-                        let span = if span_end == text.len() {
-                            span.strip_suffix('\n').unwrap_or(span)
-                        } else {
-                            span
-                        };
-                        for raw in span.split('\n') {
-                            let line = raw.strip_suffix('\r').unwrap_or(raw);
-                            if let Some(lm) = regex.find(line) {
-                                if !emit(ln, line, lm.start(), lm.end()) {
-                                    break 'scan;
-                                }
+                        // Line-mode matching in one pass over the whole content:
+                        // the regex engine's prefilter and start-up cost is paid
+                        // once per file instead of once per line (a `\s+` pattern
+                        // was ten times slower than a plain literal over the same
+                        // candidates). The regex is compiled with `(?mR)` so `^`
+                        // and `$` keep their per-line meaning; one match is reported
+                        // per line, and a match that would span a line break is
+                        // resolved by re-running the regex on the lines it touches.
+                        let mut pos = 0usize;
+                        let mut line_num = 0usize;
+                        'scan: while pos <= content.len() {
+                            let Some(m) = regex.find_at(content, pos) else {
+                                break;
+                            };
+                            if past_last_line(content, m.start()) {
+                                break;
                             }
-                            ln += 1;
+                            line_num += memchr::memchr_iter(b'\n', &bytes[pos..m.start()]).count();
+                            let line_start =
+                                memchr::memrchr(b'\n', &bytes[..m.start()]).map_or(0, |i| i + 1);
+                            let mut line_end = memchr::memchr(b'\n', &bytes[m.start()..])
+                                .map_or(bytes.len(), |i| i + m.start());
+                            // A line's `\r\n` ends it, as in ripgrep's `--crlf`: a
+                            // match that takes in the `\r` (`one[^a-z]` on
+                            // `one\r\n`) is not a match on that line, so it is
+                            // checked again on the line without it, below.
+                            let content_end =
+                                if line_end > line_start && bytes[line_end - 1] == b'\r' {
+                                    line_end - 1
+                                } else {
+                                    line_end
+                                };
+                            if m.end() <= content_end {
+                                let line = &content[line_start..content_end];
+                                let m_start = (m.start() - line_start).min(line.len());
+                                let m_end = (m.end() - line_start).min(line.len());
+                                if !emit(line_num, line, m_start, m_end) {
+                                    break;
+                                }
+                            } else {
+                                // The match crosses a line break (e.g. `\s+`), or takes
+                                // in a line's `\r`: per-line semantics evaluate each
+                                // line on its own.
+                                let span_end = memchr::memchr(b'\n', &bytes[m.end()..])
+                                    .map_or(bytes.len(), |i| i + m.end());
+                                let mut ln = line_num;
+                                // When the span runs to the end of a file that ends
+                                // in a newline, `split` yields an empty piece after
+                                // it that is no line of the file.
+                                let span = &content[line_start..span_end];
+                                let span = if span_end == content.len() {
+                                    span.strip_suffix('\n').unwrap_or(span)
+                                } else {
+                                    span
+                                };
+                                for raw in span.split('\n') {
+                                    let line = raw.strip_suffix('\r').unwrap_or(raw);
+                                    if let Some(lm) = regex.find(line) {
+                                        if !emit(ln, line, lm.start(), lm.end()) {
+                                            break 'scan;
+                                        }
+                                    }
+                                    ln += 1;
+                                }
+                                line_num = ln - 1;
+                                line_end = span_end;
+                            }
+                            if line_end >= content.len() {
+                                break;
+                            }
+                            pos = line_end + 1;
+                            line_num += 1;
                         }
-                        line_num = ln - 1;
-                        line_end = span_end;
                     }
-                    if line_end >= text.len() {
-                        break;
-                    }
-                    pos = line_end + 1;
-                    line_num += 1;
                 }
-            }
-        }
 
-        let mut matches = top.finish(run);
+                let mut matches = top.finish(run);
 
-        // Filename fallback: if no content lines matched but the regex matches a
-        // FileName symbol, synthesize a result showing the file path.
-        if matches.is_empty() {
-            let has_filename_match = symbols
-                .iter()
-                .any(|s| s.symbol_type == SymbolType::FileName && regex.is_match(s.name));
-            if has_filename_match {
-                let path_ref =
-                    display_path.get_or_insert_with(|| self.make_display_path(&file.path));
-                let display = path_ref.clone();
-                let (match_start, match_end) = regex
-                    .find(&display)
-                    .map(|m| (m.start(), m.end()))
-                    .unwrap_or((0, 0));
-                let match_column = char_column(&display, match_start);
-                matches.push(SearchMatch {
-                    file_id: doc_id,
-                    file_path: path_ref.clone(),
-                    line_number: 0,
-                    line_bytes: display.len(),
-                    content: display,
-                    match_start,
-                    match_end,
-                    content_truncated: false,
-                    line_match_start: match_start,
-                    line_match_end: match_end,
-                    match_column,
-                    score: RankingWeights::DEFAULT.filename_hit * dependency_boost,
-                    is_symbol: true,
-                    is_reference: false,
-                    reference_kind: None,
-                    dependency_count,
-                    file_hits: 0,
-                    file_hits_capped: false,
-                });
-            }
-        }
+                // Filename fallback: if no content lines matched but the regex matches a
+                // FileName symbol, synthesize a result showing the file path.
+                if matches.is_empty() {
+                    let fn_kind = SymbolType::FileName.index();
+                    let has_filename_match = symbols
+                        .packed()
+                        .iter()
+                        .any(|s| s.kind() == fn_kind && regex.is_match(symbols.name(s.name)));
+                    if has_filename_match {
+                        let display = self.display_path_for(doc_id, &file.path);
+                        let (match_start, match_end) = regex
+                            .find(&display)
+                            .map(|m| (m.start(), m.end()))
+                            .unwrap_or((0, 0));
+                        let match_column = char_column(&display, match_start);
+                        matches.push(RawMatch {
+                            line_number: 0,
+                            line_bytes: display.len(),
+                            content: display,
+                            match_start,
+                            match_end,
+                            content_truncated: false,
+                            line_match_start: match_start,
+                            line_match_end: match_end,
+                            match_column,
+                            score: RankingWeights::DEFAULT.filename_hit * dependency_boost,
+                            is_symbol: true,
+                            is_reference: false,
+                            reference_kind: None,
+                            dependency_count,
+                        });
+                    }
+                }
+
+                matches
+            })
+            .ok()?;
 
         if matches.is_empty() {
             None
@@ -1593,22 +1803,10 @@ impl SearchEngine {
         doc_id: u32,
         terms: &TermSet,
         run: &QueryRun,
-    ) -> Option<Vec<SearchMatch>> {
+    ) -> Option<Vec<RawMatch>> {
         let (original_query, query_lower) = (terms.term.0.as_str(), terms.term.1.as_str());
         let opts = terms.opts;
         let file = self.file_store.get(doc_id)?;
-        let content = file.as_str().ok()?;
-
-        // Every hit line, in document order (the ASCII case-insensitive
-        // scan when no option is set).
-        let all_hits = if !opts.case_sensitive
-            && !opts.whole_word
-            && ascii_fold_suffices(&content, query_lower)
-        {
-            ascii_ci_line_hits(&content, query_lower)
-        } else {
-            line_hits(&content, original_query, query_lower, opts)
-        };
 
         // Get symbols for this file. The symbol cache may be empty/missing if:
         // 1. The index was loaded from persistence (symbols aren't persisted for space efficiency)
@@ -1622,110 +1820,117 @@ impl SearchEngine {
         // Pre-compute dependency boost (done once per document, not per match)
         let dependency_boost = RankingWeights::DEFAULT.dependency_boost(dependency_count);
 
-        // The file's best hits up to its cap (not its first ones).
-        let mut top = TopHits::new(run.per_doc_cap());
+        let matches = file
+            .with_str(|content| {
+                // The file's best hits up to its cap (not its first ones).
+                let mut top = TopHits::new(run.per_doc_cap());
 
-        // Everything below is built lazily on the FIRST match: most candidates
-        // (trigram hits that fail verification, or files whose only hit is
-        // beyond the budget) must cost nothing beyond the scan itself.
-        let mut display_path: Option<String> = None;
-        let mut is_src_lib = false;
-        let mut is_test_path = false;
-        let mut symbol_maps: Option<SymbolLineMaps<'_>> = None;
+                // Lazy path signals on the first match only.
+                let mut path_signals: Option<(bool, bool)> = None;
+                let mut maps = SymbolLineMaps::build(symbols);
+                let mut seen = 0usize;
 
-        for (n, hit) in all_hits.into_iter().enumerate() {
-            if n % 4096 == 4095 && run.past_deadline() {
-                break;
-            }
-            let (line_num, line, match_start, match_end) =
-                (hit.line_num, hit.line, hit.start, hit.end);
-            let path_ref = display_path.get_or_insert_with(|| {
-                (is_src_lib, is_test_path) = self.path_signals_for(doc_id, &file.path);
-                self.display_path_for(doc_id, &file.path)
-            });
-            let maps = symbol_maps.get_or_insert_with(|| SymbolLineMaps::build(symbols));
+                let mut process_hit = |hit: LineHit<'_>| -> bool {
+                    seen += 1;
+                    if seen.is_multiple_of(4096) && run.past_deadline() {
+                        return false;
+                    }
+                    let (line_num, line, match_start, match_end) =
+                        (hit.line_num, hit.line, hit.start, hit.end);
+                    let (is_src_lib, is_test_path) = *path_signals
+                        .get_or_insert_with(|| self.path_signals_for(doc_id, &file.path));
 
-            let is_symbol_def = maps.is_definition_line(line_num, line);
-            let score = calculate_score_inline(
-                line,
-                (match_start, match_end),
-                original_query,
-                query_lower,
-                is_symbol_def,
-                is_src_lib,
-                is_test_path,
-                dependency_boost,
-            );
-            if !top.admits(score) {
-                continue;
-            }
-            let is_symbol = maps.names_on_line(line_num).is_some_and(|names| {
-                names
-                    .iter()
-                    .any(|n| contains_case_insensitive(n, query_lower))
-            });
+                    let is_symbol_def = maps.is_definition_line(line_num, line);
+                    let score = calculate_score_inline(
+                        line,
+                        (match_start, match_end),
+                        original_query,
+                        query_lower,
+                        is_symbol_def,
+                        is_src_lib,
+                        is_test_path,
+                        dependency_boost,
+                    );
+                    if !top.admits(score) {
+                        return true;
+                    }
+                    let is_symbol = maps
+                        .any_name_on_line(line_num, |n| contains_case_insensitive(n, query_lower));
 
-            let truncated = truncate_around_match(line, match_start, match_end, run.line_cap());
-            top.push(SearchMatch {
-                file_id: doc_id,
-                file_path: path_ref.clone(),
-                line_number: line_num + 1, // 1-based line numbers
-                content: truncated.content,
-                match_start: truncated.match_start,
-                match_end: truncated.match_end,
-                content_truncated: truncated.was_truncated,
-                line_bytes: line.len(),
-                line_match_start: match_start,
-                line_match_end: match_end,
-                match_column: char_column(line, match_start),
-                score,
-                is_symbol,
-                is_reference: false,
-                reference_kind: None,
-                dependency_count,
-                file_hits: 0,
-                file_hits_capped: false,
-            });
-        }
-        let mut matches = top.finish(run);
+                    let truncated =
+                        truncate_around_match(line, match_start, match_end, run.line_cap());
+                    top.push(RawMatch {
+                        line_number: line_num + 1, // 1-based line numbers
+                        content: truncated.content,
+                        match_start: truncated.match_start,
+                        match_end: truncated.match_end,
+                        content_truncated: truncated.was_truncated,
+                        line_bytes: line.len(),
+                        line_match_start: match_start,
+                        line_match_end: match_end,
+                        match_column: char_column(line, match_start),
+                        score,
+                        is_symbol,
+                        is_reference: false,
+                        reference_kind: None,
+                        dependency_count,
+                    });
+                    true
+                };
 
-        // If no content matches, check if the query matches the filename.
-        // The filename is indexed into the trigram index (so the file became a candidate),
-        // but it doesn't appear in the file content. Synthesize a result so the user
-        // sees the file in search results.
-        if matches.is_empty() {
-            let has_filename_match = symbols
-                .iter()
-                .any(|s| s.symbol_type == SymbolType::FileName && terms.matches_file_name(s.name));
-            if has_filename_match {
-                let path_ref =
-                    display_path.get_or_insert_with(|| self.display_path_for(doc_id, &file.path));
-                let display = path_ref.clone();
-                let (match_start, match_end) =
-                    find_match_position_case_insensitive(&display, query_lower).unwrap_or((0, 0));
-                let match_column = char_column(&display, match_start);
-                matches.push(SearchMatch {
-                    file_id: doc_id,
-                    file_path: path_ref.clone(),
-                    line_number: 0, // Convention: 0 means "filename match, not a content line"
-                    line_bytes: display.len(),
-                    content: display,
-                    match_start,
-                    match_end,
-                    content_truncated: false,
-                    line_match_start: match_start,
-                    line_match_end: match_end,
-                    match_column,
-                    score: RankingWeights::DEFAULT.filename_hit * dependency_boost, // Symbol def boost (3×) for filename matches
-                    is_symbol: true,
-                    is_reference: false,
-                    reference_kind: None,
-                    dependency_count,
-                    file_hits: 0,
-                    file_hits_capped: false,
-                });
-            }
-        }
+                // Every hit line, in document order (the ASCII case-insensitive
+                // streaming scan when no option is set).
+                if !opts.case_sensitive
+                    && !opts.whole_word
+                    && ascii_fold_suffices(content, query_lower)
+                {
+                    for_each_ascii_ci_line_hit(content, query_lower, process_hit);
+                } else {
+                    for hit in line_hits(content, original_query, query_lower, opts) {
+                        if !process_hit(hit) {
+                            break;
+                        }
+                    }
+                }
+                let mut matches = top.finish(run);
+
+                // If no content matches, check if the query matches the filename.
+                // The filename is indexed into the trigram index (so the file became a candidate),
+                // but it doesn't appear in the file content. Synthesize a result so the user
+                // sees the file in search results.
+                if matches.is_empty() {
+                    let fn_kind = SymbolType::FileName.index();
+                    let has_filename_match = symbols.packed().iter().any(|s| {
+                        s.kind() == fn_kind && terms.matches_file_name(symbols.name(s.name))
+                    });
+                    if has_filename_match {
+                        let display = self.display_path_for(doc_id, &file.path);
+                        let (match_start, match_end) =
+                            find_match_position_case_insensitive(&display, query_lower)
+                                .unwrap_or((0, 0));
+                        let match_column = char_column(&display, match_start);
+                        matches.push(RawMatch {
+                            line_number: 0, // Convention: 0 means "filename match, not a content line"
+                            line_bytes: display.len(),
+                            content: display,
+                            match_start,
+                            match_end,
+                            content_truncated: false,
+                            line_match_start: match_start,
+                            line_match_end: match_end,
+                            match_column,
+                            score: RankingWeights::DEFAULT.filename_hit * dependency_boost, // Symbol def boost (3×) for filename matches
+                            is_symbol: true,
+                            is_reference: false,
+                            reference_kind: None,
+                            dependency_count,
+                        });
+                    }
+                }
+
+                matches
+            })
+            .ok()?;
 
         if matches.is_empty() {
             None
@@ -1782,6 +1987,34 @@ mod symbol_lines_tests {
         assert_eq!(lines.get(1), Some("b"));
         assert_eq!(lines.get(0), None);
         assert_eq!(lines.get(2), None);
+    }
+
+    #[test]
+    fn symbol_lines_simd_skip_and_utf8_bytes() {
+        let mut text = String::new();
+        for i in 0..200 {
+            if i % 3 == 0 {
+                text.push_str(&format!("line_{i}_padding_for_avx2_chunks\r\n"));
+            } else {
+                text.push_str(&format!("line_{i}_normal\n"));
+            }
+        }
+        let wanted = [0, 1, 2, 17, 63, 64, 65, 127, 128, 199, 250];
+        let from_str = SymbolLines::from_sorted_lines(&text, &wanted);
+        let from_bytes = SymbolLines::from_sorted_bytes_utf8(text.as_bytes(), &wanted).unwrap();
+        let all_lines: Vec<&str> = text.lines().collect();
+        for &w in &wanted {
+            let expected = all_lines.get(w).copied();
+            assert_eq!(from_str.get(w), expected, "str line {w}");
+            assert_eq!(from_bytes.get(w), expected, "bytes line {w}");
+        }
+        // Invalid UTF-8 on a target line signals fallback (`None`), while invalid
+        // UTF-8 on an untargeted line still extracts clean ASCII target lines.
+        let raw = b"ok0\n\xFFbad1\nok2\n";
+        assert!(SymbolLines::from_sorted_bytes_utf8(raw, &[1]).is_none());
+        let ok = SymbolLines::from_sorted_bytes_utf8(raw, &[0, 2]).unwrap();
+        assert_eq!(ok.get(0), Some("ok0"));
+        assert_eq!(ok.get(2), Some("ok2"));
     }
 }
 

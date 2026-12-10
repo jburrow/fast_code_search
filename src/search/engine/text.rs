@@ -295,48 +295,111 @@ pub(super) fn merged_path_filter(
 /// 0-based character column of `byte_offset` within `line`.
 #[inline]
 pub(super) fn char_column(line: &str, byte_offset: usize) -> usize {
-    line[..byte_offset.min(line.len())].chars().count()
+    let end = byte_offset.min(line.len());
+    let prefix = &line[..end];
+    if prefix.is_ascii() {
+        end
+    } else {
+        prefix.chars().count()
+    }
 }
 
-/// Per-document symbol lookups built lazily on the first match of a scan.
+/// Fast ASCII-oriented `str::trim_start()`: skips spaces and tabs in a tight
+/// byte loop and falls back to `str::trim_start()` only for control or
+/// non-ASCII bytes.
+#[inline]
+pub(super) fn trim_start_ascii_fast(s: &str) -> &str {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b' ' | b'\t' => i += 1,
+            b if b > b' ' && b < 0x80 => return &s[i..],
+            _ => return s[i..].trim_start(),
+        }
+    }
+    ""
+}
+
+/// Fast literal substring check for short lines/names without building a
+/// Two-Way `StrSearcher` table on every call.
+#[inline]
+pub(super) fn contains_bytes_fast(haystack: &[u8], needle: &[u8]) -> bool {
+    let nlen = needle.len();
+    if nlen == 0 {
+        return true;
+    }
+    if haystack.len() < nlen {
+        return false;
+    }
+    let first = needle[0];
+    let max_start = haystack.len() - nlen;
+    let mut off = 0usize;
+    while let Some(rel) = memchr::memchr(first, &haystack[off..=max_start]) {
+        let pos = off + rel;
+        if &haystack[pos..pos + nlen] == needle {
+            return true;
+        }
+        off = pos + 1;
+    }
+    false
+}
+
+/// Zero-allocation per-document symbol lookup over sorted [`FileSymbols`].
+///
+/// Hits arrive in ascending line order, so advancing a single cursor into the
+/// sorted `&[PackedSymbol]` slice is amortized O(1) with zero heap allocations.
 pub(super) struct SymbolLineMaps<'a> {
-    pub(super) def_lines: Vec<usize>,
-    pub(super) def_set: FxHashSet<usize>,
-    pub(super) use_set: bool,
-    pub(super) names_by_line: FxHashMap<usize, Vec<&'a str>>,
+    symbols: crate::symbols::FileSymbols<'a>,
+    cursor: usize,
 }
 
 impl<'a> SymbolLineMaps<'a> {
+    #[inline]
     pub(super) fn build(symbols: crate::symbols::FileSymbols<'a>) -> Self {
-        // The synthetic FileName symbol lives at line 0 and must NOT count as
-        // a definition line, otherwise every match on the first line of every
-        // file gets the definition boost.
-        let def_lines: Vec<usize> = symbols
-            .iter()
-            .filter(|s| s.is_definition && s.symbol_type != SymbolType::FileName)
-            .map(|s| s.line)
-            .collect();
-        // Linear Vec::contains beats a hash set for the usual handful of
-        // definitions; promote to a set only for symbol-dense files.
-        let use_set = def_lines.len() > 32;
-        let def_set: FxHashSet<usize> = if use_set {
-            def_lines.iter().copied().collect()
-        } else {
-            FxHashSet::default()
-        };
-        let names_by_line: FxHashMap<usize, Vec<&'a str>> = symbols
-            .iter()
-            .filter(|s| s.symbol_type != SymbolType::FileName)
-            .fold(FxHashMap::default(), |mut map, s| {
-                map.entry(s.line).or_default().push(s.name);
-                map
-            });
-        Self {
-            def_lines,
-            def_set,
-            use_set,
-            names_by_line,
+        Self { symbols, cursor: 0 }
+    }
+
+    #[inline(always)]
+    fn line_slice(&mut self, line: usize) -> &'a [crate::symbols::store::PackedSymbol] {
+        let packed = self.symbols.packed();
+        let len = packed.len();
+        if len == 0 {
+            return &[];
         }
+        let line_u32 = line as u32;
+        if self.cursor < len {
+            let cur_line = packed[self.cursor].line;
+            if cur_line > line_u32 {
+                if self.cursor == 0 || packed[self.cursor - 1].line < line_u32 {
+                    return &[];
+                }
+                self.cursor = packed.partition_point(|s| s.line < line_u32);
+            } else if cur_line < line_u32 {
+                let mut i = self.cursor + 1;
+                let limit = (i + 8).min(len);
+                while i < limit && packed[i].line < line_u32 {
+                    i += 1;
+                }
+                if i == limit && i < len && packed[i].line < line_u32 {
+                    i += packed[i..].partition_point(|s| s.line < line_u32);
+                }
+                self.cursor = i;
+            }
+        } else if packed[len - 1].line >= line_u32 {
+            self.cursor = packed.partition_point(|s| s.line < line_u32);
+        } else {
+            return &[];
+        }
+        let start = self.cursor;
+        if start >= len || packed[start].line != line_u32 {
+            return &[];
+        }
+        let mut end = start + 1;
+        while end < len && packed[end].line == line_u32 {
+            end += 1;
+        }
+        &packed[start..end]
     }
 
     /// Whether `line` (0-based, with its current text) holds a definition.
@@ -345,20 +408,38 @@ impl<'a> SymbolLineMaps<'a> {
     /// now hold something else. It only counts while a symbol name
     /// recorded for it is still on it, so an edit above a definition drops
     /// the boost instead of moving it onto an unrelated line.
-    pub(super) fn is_definition_line(&self, line: usize, text: &str) -> bool {
-        let recorded = if self.use_set {
-            self.def_set.contains(&line)
-        } else {
-            self.def_lines.contains(&line)
-        };
-        recorded
-            && self
-                .names_on_line(line)
-                .is_some_and(|names| names.iter().any(|n| text.contains(n)))
+    #[inline]
+    pub(super) fn is_definition_line(&mut self, line: usize, text: &str) -> bool {
+        let slice = self.line_slice(line);
+        if slice.is_empty() {
+            return false;
+        }
+        let fn_kind = SymbolType::FileName.index();
+        let has_def = slice
+            .iter()
+            .any(|s| s.is_definition() && s.kind() != fn_kind);
+        let text_bytes = text.as_bytes();
+        has_def
+            && slice.iter().any(|s| {
+                s.kind() != fn_kind
+                    && contains_bytes_fast(text_bytes, self.symbols.name(s.name).as_bytes())
+            })
     }
 
-    pub(super) fn names_on_line(&self, line: usize) -> Option<&Vec<&'a str>> {
-        self.names_by_line.get(&line)
+    #[inline]
+    pub(super) fn any_name_on_line(
+        &mut self,
+        line: usize,
+        mut pred: impl FnMut(&str) -> bool,
+    ) -> bool {
+        let slice = self.line_slice(line);
+        if slice.is_empty() {
+            return false;
+        }
+        let fn_kind = SymbolType::FileName.index();
+        slice
+            .iter()
+            .any(|s| s.kind() != fn_kind && pred(self.symbols.name(s.name)))
     }
 }
 
@@ -373,59 +454,310 @@ pub(super) struct LineHit<'a> {
     pub(super) end: usize,
 }
 
-/// Find the lines of `content` containing `needle_lower` (ASCII, lowercase),
-/// case-insensitively, scanning the whole buffer with `memchr` on the first
-/// byte in both cases and only resolving line boundaries at hits. Equivalent
-/// to running `find_match_position_case_insensitive` on every `lines()`
-/// item, but does no per-line work on the (typically thousands of) lines
-/// that do not match.
-pub(super) fn ascii_ci_line_hits<'a>(content: &'a str, needle_lower: &str) -> Vec<LineHit<'a>> {
-    let mut hits = Vec::new();
+/// Byte rarity rank in source code (lower = rarer = better prefilter byte).
+#[inline]
+fn byte_rarity(b: u8) -> u8 {
+    match b {
+        b' ' => 255,
+        b'e' => 240,
+        b't' => 230,
+        b'a' => 220,
+        b'o' => 215,
+        b'i' => 210,
+        b'n' => 205,
+        b's' => 200,
+        b'r' => 195,
+        b'h' => 185,
+        b'l' => 180,
+        b'd' => 170,
+        b'c' => 165,
+        b'u' => 155,
+        b'm' => 150,
+        b'f' => 145,
+        b'p' => 140,
+        b'g' => 135,
+        b'w' => 130,
+        b'y' => 125,
+        b'b' => 120,
+        b'v' => 115,
+        b'k' => 105,
+        b'x' => 95,
+        b'j' => 90,
+        b'q' => 85,
+        b'z' => 80,
+        b'_' | b'.' | b',' | b'(' | b')' => 160,
+        b'\n' | b'\r' | b'\t' => 250,
+        _ => 60,
+    }
+}
+
+/// Choose the two rarest distinct byte indices `(pos1, pos2)` (`pos1 < pos2`)
+/// in a lowercase ASCII needle of length >= 2.
+#[inline]
+fn select_rare_pair(needle: &[u8]) -> (usize, usize) {
+    debug_assert!(needle.len() >= 2);
+    let mut best1 = (0usize, byte_rarity(needle[0]));
+    let mut best2 = (1usize, byte_rarity(needle[1]));
+    if best2.1 < best1.1 {
+        std::mem::swap(&mut best1, &mut best2);
+    }
+    for (idx, &b) in needle.iter().enumerate().skip(2) {
+        let r = byte_rarity(b);
+        if r < best1.1 {
+            best2 = best1;
+            best1 = (idx, r);
+        } else if r < best2.1 {
+            best2 = (idx, r);
+        }
+    }
+    if best1.0 < best2.0 {
+        (best1.0, best2.0)
+    } else {
+        (best2.0, best1.0)
+    }
+}
+
+#[inline]
+fn eq_ascii_ci_at(bytes: &[u8], pos: usize, needle: &[u8]) -> bool {
+    let window = &bytes[pos..pos + needle.len()];
+    window.eq_ignore_ascii_case(needle)
+}
+
+/// Find the next occurrence of lowercase ASCII `needle` in `bytes[start..]`
+/// using a 2-byte SIMD case-insensitive packed-pair prefilter (AVX2 / SSE2 on
+/// x86_64, `memchr2` fallback elsewhere or for 1-byte needles).
+#[inline]
+fn find_ascii_ci_from(
+    bytes: &[u8],
+    start: usize,
+    needle: &[u8],
+    pair: Option<(usize, usize)>,
+) -> Option<usize> {
+    let nlen = needle.len();
+    if nlen == 0 || start + nlen > bytes.len() {
+        return None;
+    }
+    if nlen == 1 {
+        let b = needle[0];
+        let bu = b.to_ascii_uppercase();
+        return memchr::memchr2(b, bu, &bytes[start..]).map(|off| start + off);
+    }
+    let (pos1, pos2) = pair.unwrap_or_else(|| select_rare_pair(needle));
+    let b1 = needle[pos1];
+    let b2 = needle[pos2];
+    let m1 = if b1.is_ascii_lowercase() { 0x20u8 } else { 0u8 };
+    let m2 = if b2.is_ascii_lowercase() { 0x20u8 } else { 0u8 };
+
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 support just checked; `find_ascii_ci_avx2` enforces all
+            // slice bounds before every unaligned vector load.
+            return unsafe { find_ascii_ci_avx2(bytes, start, needle, pos1, b1, m1, pos2, b2, m2) };
+        }
+        // SAFETY: SSE2 is guaranteed on x86_64; bounds checked before every load.
+        unsafe { find_ascii_ci_sse2(bytes, start, needle, pos1, b1, m1, pos2, b2, m2) }
+    }
+
+    #[cfg(not(target_arch = "x86_64"))]
+    find_ascii_ci_scalar(bytes, start, needle, pos1, b1, m1, pos2, b2, m2)
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn find_ascii_ci_scalar(
+    bytes: &[u8],
+    start: usize,
+    needle: &[u8],
+    pos1: usize,
+    b1: u8,
+    _m1: u8,
+    pos2: usize,
+    b2: u8,
+    m2: u8,
+) -> Option<usize> {
+    let nlen = needle.len();
+    let max_start = bytes.len() - nlen;
+    if start > max_start {
+        return None;
+    }
+    let b1_up = b1.to_ascii_uppercase();
+    let search_slice = &bytes[start + pos1..=max_start + pos1];
+    let mut off = 0usize;
+    while let Some(rel) = memchr::memchr2(b1, b1_up, &search_slice[off..]) {
+        let cand = start + off + rel;
+        if (bytes[cand + pos2] | m2) == b2 && eq_ascii_ci_at(bytes, cand, needle) {
+            return Some(cand);
+        }
+        off += rel + 1;
+    }
+    None
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn find_ascii_ci_avx2(
+    bytes: &[u8],
+    start: usize,
+    needle: &[u8],
+    pos1: usize,
+    b1: u8,
+    m1: u8,
+    pos2: usize,
+    b2: u8,
+    m2: u8,
+) -> Option<usize> {
+    use std::arch::x86_64::*;
+
+    let nlen = needle.len();
+    let max_start = bytes.len() - nlen;
+    let mut i = start;
+
+    let vb1 = _mm256_set1_epi8(b1 as i8);
+    let vm1 = _mm256_set1_epi8(m1 as i8);
+    let vb2 = _mm256_set1_epi8(b2 as i8);
+    let vm2 = _mm256_set1_epi8(m2 as i8);
+    let ptr = bytes.as_ptr();
+
+    // Process 32 start positions per iteration while `i + 31 <= max_start`
+    // (guarantees `i + pos2 + 32 <= bytes.len()` since `pos2 < nlen`).
+    while i + 31 <= max_start {
+        let v1 = _mm256_loadu_si256(ptr.add(i + pos1) as *const __m256i);
+        let v2 = _mm256_loadu_si256(ptr.add(i + pos2) as *const __m256i);
+        let eq1 = _mm256_cmpeq_epi8(_mm256_or_si256(v1, vm1), vb1);
+        let eq2 = _mm256_cmpeq_epi8(_mm256_or_si256(v2, vm2), vb2);
+        let mut mask = _mm256_movemask_epi8(_mm256_and_si256(eq1, eq2)) as u32;
+        while mask != 0 {
+            let tz = mask.trailing_zeros() as usize;
+            let cand = i + tz;
+            if eq_ascii_ci_at(bytes, cand, needle) {
+                return Some(cand);
+            }
+            mask &= mask - 1;
+        }
+        i += 32;
+    }
+
+    find_ascii_ci_sse2(bytes, i, needle, pos1, b1, m1, pos2, b2, m2)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse2")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn find_ascii_ci_sse2(
+    bytes: &[u8],
+    start: usize,
+    needle: &[u8],
+    pos1: usize,
+    b1: u8,
+    m1: u8,
+    pos2: usize,
+    b2: u8,
+    m2: u8,
+) -> Option<usize> {
+    use std::arch::x86_64::*;
+
+    let nlen = needle.len();
+    let max_start = bytes.len() - nlen;
+    let mut i = start;
+
+    let vb1 = _mm_set1_epi8(b1 as i8);
+    let vm1 = _mm_set1_epi8(m1 as i8);
+    let vb2 = _mm_set1_epi8(b2 as i8);
+    let vm2 = _mm_set1_epi8(m2 as i8);
+    let ptr = bytes.as_ptr();
+
+    while i + 15 <= max_start {
+        let v1 = _mm_loadu_si128(ptr.add(i + pos1) as *const __m128i);
+        let v2 = _mm_loadu_si128(ptr.add(i + pos2) as *const __m128i);
+        let eq1 = _mm_cmpeq_epi8(_mm_or_si128(v1, vm1), vb1);
+        let eq2 = _mm_cmpeq_epi8(_mm_or_si128(v2, vm2), vb2);
+        let mut mask = _mm_movemask_epi8(_mm_and_si128(eq1, eq2)) as u32;
+        while mask != 0 {
+            let tz = mask.trailing_zeros() as usize;
+            let cand = i + tz;
+            if eq_ascii_ci_at(bytes, cand, needle) {
+                return Some(cand);
+            }
+            mask &= mask - 1;
+        }
+        i += 16;
+    }
+
+    find_ascii_ci_scalar(bytes, i, needle, pos1, b1, m1, pos2, b2, m2)
+}
+
+/// Stream the lines of `content` containing `needle_lower` (ASCII, lowercase),
+/// case-insensitively, scanning the whole buffer with a 2-byte SIMD
+/// case-insensitive prefilter and resolving line boundaries only at hits.
+/// Stops early if `on_hit` returns `false`.
+#[inline]
+pub(super) fn for_each_ascii_ci_line_hit<'a>(
+    content: &'a str,
+    needle_lower: &str,
+    mut on_hit: impl FnMut(LineHit<'a>) -> bool,
+) {
     let needle = needle_lower.as_bytes();
     let bytes = content.as_bytes();
     if needle.is_empty() || bytes.len() < needle.len() {
-        return hits;
+        return;
     }
-    let first = needle[0];
-    let first_upper = first.to_ascii_uppercase();
+    let pair = (needle.len() >= 2).then(|| select_rare_pair(needle));
     let mut line_num = 0usize;
     let mut counted_upto = 0usize; // newlines before this offset are counted in line_num
-    let mut skip_until = 0usize; // first occurrence per line only
+    let mut from = 0usize;
 
-    for pos in memchr::memchr2_iter(first, first_upper, bytes) {
-        if pos < skip_until || pos + needle.len() > bytes.len() {
-            continue;
+    while let Some(pos) = find_ascii_ci_from(bytes, from, needle, pair) {
+        // `from` is always 0 or right after a `\n`, so searching backwards only
+        // within `[from..pos]` finds this line's start without crossing earlier lines.
+        let line_start = memchr::memrchr(b'\n', &bytes[from..pos]).map_or(from, |i| from + i + 1);
+        let nl_pos = memchr::memchr(b'\n', &bytes[pos..]).map_or(bytes.len(), |i| pos + i);
+        let next_from = nl_pos.saturating_add(1);
+        let line_end = if nl_pos > line_start && bytes[nl_pos - 1] == b'\r' {
+            nl_pos - 1
+        } else {
+            nl_pos
+        };
+        if line_start > counted_upto {
+            line_num += memchr::memchr_iter(b'\n', &bytes[counted_upto..line_start]).count();
         }
-        let window = &bytes[pos..pos + needle.len()];
-        if !window
-            .iter()
-            .zip(needle)
-            .skip(1)
-            .all(|(&h, &n)| h.to_ascii_lowercase() == n)
-        {
-            continue;
-        }
-        let line_start = memchr::memrchr(b'\n', &bytes[..pos]).map_or(0, |i| i + 1);
-        let mut line_end = memchr::memchr(b'\n', &bytes[pos..]).map_or(bytes.len(), |i| pos + i);
-        skip_until = line_end + 1;
-        if line_end > line_start && bytes[line_end - 1] == b'\r' {
-            line_end -= 1;
-        }
-        line_num += memchr::memchr_iter(b'\n', &bytes[counted_upto..line_start]).count();
-        counted_upto = line_start;
         // Both bounds sit on newline bytes (or the buffer edges), which are
         // always char boundaries in valid UTF-8.
         let line = &content[line_start..line_end];
         // A needle containing `\n` matches across lines; the hit is reported
         // on the line where it starts, with the range clamped to that line.
         let end = (pos - line_start + needle.len()).min(line.len());
-        hits.push(LineHit {
+        if !on_hit(LineHit {
             line_num,
             line,
             start: pos - line_start,
             end,
-        });
+        }) {
+            return;
+        }
+        from = next_from;
+        if nl_pos < bytes.len() {
+            counted_upto = next_from;
+            line_num += 1;
+        } else {
+            break;
+        }
     }
+}
+
+/// Find the lines of `content` containing `needle_lower` (ASCII, lowercase),
+/// case-insensitively, scanning the whole buffer with a 2-byte SIMD
+/// case-insensitive prefilter and only resolving line boundaries at hits.
+/// Equivalent to running `find_match_position_case_insensitive` on every
+/// `lines()` item, but does no per-line work on non-matching lines.
+#[cfg(test)]
+pub(super) fn ascii_ci_line_hits<'a>(content: &'a str, needle_lower: &str) -> Vec<LineHit<'a>> {
+    let mut hits = Vec::new();
+    for_each_ascii_ci_line_hit(content, needle_lower, |hit| {
+        hits.push(hit);
+        true
+    });
     hits
 }
 
@@ -470,7 +802,7 @@ pub(super) fn is_whole_word(line: &str, start: usize, end: usize) -> bool {
 /// Lines containing `needle` under `opts` (first qualifying hit per line).
 ///
 /// - case-sensitive: SIMD `memmem` over the whole buffer
-/// - case-insensitive ASCII: `memchr2` on the first byte in both cases
+/// - case-insensitive ASCII: 2-byte SIMD case-insensitive scan
 /// - case-insensitive non-ASCII: Unicode fold per line
 ///
 /// With `whole_word`, hits that touch a word character on either side are
@@ -542,27 +874,21 @@ pub(super) fn line_hits<'a>(
         }
     } else if ascii_fold_suffices(content, needle_lower) {
         let nb = needle_lower.as_bytes();
-        let (first, first_upper) = (nb[0], nb[0].to_ascii_uppercase());
-        for pos in memchr::memchr2_iter(first, first_upper, bytes) {
-            if pos < skip_until || pos + nb.len() > bytes.len() {
-                continue;
-            }
-            if !bytes[pos..pos + nb.len()]
-                .iter()
-                .zip(nb)
-                .skip(1)
-                .all(|(&h, &n)| h.to_ascii_lowercase() == n)
-            {
-                continue;
-            }
-            push_hit(
+        let pair = (nb.len() >= 2).then(|| select_rare_pair(nb));
+        let mut from = 0usize;
+        while let Some(pos) = find_ascii_ci_from(bytes, from, nb, pair) {
+            if push_hit(
                 pos,
                 nb.len(),
                 &mut line_num,
                 &mut counted,
                 &mut skip_until,
                 &mut hits,
-            );
+            ) {
+                from = skip_until;
+            } else {
+                from = pos + 1;
+            }
         }
     } else {
         // Unicode fold: per line, all occurrences until one qualifies.
@@ -634,40 +960,40 @@ impl TermSet {
 /// Drop leading item modifiers (`pub`, `pub(crate)`, `export`, `public`,
 /// `static`, `async`, `unsafe`, `const`, `default`, `extern "C"`) so the
 /// start-of-line test sees the keyword a reader reads first.
+#[inline]
 pub(super) fn strip_item_modifiers(mut s: &str) -> &str {
     loop {
-        let before = s.len();
-        for kw in [
-            "pub ",
-            "export ",
-            "public ",
-            "private ",
-            "protected ",
-            "static ",
-            "async ",
-            "unsafe ",
-            "const ",
-            "default ",
-            "abstract ",
-            "final ",
-            "override ",
-        ] {
-            if let Some(rest) = s.strip_prefix(kw) {
-                s = rest.trim_start();
-            }
-        }
-        if let Some(rest) = s.strip_prefix("pub(") {
-            if let Some(close) = rest.find(')') {
-                s = rest[close + 1..].trim_start();
-            }
-        }
-        if let Some(rest) = s.strip_prefix("extern \"") {
-            if let Some(close) = rest.find('"') {
-                s = rest[close + 1..].trim_start();
-            }
-        }
-        if s.len() == before {
+        let Some(&first) = s.as_bytes().first() else {
             return s;
+        };
+        let rest = match first {
+            b'p' => s
+                .strip_prefix("pub ")
+                .or_else(|| s.strip_prefix("public "))
+                .or_else(|| s.strip_prefix("private "))
+                .or_else(|| s.strip_prefix("protected "))
+                .or_else(|| {
+                    s.strip_prefix("pub(")
+                        .and_then(|r| r.find(')').map(|close| &r[close + 1..]))
+                }),
+            b'e' => s.strip_prefix("export ").or_else(|| {
+                s.strip_prefix("extern \"")
+                    .and_then(|r| r.find('"').map(|close| &r[close + 1..]))
+            }),
+            b's' => s.strip_prefix("static "),
+            b'a' => s
+                .strip_prefix("async ")
+                .or_else(|| s.strip_prefix("abstract ")),
+            b'u' => s.strip_prefix("unsafe "),
+            b'c' => s.strip_prefix("const "),
+            b'd' => s.strip_prefix("default "),
+            b'f' => s.strip_prefix("final "),
+            b'o' => s.strip_prefix("override "),
+            _ => return s,
+        };
+        match rest {
+            Some(r) => s = trim_start_ascii_fast(r),
+            None => return s,
         }
     }
 }
@@ -696,8 +1022,11 @@ pub(super) fn calculate_score_inline(
         score *= w.test_path;
     }
 
-    // Boost for exact case-sensitive matches (using the original un-lowered query)
-    if line.contains(original_query) {
+    // Boost for exact case-sensitive matches (using the original un-lowered query).
+    // Fast-path: check the matched span first so matching-case hits avoid a full line scan.
+    if line.get(match_start..match_end) == Some(original_query)
+        || contains_bytes_fast(line.as_bytes(), original_query.as_bytes())
+    {
         score *= w.exact_case;
     }
 
@@ -716,7 +1045,7 @@ pub(super) fn calculate_score_inline(
 
     // A public definition is what a reader usually wants first: `pub fn
     // block_on` in runtime.rs over the scheduler's internal `fn block_on`.
-    let trimmed = line.trim_start();
+    let trimmed = trim_start_ascii_fast(line);
     if is_symbol_def
         && (trimmed.starts_with("pub ")
             || trimmed.starts_with("export ")
@@ -745,11 +1074,17 @@ pub(super) fn calculate_score_inline(
     score * dependency_boost
 }
 
-/// Inline regex scoring function with pre-computed values
+/// Inline regex scoring function with pre-computed values.
+///
+/// Uses `m_start` (byte offset of the leftmost regex match on `line`) and
+/// `has_start_look` to skip re-running `regex.find(trimmed)` on almost every hit.
 #[inline]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn calculate_score_regex_inline(
     line: &str,
+    m_start: usize,
     regex: &Regex,
+    has_start_look: bool,
     is_symbol_def: bool,
     is_src_lib: bool,
     is_test_path: bool,
@@ -777,12 +1112,18 @@ pub(super) fn calculate_score_regex_inline(
     // Boost for shorter lines (more relevant) — gentle logarithmic curve
     score *= w.line_length_factor(line.len());
 
-    // Boost for matches at the start of the line
-    let trimmed = line.trim_start();
-    if let Some(m) = regex.find(trimmed) {
-        if m.start() == 0 {
-            score *= w.line_start;
-        }
+    // Boost for matches at the start of the line.
+    // `m_start` is the leftmost match in `line`:
+    // - If `m_start == leading_ws`, the match starts at offset 0 of `trimmed`.
+    // - If `m_start > leading_ws` and the regex has no start/word look-around,
+    //   trimming leading whitespace cannot create an earlier match at offset 0.
+    let trimmed = trim_start_ascii_fast(line);
+    let leading_ws = line.len() - trimmed.len();
+    if m_start == leading_ws
+        || ((m_start < leading_ws || has_start_look)
+            && regex.find(trimmed).is_some_and(|m| m.start() == 0))
+    {
+        score *= w.line_start;
     }
 
     // Apply pre-computed dependency boost

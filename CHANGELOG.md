@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Performance: accelerated indexing (-42% wall-clock, -49% instructions),
+  incremental file updates (-93% wall-clock, -51% instructions), and
+  text/regex/symbol/reference search (-30% to -88% wall-clock across
+  in-memory and loaded indices) on `tokio` + `Django` via single-pass
+  `TreeCursor` Rust/Python extraction, bitset-backed `Vec<Trigram>`
+  indexing, in-place incremental reindexing, zero-`fstat` thread-local file
+  reads with AVX2 ASCII/newline scanning, streaming SIMD case-insensitive
+  matching, sound short-literal + small-class regex trigram acceleration,
+  and file-grouped result paging.
+
+### Security
+
+- serde_json 1.0.157, for RUSTSEC-2026-0649, RUSTSEC-2026-0650 and
+  RUSTSEC-2026-0659.
+
 ### Fixed
 
 - **Long lines no longer put megabytes into results.** A hit in a minified

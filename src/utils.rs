@@ -179,10 +179,24 @@ pub fn content_safety_check(content: &str) -> Option<&'static str> {
 /// still perfectly valid text and MUST remain in the trigram index; it only
 /// skips symbol/import extraction.
 pub fn tree_sitter_safety_check(content: &str) -> Option<&'static str> {
+    let bytes = content.as_bytes();
+    // A file shorter than MAX_SAFE_LINE_LENGTH cannot contain a line longer
+    // than it, and one shorter than MAX_NESTING_DEPTH cannot reach that depth.
+    if bytes.len() <= MAX_NESTING_DEPTH {
+        return None;
+    }
+
     // Check for excessively long lines (minified JS/CSS, generated code).
     // Tree-sitter can stack-overflow or spend excessive time on these.
-    for line in content.as_bytes().split(|&b| b == b'\n') {
-        if line.len() > MAX_SAFE_LINE_LENGTH {
+    if bytes.len() > MAX_SAFE_LINE_LENGTH {
+        let mut line_start = 0usize;
+        for nl in memchr::memchr_iter(b'\n', bytes) {
+            if nl - line_start > MAX_SAFE_LINE_LENGTH {
+                return Some("contains line exceeding 100KB (likely minified/generated)");
+            }
+            line_start = nl + 1;
+        }
+        if bytes.len() - line_start > MAX_SAFE_LINE_LENGTH {
             return Some("contains line exceeding 100KB (likely minified/generated)");
         }
     }
@@ -190,13 +204,12 @@ pub fn tree_sitter_safety_check(content: &str) -> Option<&'static str> {
     // Check for extreme nesting depth (generated code, fuzzer output).
     // Deeply nested bracket structures cause unbounded recursion in C parsers.
     let mut depth: usize = 0;
-    let mut max_depth: usize = 0;
-    for &b in content.as_bytes() {
+    for &b in bytes {
         match b {
             b'{' | b'(' | b'[' => {
-                depth = depth.saturating_add(1);
-                if depth > max_depth {
-                    max_depth = depth;
+                depth += 1;
+                if depth > MAX_NESTING_DEPTH {
+                    return Some("extreme nesting depth (likely generated code)");
                 }
             }
             b'}' | b')' | b']' => {
@@ -204,9 +217,6 @@ pub fn tree_sitter_safety_check(content: &str) -> Option<&'static str> {
             }
             _ => {}
         }
-    }
-    if max_depth > MAX_NESTING_DEPTH {
-        return Some("extreme nesting depth (likely generated code)");
     }
 
     None
