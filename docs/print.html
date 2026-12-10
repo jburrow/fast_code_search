@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "searchindex-9266e26d.js";
+            window.path_to_searchindex_js = "searchindex-61bbd5ff.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-cd9d5929.js"></script>
@@ -2989,7 +2989,8 @@ It runs whichever oracles are installed: Python’s needs <code>pip install grim
 <p>References are search-based, not compiler-based. While indexing, each file
 is parsed with tree-sitter, and the grammar’s tags query marks some names
 as references: call sites, type mentions, <code>new</code> expressions, base classes.
-Rust and Python files are parsed by fcs’s own single-pass parsers instead,
+Rust, Python, JavaScript and TypeScript files are parsed by fcs’s own
+single-pass parsers instead,
 which record the same positions faster; a file they cannot read is parsed
 with tree-sitter.
 A reference search returns the lines where the identifier appears in one of
@@ -3107,9 +3108,15 @@ is such a use of something else with the same name.</p>
 <tr><td>Functions as values (<code>const cb = helper</code>, <code>arr.map(helper)</code>)</td><td><strong>no</strong></td></tr>
 <tr><td>Property reads (<code>this.prop</code>) and object keys</td><td><strong>no</strong></td></tr>
 <tr><td><code>import { helper } from "./x"</code></td><td><strong>no</strong></td></tr>
+<tr><td>Tagged templates: <code>dedent`…`</code>, <code>String.raw`…`</code></td><td>yes (a call)</td></tr>
+<tr><td>Optional calls: <code>f?.()</code>, <code>obj.m?.()</code></td><td>yes</td></tr>
+<tr><td>Method names that are reserved words: <code>map.delete(k)</code>, <code>p.catch(f)</code>, <code>key.export()</code></td><td>yes</td></tr>
 </tbody>
 </table>
 </div>
+<p>Methods with computed names (<code>[Symbol.iterator]() {}</code>) are not symbols.
+Flow-typed <code>.js</code> files (as in React) are read as JavaScript: type
+annotations can hide or invent a few definitions.</p>
 <h2 id="typescript-ts-mts-cts-tsx"><a class="header" href="#typescript-ts-mts-cts-tsx">TypeScript (<code>.ts</code>, <code>.mts</code>, <code>.cts</code>, <code>.tsx</code>)</a></h2>
 <p>Everything JavaScript finds, plus some type mentions:</p>
 <div class="table-wrapper">
@@ -4968,15 +4975,16 @@ buffer (never through a live memory map, so a file being rewritten
 cannot crash the process), transcoded if it is not UTF-8, and reduced
 to its set of lowercase trigrams. The mtime and size at read time are
 recorded for later staleness checks.</li>
-<li><strong>Symbols, in parallel.</strong> Rust and Python files go through fcs’s own
-single-pass parsers. Any other file, and a Rust or Python file those
+<li><strong>Symbols, in parallel.</strong> Rust, Python, JavaScript and TypeScript
+files go through fcs’s own single-pass parsers. Any other file, and one
+of those files the
 parsers refuse (an unclosed string or bracket, or generics that run
 into a <code>;</code> or <code>}</code>, as in some macro bodies), is parsed by tree-sitter
 with the grammar’s <code>tags.scm</code> query (plus supplements: Rust scoped and
 generic calls and type mentions, TypeScript call sites) under a timeout
 and a panic guard. The ripgrep backtest workflow checks that the
-single-pass parsers find every definition tree-sitter finds on tokio
-and Django. Definitions become symbols; call sites and type mentions
+single-pass parsers find every definition tree-sitter finds on tokio,
+Django, Express and Nest. Definitions become symbols; call sites and type mentions
 become references; import statements are collected.</li>
 <li><strong>Merge, under the write lock.</strong> Files are registered, postings
 inserted (in parallel: the posting lists are split into 64 shards by
@@ -7407,7 +7415,12 @@ saves, AVX2/SSE2 clean-path &amp; <code>memrchr</code> parent/filename helpers,
 <code>hashbrown::HashTable</code> zero-duplicate reference interning, parallel
 batch merge &amp; <code>finalize</code>, hoisted per-file Python/JS/Rust import
 resolution with directory pruning, and AVX2 regex chain / SAD newline
-skipping.</li>
+skipping. <strong>Memory after an index build is about 10% higher</strong> (tokio +
+Django: 126 → 139 MB; a 12,103-file mixed tree: +18 MB, +8.5%;
+same-machine A/B), the price of the faster build (-46% on that A/B,
+2.8 s → 1.1 s on the 12,103 files). The index’s own estimated heap
+went down, so the rise is memory the allocator keeps after the
+parallel merge, not more data held.</li>
 <li>Performance (TypeScript/TSX): added a native zero-AST single-pass
 TypeScript/TSX extractor (<code>ts_fast</code>) for <code>.ts</code>, <code>.mts</code>, <code>.cts</code>, and
 <code>.tsx</code> files with transparent <code>tree-sitter-typescript</code> fallback,
@@ -7424,6 +7437,15 @@ from the single-pass Rust parser above.</li>
 </ul>
 <h3 id="fixed"><a class="header" href="#fixed">Fixed</a></h3>
 <ul>
+<li>JavaScript and TypeScript methods named with a reserved word
+(<code>delete(key) {}</code>, <code>get class()</code>, <code>async import()</code>, <code>export()</code>) and calls
+to them (<code>map.delete(k)</code>, <code>promise.catch(f)</code>, <code>key.export()</code>) were
+missing from symbol search and references since the single-pass JS and
+TS parsers (VS Code: about 2,600 lost calls). TypeScript optional calls
+(<code>f?.()</code>, <code>obj.m?.()</code>), tagged templates (<code>dedent`…`</code>) and method
+signatures returning an object type (<code>sizes(): { hits: number }</code> in an
+interface or <code>type X = { .. }</code>) were also missing; JavaScript tagged
+templates too.</li>
 <li>JavaScript fast-path import extraction (<code>js_fast</code>) now strips a leading
 UTF-8 BOM before lexing and no longer treats member-access
 <code>obj.import('...')</code> calls as dynamic <code>import(...)</code> statements.</li>

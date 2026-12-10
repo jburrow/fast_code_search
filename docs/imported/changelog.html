@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-9266e26d.js";
+            window.path_to_searchindex_js = "../searchindex-61bbd5ff.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-cd9d5929.js"></script>
@@ -223,7 +223,12 @@ saves, AVX2/SSE2 clean-path &amp; <code>memrchr</code> parent/filename helpers,
 <code>hashbrown::HashTable</code> zero-duplicate reference interning, parallel
 batch merge &amp; <code>finalize</code>, hoisted per-file Python/JS/Rust import
 resolution with directory pruning, and AVX2 regex chain / SAD newline
-skipping.</li>
+skipping. <strong>Memory after an index build is about 10% higher</strong> (tokio +
+Django: 126 → 139 MB; a 12,103-file mixed tree: +18 MB, +8.5%;
+same-machine A/B), the price of the faster build (-46% on that A/B,
+2.8 s → 1.1 s on the 12,103 files). The index’s own estimated heap
+went down, so the rise is memory the allocator keeps after the
+parallel merge, not more data held.</li>
 <li>Performance (TypeScript/TSX): added a native zero-AST single-pass
 TypeScript/TSX extractor (<code>ts_fast</code>) for <code>.ts</code>, <code>.mts</code>, <code>.cts</code>, and
 <code>.tsx</code> files with transparent <code>tree-sitter-typescript</code> fallback,
@@ -240,6 +245,15 @@ from the single-pass Rust parser above.</li>
 </ul>
 <h3 id="fixed"><a class="header" href="#fixed">Fixed</a></h3>
 <ul>
+<li>JavaScript and TypeScript methods named with a reserved word
+(<code>delete(key) {}</code>, <code>get class()</code>, <code>async import()</code>, <code>export()</code>) and calls
+to them (<code>map.delete(k)</code>, <code>promise.catch(f)</code>, <code>key.export()</code>) were
+missing from symbol search and references since the single-pass JS and
+TS parsers (VS Code: about 2,600 lost calls). TypeScript optional calls
+(<code>f?.()</code>, <code>obj.m?.()</code>), tagged templates (<code>dedent`…`</code>) and method
+signatures returning an object type (<code>sizes(): { hits: number }</code> in an
+interface or <code>type X = { .. }</code>) were also missing; JavaScript tagged
+templates too.</li>
 <li>JavaScript fast-path import extraction (<code>js_fast</code>) now strips a leading
 UTF-8 BOM before lexing and no longer treats member-access
 <code>obj.import('...')</code> calls as dynamic <code>import(...)</code> statements.</li>

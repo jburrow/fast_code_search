@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-9266e26d.js";
+            window.path_to_searchindex_js = "../searchindex-61bbd5ff.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-cd9d5929.js"></script>
@@ -187,7 +187,8 @@
 <p>References are search-based, not compiler-based. While indexing, each file
 is parsed with tree-sitter, and the grammar’s tags query marks some names
 as references: call sites, type mentions, <code>new</code> expressions, base classes.
-Rust and Python files are parsed by fcs’s own single-pass parsers instead,
+Rust, Python, JavaScript and TypeScript files are parsed by fcs’s own
+single-pass parsers instead,
 which record the same positions faster; a file they cannot read is parsed
 with tree-sitter.
 A reference search returns the lines where the identifier appears in one of
@@ -305,9 +306,15 @@ is such a use of something else with the same name.</p>
 <tr><td>Functions as values (<code>const cb = helper</code>, <code>arr.map(helper)</code>)</td><td><strong>no</strong></td></tr>
 <tr><td>Property reads (<code>this.prop</code>) and object keys</td><td><strong>no</strong></td></tr>
 <tr><td><code>import { helper } from "./x"</code></td><td><strong>no</strong></td></tr>
+<tr><td>Tagged templates: <code>dedent`…`</code>, <code>String.raw`…`</code></td><td>yes (a call)</td></tr>
+<tr><td>Optional calls: <code>f?.()</code>, <code>obj.m?.()</code></td><td>yes</td></tr>
+<tr><td>Method names that are reserved words: <code>map.delete(k)</code>, <code>p.catch(f)</code>, <code>key.export()</code></td><td>yes</td></tr>
 </tbody>
 </table>
 </div>
+<p>Methods with computed names (<code>[Symbol.iterator]() {}</code>) are not symbols.
+Flow-typed <code>.js</code> files (as in React) are read as JavaScript: type
+annotations can hide or invent a few definitions.</p>
 <h2 id="typescript-ts-mts-cts-tsx"><a class="header" href="#typescript-ts-mts-cts-tsx">TypeScript (<code>.ts</code>, <code>.mts</code>, <code>.cts</code>, <code>.tsx</code>)</a></h2>
 <p>Everything JavaScript finds, plus some type mentions:</p>
 <div class="table-wrapper">
