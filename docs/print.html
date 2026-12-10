@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "searchindex-61bbd5ff.js";
+            window.path_to_searchindex_js = "searchindex-70a66020.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-cd9d5929.js"></script>
@@ -7430,6 +7430,26 @@ accelerating full indexing on Vite <code>v6.3.5</code> (2,327 files, 4.7 MB) by
 faster</strong>) and incremental file updates by <strong>-7.9%</strong>, with 100%
 definition and import parity across Vite and generated TypeScript
 workspace monorepos.</li>
+<li>Performance (round 4): accelerated indexing (-26% wall-clock, -39.5%
+instructions), index saving (-17% wall-clock, -45.6% instructions),
+index loading (-14.6% instructions), incremental file updates (-39%
+wall-clock, -8.2% instructions), and search across symbols (-70%
+wall-clock / -70.7% instructions on exact, -13.0% instructions on
+prefix), regex (-13.4% instructions on no-literal, -6.0% on
+case-insensitive), and text (-3.5% to -7.8% instructions) on <code>tokio</code> +
+<code>Django</code> via early NUL-byte binary rejection before <code>chardetng</code>,
+register-pinned ASCII &amp; 24-bit trigram bitset scanners, 2-pass 12-bit
+LSD radix sort with zero-memset scratch buffers in bulk trigram merge,
+AVX2 ASCII-run case folding with caseless Unicode block skips,
+<code>memchr2</code>/<code>memchr3</code> string scanning and lookup-table identifier lexing
+in <code>py_fast</code>, skipping no-op <code>RoaringBitmap::optimize</code> on <code>&lt;= 3</code>
+posting lists, shard pre-reservation for incremental updates,
+zero-decode <code>serialized_unchanged_after_update</code> + single-container
+<code>serialized_is_disjoint_grouped</code> saves, SIMD clean-path <code>starts_with</code>
+and <code>to_string_lossy</code> helpers for index reload &amp; gitignore probes,
+SWAR <code>u64</code> ASCII-CI verification and specialized 3-segment AVX2 suffix
+chain regex scanning, bitmask 2/3-byte <code>AsciiCiNeedle</code>, and O(1)
+Phase-1 symbol upper-bound pruning with exponential batch growth.</li>
 <li>Rust references now include the type in <code>Type::new()</code>, <code>Item::default()</code>
 and <code>Item::A</code>, and no longer include generic parameters (<code>T</code>) or <code>Self</code>;
 functions in a <code>mod tests</code> block are functions, not methods. These come
