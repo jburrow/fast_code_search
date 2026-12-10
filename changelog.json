@@ -1,6 +1,12 @@
 {
   "releases": [
     {
+      "version": "0.25.0",
+      "date": "2026-12-10",
+      "summary": "Speed. Indexing, updates and almost every search are much faster than in 0.24.0, with the same results: the ripgrep backtest, the symbol and reference oracles and the parser parity check all match. On 302,000 files (Linux, LLVM, Rust, Kubernetes) a full build takes about a sixth less time and tex...",
+      "url": "https://github.com/jburrow/fast_code_search/releases/tag/v0.25.0"
+    },
+    {
       "version": "0.24.0",
       "date": "2026-12-04",
       "summary": "Branch folders: one server can index a base tree plus a folder of branch folders, each holding only the whole files that branch changed, and search the code as any branch sees it (`branch:NAME`, `branch:*` for every branch). Searches cover the base only unless they name a branch, and say so. Meas...",
@@ -41,12 +47,6 @@
       "date": "2026-10-16",
       "summary": "Small fixes to piped `fcs` paths and MCP totals. No re-index or config change is needed.",
       "url": "https://github.com/jburrow/fast_code_search/releases/tag/v0.18.1"
-    },
-    {
-      "version": "0.18.0",
-      "date": "2026-10-15",
-      "summary": "Fixes from the 2026-10-15 review of what fcs promises against what it does. Paging is now consistent, busy files show their best hits, several silent cut-offs now say so, and the server keeps its index current by default. Upgrading:** file watching is now on by default. A config without a `watch`...",
-      "url": "https://github.com/jburrow/fast_code_search/releases/tag/v0.18.0"
     }
   ]
 }

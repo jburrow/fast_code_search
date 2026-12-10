@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-baea9202.js";
+            window.path_to_searchindex_js = "../searchindex-dc41510b.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-cd9d5929.js"></script>
@@ -215,9 +215,9 @@ forty milliseconds, and publishing that would have been dishonest.</li>
 </ul>
 <h2 id="results-on-the-ci-runner"><a class="header" href="#results-on-the-ci-runner">Results on the CI runner</a></h2>
 <!-- bench:comparison-run -->
-<p>From <a href="https://github.com/jburrow/fast_code_search/actions/runs/40476203033">run 40476203033</a>
-on commit <code>3e05273</code> (2026-10-27, version 0.19.0): GitHub-hosted <code>ubuntu-latest</code>,
-AMD EPYC 7763, 4 vCPU, ripgrep 14.1.0, ugrep 5.0.0.</p>
+<p>From <a href="https://github.com/jburrow/fast_code_search/actions/runs/48624264765">run 48624264765</a>
+on commit <code>6845693</code> (2026-12-10, version 0.24.0): GitHub-hosted <code>ubuntu-latest</code>,
+Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz, 4 vCPU, ripgrep 15.1.0, ugrep 7.5.0.</p>
 <!-- /bench:comparison-run -->
 <!-- bench:comparison-table -->
 <p><strong>tokio 1.45.0 + Django 5.2</strong>, 7,601 files.</p>
@@ -227,13 +227,13 @@ AMD EPYC 7763, 4 vCPU, ripgrep 14.1.0, ugrep 5.0.0.</p>
 <tr><th>Query</th><th>ripgrep</th><th>ugrep</th><th>fcs (client)</th><th>fcs (engine)</th></tr>
 </thead>
 <tbody>
-<tr><td>common word <code>return</code></td><td>71.0 ms</td><td>87.5 ms</td><td>30.6 ms</td><td>28.61 ms</td></tr>
-<tr><td>identifier <code>Config</code></td><td>61.7 ms</td><td>89.3 ms</td><td>14.6 ms</td><td>10.22 ms</td></tr>
-<tr><td>rare identifier <code>xq9zv_nothing_here</code></td><td>57.4 ms</td><td>84.0 ms</td><td>5.8 ms</td><td>0.03 ms</td></tr>
-<tr><td>two words <code>fn main</code></td><td>58.4 ms</td><td>84.8 ms</td><td>7.9 ms</td><td>3.17 ms</td></tr>
-<tr><td>regex with literal <code>fn\s+\w+\(</code></td><td>66.0 ms</td><td>117.0 ms</td><td>32.6 ms</td><td>30.37 ms</td></tr>
-<tr><td>regex, no literal <code>[a-z]+_[a-z]+_[a-z]+\(</code></td><td>82.8 ms</td><td>131.1 ms</td><td>43.5 ms</td><td>42.27 ms</td></tr>
-<tr><td>case-insensitive <code>(?i)unwrap\(</code></td><td>59.8 ms</td><td>89.4 ms</td><td>10.7 ms</td><td>4.88 ms</td></tr>
+<tr><td>common word <code>return</code></td><td>48.4 ms</td><td>55.9 ms</td><td>15.6 ms</td><td>10.20 ms</td></tr>
+<tr><td>identifier <code>Config</code></td><td>42.8 ms</td><td>48.2 ms</td><td>10.0 ms</td><td>3.30 ms</td></tr>
+<tr><td>rare identifier <code>xq9zv_nothing_here</code></td><td>40.1 ms</td><td>51.4 ms</td><td>7.2 ms</td><td>0.02 ms</td></tr>
+<tr><td>two words <code>fn main</code></td><td>41.6 ms</td><td>52.0 ms</td><td>7.9 ms</td><td>1.05 ms</td></tr>
+<tr><td>regex with literal <code>fn\s+\w+\(</code></td><td>46.3 ms</td><td>150.6 ms</td><td>10.2 ms</td><td>3.15 ms</td></tr>
+<tr><td>regex, no literal <code>[a-z]+_[a-z]+_[a-z]+\(</code></td><td>58.9 ms</td><td>85.7 ms</td><td>19.3 ms</td><td>15.00 ms</td></tr>
+<tr><td>case-insensitive <code>(?i)unwrap\(</code></td><td>41.4 ms</td><td>52.7 ms</td><td>8.3 ms</td><td>1.45 ms</td></tr>
 </tbody>
 </table>
 </div>
@@ -257,7 +257,7 @@ numbers.</li>
 <li><strong>The engine’s time follows the matches, not the tree.</strong> The trigram
 index narrows every query to the files that can match before any text
 is read, so a rare identifier costs microseconds however large the tree
-is. A word that matches thousands of lines costs tens of milliseconds,
+is. A word that matches thousands of lines costs the most,
 because fcs reads and ranks up to 32,768 matches (the match budget)
 before it returns the best fifty. Before v0.17.0 the budget was 512 and
 those rows took about a millisecond, but page one held only 10% of the

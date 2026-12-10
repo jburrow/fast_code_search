@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "searchindex-baea9202.js";
+            window.path_to_searchindex_js = "searchindex-dc41510b.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-cd9d5929.js"></script>
@@ -314,12 +314,12 @@ identity.
 The checksum proves the file is intact; the signature proves it was built
 by this repository’s release workflow for this tag, and not merely
 uploaded by someone holding the account.</p>
-<pre><code class="language-bash">sha256sum -c fast_code_search-v0.24.0-x86_64-unknown-linux-musl.tar.gz.sha256
+<pre><code class="language-bash">sha256sum -c fast_code_search-v0.25.0-x86_64-unknown-linux-musl.tar.gz.sha256
 cosign verify-blob \
-  --bundle fast_code_search-v0.24.0-x86_64-unknown-linux-musl.tar.gz.sigstore.json \
+  --bundle fast_code_search-v0.25.0-x86_64-unknown-linux-musl.tar.gz.sigstore.json \
   --certificate-identity-regexp '^https://github.com/jburrow/fast_code_search/' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  fast_code_search-v0.24.0-x86_64-unknown-linux-musl.tar.gz
+  fast_code_search-v0.25.0-x86_64-unknown-linux-musl.tar.gz
 </code></pre>
 <p><a href="https://docs.sigstore.dev/cosign/installation/"><code>cosign</code></a> is a single
 binary; no key management is involved because the signing is keyless.</p>
@@ -338,7 +338,7 @@ its repository exists; until then use the archive, <code>cargo binstall</code> o
 container image.</p>
 <h2 id="container-image"><a class="header" href="#container-image">Container image</a></h2>
 <p>Every release from v0.13.0 is also published as
-<code>ghcr.io/jburrow/fast_code_search</code> (tags <code>latest</code>, <code>0.24</code>, <code>0.24.0</code>). The
+<code>ghcr.io/jburrow/fast_code_search</code> (tags <code>latest</code>, <code>0.25</code>, <code>0.25.0</code>). The
 image indexes whatever is mounted at <code>/src</code>, watches it for changes, and
 serves the web UI and REST API on port 8080 and gRPC on 50051 (add
 <code>--single-port</code> to the command, or <code>single_port = true</code> in its config, to
@@ -6500,31 +6500,31 @@ large the tree is, and ranks. Results are on the
 </script>
 <h2 id="pinned-run"><a class="header" href="#pinned-run">Pinned run</a></h2>
 <!-- bench:latest-run -->
-<p>From <a href="https://github.com/jburrow/fast_code_search/actions/runs/40476203033">run 40476203033</a>
-on commit <code>3e05273</code> (2026-10-27, version 0.19.0), GitHub-hosted <code>ubuntu-latest</code> (AMD EPYC 7763, 4 vCPU, Ubuntu 24.04).</p>
+<p>From <a href="https://github.com/jburrow/fast_code_search/actions/runs/48624264765">run 48624264765</a>
+on commit <code>6845693</code> (2026-12-10, version 0.24.0), GitHub-hosted <code>ubuntu-latest</code> (Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz, 4 vCPU, Ubuntu 26.04).</p>
 <!-- /bench:latest-run -->
 <p>The <a href="https://github.com/jburrow/fast_code_search#benchmarks">README</a> carries the
 same numbers; the per-commit trend is at
 <a href="https://jburrow.github.io/fast_code_search/dev/bench/">dev/bench</a>.</p>
-<p>Text and regex queries that match often take tens of milliseconds because
+<p>Text and regex queries that match often take the longest because
 fcs ranks up to 32,768 matches before it returns page one. Before v0.17.0 it
 ranked 512, and the same queries took about 1 ms but page one held only 10%
 of the exhaustive top 50 (81% now). <a href="#search-limits">Search limits</a> has the
 measurements and the cost on small repositories.</p>
 <h2 id="real-corpus-tokio-1450--django-52"><a class="header" href="#real-corpus-tokio-1450--django-52">Real corpus: tokio 1.45.0 + Django 5.2</a></h2>
 <!-- bench:latest-corpus -->
-<p>6,268 files, 41.4 MB of text, 385k symbol references, 136k distinct trigrams, 9,784 dependency edges.</p>
+<p>6,268 files, 41.4 MB of text, 390k symbol references, 136k distinct trigrams, 10,030 dependency edges.</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>Build</th><th>Value</th></tr>
 </thead>
 <tbody>
-<tr><td>Discovery</td><td>107 ms</td></tr>
-<tr><td>Build (read, trigrams, symbols, imports, merge)</td><td>4.33 s, 1,447 files/s, 9.6 MB/s</td></tr>
-<tr><td>Resident memory after build</td><td>111 MB (process before build: 11.1 MB)</td></tr>
-<tr><td>Index save</td><td>58.6 ms (24.9 MB on disk)</td></tr>
-<tr><td>Index load, reconciling</td><td>64.8 ms</td></tr>
+<tr><td>Discovery</td><td>53.3 ms</td></tr>
+<tr><td>Build (read, trigrams, symbols, imports, merge)</td><td>304 ms, 20,649 files/s, 136.3 MB/s</td></tr>
+<tr><td>Resident memory after build</td><td>135 MB (process before build: 14.0 MB)</td></tr>
+<tr><td>Index save</td><td>35.9 ms (25.1 MB on disk)</td></tr>
+<tr><td>Index load, reconciling</td><td>38.1 ms</td></tr>
 </tbody>
 </table>
 </div>
@@ -6534,19 +6534,19 @@ measurements and the cost on small repositories.</p>
 <tr><th>Query</th><th>p50</th><th>p95</th></tr>
 </thead>
 <tbody>
-<tr><td>text, common word</td><td>21.0 ms</td><td>21.5 ms</td></tr>
-<tr><td>text, identifier</td><td>6.93 ms</td><td>7.28 ms</td></tr>
-<tr><td>text, no match</td><td>792 ns</td><td>1.13 µs</td></tr>
-<tr><td>text, short (two characters)</td><td>27.9 ms</td><td>29.1 ms</td></tr>
-<tr><td>text, full ranking</td><td>20.3 ms</td><td>20.6 ms</td></tr>
-<tr><td>text, path-filtered</td><td>9.99 ms</td><td>11.0 ms</td></tr>
-<tr><td>regex with literal</td><td>24.4 ms</td><td>25.2 ms</td></tr>
-<tr><td>regex, case-insensitive</td><td>2.79 ms</td><td>2.97 ms</td></tr>
-<tr><td>regex, no literal (full scan)</td><td>34.3 ms</td><td>36.1 ms</td></tr>
-<tr><td>symbol, exact</td><td>3.55 ms</td><td>3.90 ms</td></tr>
-<tr><td>symbol, prefix</td><td>2.15 ms</td><td>2.28 ms</td></tr>
-<tr><td>references</td><td>1.99 ms</td><td>2.27 ms</td></tr>
-<tr><td>incremental: modify one file</td><td>1.64 ms</td><td>30.8 ms</td></tr>
+<tr><td>text, common word</td><td>7.46 ms</td><td>8.16 ms</td></tr>
+<tr><td>text, identifier</td><td>1.98 ms</td><td>2.70 ms</td></tr>
+<tr><td>text, no match</td><td>365 ns</td><td>672 ns</td></tr>
+<tr><td>text, short (two characters)</td><td>3.17 ms</td><td>3.67 ms</td></tr>
+<tr><td>text, full ranking</td><td>7.46 ms</td><td>7.90 ms</td></tr>
+<tr><td>text, path-filtered</td><td>3.38 ms</td><td>3.57 ms</td></tr>
+<tr><td>regex with literal</td><td>1.99 ms</td><td>2.17 ms</td></tr>
+<tr><td>regex, case-insensitive</td><td>782 µs</td><td>850 µs</td></tr>
+<tr><td>regex, no literal (full scan)</td><td>11.0 ms</td><td>11.2 ms</td></tr>
+<tr><td>symbol, exact</td><td>503 µs</td><td>577 µs</td></tr>
+<tr><td>symbol, prefix</td><td>834 µs</td><td>1.08 ms</td></tr>
+<tr><td>references</td><td>526 µs</td><td>655 µs</td></tr>
+<tr><td>incremental: modify one file</td><td>102 µs</td><td>515 µs</td></tr>
 </tbody>
 </table>
 </div>
@@ -6611,9 +6611,9 @@ forty milliseconds, and publishing that would have been dishonest.</li>
 </ul>
 <h2 id="results-on-the-ci-runner"><a class="header" href="#results-on-the-ci-runner">Results on the CI runner</a></h2>
 <!-- bench:comparison-run -->
-<p>From <a href="https://github.com/jburrow/fast_code_search/actions/runs/40476203033">run 40476203033</a>
-on commit <code>3e05273</code> (2026-10-27, version 0.19.0): GitHub-hosted <code>ubuntu-latest</code>,
-AMD EPYC 7763, 4 vCPU, ripgrep 14.1.0, ugrep 5.0.0.</p>
+<p>From <a href="https://github.com/jburrow/fast_code_search/actions/runs/48624264765">run 48624264765</a>
+on commit <code>6845693</code> (2026-12-10, version 0.24.0): GitHub-hosted <code>ubuntu-latest</code>,
+Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz, 4 vCPU, ripgrep 15.1.0, ugrep 7.5.0.</p>
 <!-- /bench:comparison-run -->
 <!-- bench:comparison-table -->
 <p><strong>tokio 1.45.0 + Django 5.2</strong>, 7,601 files.</p>
@@ -6623,13 +6623,13 @@ AMD EPYC 7763, 4 vCPU, ripgrep 14.1.0, ugrep 5.0.0.</p>
 <tr><th>Query</th><th>ripgrep</th><th>ugrep</th><th>fcs (client)</th><th>fcs (engine)</th></tr>
 </thead>
 <tbody>
-<tr><td>common word <code>return</code></td><td>71.0 ms</td><td>87.5 ms</td><td>30.6 ms</td><td>28.61 ms</td></tr>
-<tr><td>identifier <code>Config</code></td><td>61.7 ms</td><td>89.3 ms</td><td>14.6 ms</td><td>10.22 ms</td></tr>
-<tr><td>rare identifier <code>xq9zv_nothing_here</code></td><td>57.4 ms</td><td>84.0 ms</td><td>5.8 ms</td><td>0.03 ms</td></tr>
-<tr><td>two words <code>fn main</code></td><td>58.4 ms</td><td>84.8 ms</td><td>7.9 ms</td><td>3.17 ms</td></tr>
-<tr><td>regex with literal <code>fn\s+\w+\(</code></td><td>66.0 ms</td><td>117.0 ms</td><td>32.6 ms</td><td>30.37 ms</td></tr>
-<tr><td>regex, no literal <code>[a-z]+_[a-z]+_[a-z]+\(</code></td><td>82.8 ms</td><td>131.1 ms</td><td>43.5 ms</td><td>42.27 ms</td></tr>
-<tr><td>case-insensitive <code>(?i)unwrap\(</code></td><td>59.8 ms</td><td>89.4 ms</td><td>10.7 ms</td><td>4.88 ms</td></tr>
+<tr><td>common word <code>return</code></td><td>48.4 ms</td><td>55.9 ms</td><td>15.6 ms</td><td>10.20 ms</td></tr>
+<tr><td>identifier <code>Config</code></td><td>42.8 ms</td><td>48.2 ms</td><td>10.0 ms</td><td>3.30 ms</td></tr>
+<tr><td>rare identifier <code>xq9zv_nothing_here</code></td><td>40.1 ms</td><td>51.4 ms</td><td>7.2 ms</td><td>0.02 ms</td></tr>
+<tr><td>two words <code>fn main</code></td><td>41.6 ms</td><td>52.0 ms</td><td>7.9 ms</td><td>1.05 ms</td></tr>
+<tr><td>regex with literal <code>fn\s+\w+\(</code></td><td>46.3 ms</td><td>150.6 ms</td><td>10.2 ms</td><td>3.15 ms</td></tr>
+<tr><td>regex, no literal <code>[a-z]+_[a-z]+_[a-z]+\(</code></td><td>58.9 ms</td><td>85.7 ms</td><td>19.3 ms</td><td>15.00 ms</td></tr>
+<tr><td>case-insensitive <code>(?i)unwrap\(</code></td><td>41.4 ms</td><td>52.7 ms</td><td>8.3 ms</td><td>1.45 ms</td></tr>
 </tbody>
 </table>
 </div>
@@ -6653,7 +6653,7 @@ numbers.</li>
 <li><strong>The engine’s time follows the matches, not the tree.</strong> The trigram
 index narrows every query to the files that can match before any text
 is read, so a rare identifier costs microseconds however large the tree
-is. A word that matches thousands of lines costs tens of milliseconds,
+is. A word that matches thousands of lines costs the most,
 because fcs reads and ranks up to 32,768 matches (the match budget)
 before it returns the best fifty. Before v0.17.0 the budget was 512 and
 those rows took about a millisecond, but page one held only 10% of the
@@ -7377,130 +7377,77 @@ targets and records its numbers for comparison with the previous release.</li>
 <p>All notable changes to this project will be documented in this file.</p>
 <p>The format is based on <a href="https://keepachangelog.com/en/1.1.0/">Keep a Changelog</a>,
 and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semantic Versioning</a>.</p>
-<h2 id="unreleased"><a class="header" href="#unreleased"><a href="https://github.com/jburrow/fast_code_search/compare/v0.24.0...HEAD">Unreleased</a></a></h2>
+<h2 id="unreleased"><a class="header" href="#unreleased"><a href="https://github.com/jburrow/fast_code_search/compare/v0.25.0...HEAD">Unreleased</a></a></h2>
+<h2 id="0250---2026-12-10"><a class="header" href="#0250---2026-12-10"><a href="https://github.com/jburrow/fast_code_search/compare/v0.24.0...v0.25.0">0.25.0</a> - 2026-12-10</a></h2>
+<p>Speed. Indexing, updates and almost every search are much faster than in
+0.24.0, with the same results: the ripgrep backtest, the symbol and
+reference oracles and the parser parity check all match. On 302,000 files
+(Linux, LLVM, Rust, Kubernetes) a full build takes about a sixth less time
+and text search about half; on tokio + Django a build is seven times
+faster. Memory after a build is 2–8% higher.</p>
+<p><strong>Upgrading:</strong> no config change and no index rebuild. Indexes saved by
+0.24.0 load as they are. Symbols in Rust, Python, JavaScript and TypeScript
+files now come from fcs’s own parsers (below) as each file is re-indexed;
+delete the index file to re-read every file at once.</p>
 <h3 id="changed"><a class="header" href="#changed">Changed</a></h3>
 <ul>
-<li>Performance: accelerated indexing (-42% wall-clock, -49% instructions),
-incremental file updates (-93% wall-clock, -51% instructions), and
-text/regex/symbol/reference search (-30% to -88% wall-clock across
-in-memory and loaded indices) on <code>tokio</code> + <code>Django</code> via single-pass
-<code>TreeCursor</code> Rust/Python extraction, bitset-backed <code>Vec&lt;Trigram&gt;</code>
-indexing, in-place incremental reindexing, zero-<code>fstat</code> thread-local file
-reads with AVX2 ASCII/newline scanning, streaming SIMD case-insensitive
-matching, sound short-literal + small-class regex trigram acceleration,
-and file-grouped result paging.</li>
-<li>Performance (round 2): further accelerated indexing (-65% wall-clock,
--86% instructions), incremental file updates (-37% wall-clock, -84%
-instructions), index loading (-27% instructions), and search across
-text (-15% to -78% wall-clock), regex (-25% to -35% wall-clock, -31%
-to -55% instructions), and symbols/references (-14% to -28% wall-clock,
--25% to -42% instructions) on <code>tokio</code> + <code>Django</code> via native single-pass
-Rust/Python extractors with transparent tree-sitter fallback, 2-byte
-bigram trigram lookup, Unix <code>openat</code> root descriptors with 8 KiB partial
-prefix reads and 4×-unrolled AVX2 scanning, precompiled ASCII regex chain matchers, SWAR clean-path
-hashing, zero-DFA directory-segment glob matching, exact Phase-1 symbol
-upper-bound pruning, and mtime-cached <code>.gitignore</code> probes.</li>
-<li>Performance (round 3): accelerated indexing (-43% wall-clock, -34.1%
-instructions), incremental file updates (-23% wall-clock, -54.4%
-instructions), index saving (-19.8% instructions), index loading (-20%
-wall-clock, -15.4% instructions), and search across text (-2.3% to
--41.6% instructions), regex (-3.5% to -12.7% instructions, up to -8%
-wall-clock), and symbols/references (-2.2% to -5.2% instructions), while
-cutting reference heap memory by 14% on <code>tokio</code> + <code>Django</code> via a native
-single-pass JavaScript extractor (<code>js_fast</code>) with tree-sitter fallback,
-an L2-resident 256 KiB ASCII trigram bitset, sorted-run bulk trigram
-shard merging, zero-allocation stack trigram search, <code>shard_docs</code> O(1)
-incremental removal skip, zero-decode <code>serialized_is_disjoint_grouped</code>
-saves, AVX2/SSE2 clean-path &amp; <code>memrchr</code> parent/filename helpers,
-<code>hashbrown::HashTable</code> zero-duplicate reference interning, parallel
-batch merge &amp; <code>finalize</code>, hoisted per-file Python/JS/Rust import
-resolution with directory pruning, and AVX2 regex chain / SAD newline
-skipping. <strong>Memory after an index build is about 10% higher</strong> (tokio +
-Django: 126 → 139 MB; a 12,103-file mixed tree: +18 MB, +8.5%;
-same-machine A/B), the price of the faster build (-46% on that A/B,
-2.8 s → 1.1 s on the 12,103 files). The index’s own estimated heap
-went down, so the rise is memory the allocator keeps after the
-parallel merge, not more data held.</li>
-<li>Performance (TypeScript/TSX): added a native zero-AST single-pass
-TypeScript/TSX extractor (<code>ts_fast</code>) for <code>.ts</code>, <code>.mts</code>, <code>.cts</code>, and
-<code>.tsx</code> files with transparent <code>tree-sitter-typescript</code> fallback,
-accelerating full indexing on Vite <code>v6.3.5</code> (2,327 files, 4.7 MB) by
-<strong>-69.6%</strong> wall-clock (<code>760.3 ms</code> → <code>231.1 ms</code>, <strong>3.29× faster</strong>;
-<code>read + parse</code> phase <strong>-79.7%</strong>, <code>613.8 ms</code> → <code>124.6 ms</code>, <strong>4.93×
-faster</strong>) and incremental file updates by <strong>-7.9%</strong>, with 100%
-definition and import parity across Vite and generated TypeScript
-workspace monorepos.</li>
-<li>Performance (round 4): accelerated indexing (-26% wall-clock, -39.5%
-instructions), index saving (-17% wall-clock, -45.6% instructions),
-index loading (-14.6% instructions), incremental file updates (-39%
-wall-clock, -8.2% instructions), and search across symbols (-70%
-wall-clock / -70.7% instructions on exact, -13.0% instructions on
-prefix), regex (-13.4% instructions on no-literal, -6.0% on
-case-insensitive), and text (-3.5% to -7.8% instructions) on <code>tokio</code> +
-<code>Django</code> via early NUL-byte binary rejection before <code>chardetng</code>,
-register-pinned ASCII &amp; 24-bit trigram bitset scanners, 2-pass 12-bit
-LSD radix sort with zero-memset scratch buffers in bulk trigram merge,
-AVX2 ASCII-run case folding with caseless Unicode block skips,
-<code>memchr2</code>/<code>memchr3</code> string scanning and lookup-table identifier lexing
-in <code>py_fast</code>, skipping no-op <code>RoaringBitmap::optimize</code> on <code>&lt;= 3</code>
-posting lists, shard pre-reservation for incremental updates,
-zero-decode <code>serialized_unchanged_after_update</code> + single-container
-<code>serialized_is_disjoint_grouped</code> saves, SIMD clean-path <code>starts_with</code>
-and <code>to_string_lossy</code> helpers for index reload &amp; gitignore probes,
-SWAR <code>u64</code> ASCII-CI verification and specialized 3-segment AVX2 suffix
-chain regex scanning, bitmask 2/3-byte <code>AsciiCiNeedle</code>, and O(1)
-Phase-1 symbol upper-bound pruning with exponential batch growth.</li>
-<li>Performance (round 5): cut incremental file update instructions by
-<strong>-39.1%</strong>, no-literal regex instructions by <strong>-17.9%</strong> (-7% wall-clock),
-index save instructions by <strong>-10.7%</strong>, index load by <strong>-10%</strong> wall-clock
-(<strong>-9.5%</strong> instructions), symbol prefix instructions by <strong>-7.0%</strong>, full
-index build instructions by <strong>-5.8%</strong>, case-insensitive regex
-instructions by <strong>-4.1%</strong>, and post-build RSS / posting heap memory by
-<strong>-10%</strong> / <strong>-16%</strong> (<code>113 MB</code> → <code>101 MB</code> RSS, <code>26 MB</code> → <code>22 MB</code> postings)
-on <code>tokio</code> + <code>Django</code> via inline 16-byte <code>PostingEntry</code> small-posting
-storage (0..=3 sorted doc IDs inline with direct Roaring <code>Posting::Inline</code>
-wire serialization and zero heap allocations), AVX2-lowercased + BMI2
-<code>_pext_u32</code> ASCII and unaligned-<code>u32</code> 24-bit trigram scanners, O(1)
-<code>RootSet</code> first-segment-to-roots Python batch import hints with
-raw-<code>OsStr</code> per-worker caching, hardware <code>popcnt</code> upper-bound bracket
-nesting checks, branchless 32-byte AVX2 bitmask 3-segment suffix chain
-regex verification with SIMD <code>prev1</code> prefiltering, LUT + floor-bounded
-inline text/regex scoring with lazy <code>TopHits</code> allocation, lazy SIMD
-symbol name-pool bitset filtering, and zero-allocation <code>memrchr2</code> path
-signals, <code>extension_fast</code>, <code>FileMetadata::compute</code>, ASCII save root
-matching, and identity <code>SymbolNameIndex</code> persistence remaps.</li>
-<li>Rust references now include the type in <code>Type::new()</code>, <code>Item::default()</code>
+<li>
+<p><strong>Faster indexing, updates and search.</strong> Same-machine A/B against
+0.24.0 (<code>scripts/bench/ab.sh</code>, one 4 vCPU machine, median of 3 rounds):</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th></th><th>302,000 files</th><th>tokio + Django</th></tr>
+</thead>
+<tbody>
+<tr><td>Full build</td><td>-17% (112 s → 94 s)</td><td>-86% (2.2 s → 0.3 s)</td></tr>
+<tr><td>Save / load the index</td><td>-34% / -16%</td><td>-28% / -7%</td></tr>
+<tr><td>Text search</td><td>-48% to -57%</td><td>-44% to -77%</td></tr>
+<tr><td>Regex search</td><td>-48% to -81%</td><td>-52% to -87%</td></tr>
+<tr><td>Symbol search</td><td>-6% to -15%</td><td>-43% to -75%</td></tr>
+<tr><td>Reference search</td><td>-60%</td><td>-57%</td></tr>
+<tr><td>Updating one changed file</td><td>-25%</td><td>-97%</td></tr>
+<tr><td>Memory after a build</td><td>+2%</td><td>+8%</td></tr>
+</tbody>
+</table>
+</div>
+<p>Where the time went:</p>
+<ul>
+<li><strong>Own parsers for Rust, Python, JavaScript and TypeScript.</strong> These
+files are read in one pass by fcs’s own parsers instead of
+tree-sitter, the biggest single saving in a build. Tree-sitter still
+reads every other language, and reads one of these files whenever the
+fast parser cannot follow it. CI checks on tokio, Django, Express and
+Nest that the fast parsers find every definition tree-sitter finds.</li>
+<li><strong>Less work per file when indexing:</strong> fewer passes to cut text into
+the three-letter pieces the index is built from, a parallel merge, a
+faster sort, and binary files dropped before any encoding guess.</li>
+<li><strong>Cheaper saves and loads:</strong> parts of the index that did not change
+are copied from the old file, small lists are stored inline, and files
+are read through a handle on their root folder.</li>
+<li><strong>Faster searches:</strong> case-insensitive matching and common regex shapes
+check 32 bytes at a time, two-character queries use their own table,
+and symbol search opens fewer files. On Intel and AMD processors with
+AVX2; other processors (Apple Silicon, ARM servers) get the same
+results through the plain code paths.</li>
+<li><strong>Updating one file</strong> changes only that file’s entries in place.</li>
+</ul>
+<p>The memory rise is memory the allocator keeps after the parallel merge,
+not more data: the index’s own size went down.</p>
+</li>
+<li>
+<p>Rust references now include the type in <code>Type::new()</code>, <code>Item::default()</code>
 and <code>Item::A</code>, and no longer include generic parameters (<code>T</code>) or <code>Self</code>;
 functions in a <code>mod tests</code> block are functions, not methods. These come
-from the single-pass Rust parser above.</li>
-</ul>
-<h3 id="fixed"><a class="header" href="#fixed">Fixed</a></h3>
-<ul>
-<li>JavaScript and TypeScript methods named with a reserved word
-(<code>delete(key) {}</code>, <code>get class()</code>, <code>async import()</code>, <code>export()</code>) and calls
-to them (<code>map.delete(k)</code>, <code>promise.catch(f)</code>, <code>key.export()</code>) were
-missing from symbol search and references since the single-pass JS and
-TS parsers (VS Code: about 2,600 lost calls). TypeScript optional calls
-(<code>f?.()</code>, <code>obj.m?.()</code>), tagged templates (<code>dedent`…`</code>) and method
-signatures returning an object type (<code>sizes(): { hits: number }</code> in an
-interface or <code>type X = { .. }</code>) were also missing; JavaScript tagged
-templates too.</li>
-<li>JavaScript fast-path import extraction (<code>js_fast</code>) now strips a leading
-UTF-8 BOM before lexing and no longer treats member-access
-<code>obj.import('...')</code> calls as dynamic <code>import(...)</code> statements.</li>
-<li>Rust methods and calls named <code>default</code> or <code>union</code> (every <code>fn default()</code>
-in an <code>impl Default</code>) were missing from symbol search and references
-since the round 2 parser.</li>
-<li>A Rust macro body with its own syntax (<code>struct A &lt;- B -&gt; { .. }</code>) made the
-round 2 parser drop the rest of the file silently; such a file is now
-parsed by tree-sitter. Items in a scoped macro’s <code>{ }</code> body
-(<code>pin_project_lite::pin_project! { pub struct Join&lt;R, W&gt; { .. } }</code>) are
-definitions again.</li>
-<li>A root folder replaced while the server runs (moved aside and a new copy
-put in its place, or deleted and recreated) was still read through the
-old folder: results showed old lines, or the files’ matches dropped out.
-The root’s path is now re-checked at most once a second and on any
-missing file, and a replaced root’s files are opened by their path.</li>
+from the single-pass Rust parser above.</p>
+</li>
+<li>
+<p>Known differences of the new parsers from tree-sitter, listed in the
+book’s reference support page: Rust items declared inside <code>quote!</code> or
+<code>lazy_static!</code> in a function body are not symbols; JavaScript and
+TypeScript computed names (<code>[Symbol.iterator]()</code>) are not symbols; Flow
+type annotations in <code>.js</code> files are read as plain JavaScript.</p>
+</li>
 </ul>
 <h3 id="security"><a class="header" href="#security">Security</a></h3>
 <ul>
@@ -7690,7 +7637,7 @@ apart by their <code>application/grpc</code> content type. Setting <code>address
 that names the setting. The web port also accepts cleartext HTTP/2 in
 either mode (needed for gRPC on the shared port).</li>
 </ul>
-<h3 id="fixed-1"><a class="header" href="#fixed-1">Fixed</a></h3>
+<h3 id="fixed"><a class="header" href="#fixed">Fixed</a></h3>
 <ul>
 <li><code>/api/ready</code> no longer answers ready in the middle of a first build.
 When the indexer held the progress lock at the moment of the request,
@@ -7907,7 +7854,7 @@ so the run stays red until the work is removed, or accepted with an
 no longer run in CI (they still run with <code>cargo bench</code>), and the job
 takes about as long as before (18 minutes on its first run, 20 before).</li>
 </ul>
-<h3 id="fixed-2"><a class="header" href="#fixed-2">Fixed</a></h3>
+<h3 id="fixed-1"><a class="header" href="#fixed-1">Fixed</a></h3>
 <ul>
 <li><strong>The background integrity check held the index lock for seconds.</strong>
 Since posting lists are read from the mapped index file, checking a
@@ -8045,7 +7992,7 @@ median (<code>examples/rdeps_timing.rs</code>); a partial path or a folder still
 reads every path.</li>
 <li>The server accepts request bodies up to 8 MiB (was 64 KiB), for diffs.</li>
 </ul>
-<h3 id="fixed-3"><a class="header" href="#fixed-3">Fixed</a></h3>
+<h3 id="fixed-2"><a class="header" href="#fixed-2">Fixed</a></h3>
 <ul>
 <li><strong>Building the index got about 30% slower over October, mostly for
 nothing.</strong> A profile on tokio + Django put 42% of the build’s CPU in
@@ -8345,7 +8292,7 @@ N file changes to apply”; <code>fcs</code> and the MCP tools print it as a not
 <h2 id="0181---2026-10-16"><a class="header" href="#0181---2026-10-16"><a href="https://github.com/jburrow/fast_code_search/compare/v0.18.0...v0.18.1">0.18.1</a> - 2026-10-16</a></h2>
 <p>Small fixes to piped <code>fcs</code> paths and MCP totals. No re-index or config
 change is needed.</p>
-<h3 id="fixed-4"><a class="header" href="#fixed-4">Fixed</a></h3>
+<h3 id="fixed-3"><a class="header" href="#fixed-3">Fixed</a></h3>
 <ul>
 <li>Piped <code>fcs</code> output and <code>fcs -l</code> print short paths relative to the current
 folder even when the configuration lists a root as a relative path or
@@ -8373,7 +8320,7 @@ and guides describe. <code>--init</code> writes <code>watch = true</code>. The <
 <code>dist/</code> default excludes stay, and remain listed as a difference from
 ripgrep in the matching reference.</li>
 </ul>
-<h3 id="fixed-5"><a class="header" href="#fixed-5">Fixed</a></h3>
+<h3 id="fixed-4"><a class="header" href="#fixed-4">Fixed</a></h3>
 <ul>
 <li><strong>Offset paging no longer repeats or skips hits.</strong> The per-file cap and
 match budget grew with the page’s end, so page two could be ranked from
@@ -8481,7 +8428,7 @@ it moves page 1 from the exhaustive ranking, on any corpus.</li>
 <code>server.max_page_offset</code> moved to <code>[search]</code>. The old keys still work and
 log a warning; a <code>[search]</code> value wins.</li>
 </ul>
-<h3 id="fixed-6"><a class="header" href="#fixed-6">Fixed</a></h3>
+<h3 id="fixed-5"><a class="header" href="#fixed-5">Fixed</a></h3>
 <ul>
 <li>Symbol search read only the best max(200, 8 x page end) files holding a
 matching symbol, and reported its total as exact. It now reports
@@ -8497,7 +8444,7 @@ Python project to pick up the import fixes.</p>
 is not being developed for now. The page still works at
 <code>/semantic.html</code> (and shows its tab while open).</li>
 </ul>
-<h3 id="fixed-7"><a class="header" href="#fixed-7">Fixed</a></h3>
+<h3 id="fixed-6"><a class="header" href="#fixed-6">Fixed</a></h3>
 <ul>
 <li>Watch mode on large trees no longer answers searches with “index is
 being updated” while changes stream in. Applying a batch held the write
@@ -8698,7 +8645,7 @@ the engine. Offline <code>fcs</code> now enforces <code>server.max_page_offset</
 server does. A new test checks that all three return the same hits in
 the same order.</li>
 </ul>
-<h3 id="fixed-8"><a class="header" href="#fixed-8">Fixed</a></h3>
+<h3 id="fixed-7"><a class="header" href="#fixed-7">Fixed</a></h3>
 <ul>
 <li>Results are in rank order again, with each file’s hits together: files in
 the order of their best hit, then every hit of that file by score. Since
@@ -8855,7 +8802,7 @@ on stderr (<code>-q</code> hides it), <code>fcs status</code> reports it, MCP <c
 results end with it, and a new MCP tool, <code>index_status</code>, lets an agent
 check the files it just wrote.</li>
 </ul>
-<h3 id="fixed-9"><a class="header" href="#fixed-9">Fixed</a></h3>
+<h3 id="fixed-8"><a class="header" href="#fixed-8">Fixed</a></h3>
 <ul>
 <li>Web UI: search result context and hover previews are syntax-highlighted in
 one pass, so doc comments and other multi-line comments are shown as
@@ -8995,7 +8942,7 @@ readiness probes, and one index per server (its gRPC examples relied on
 reflection, which the server does not offer).</p>
 </li>
 </ul>
-<h3 id="fixed-10"><a class="header" href="#fixed-10">Fixed</a></h3>
+<h3 id="fixed-9"><a class="header" href="#fixed-9">Fixed</a></h3>
 <ul>
 <li>Search correctness review: a file with more than 100 hits now reports
 the total as unknown and LOAD MORE reaches its later lines (it claimed an
@@ -9120,7 +9067,7 @@ then every file’s second hit, and so on, so one file holding a hundred
 matches no longer fills the page. Phrase and all-term tiers still come
 first; paging stays deterministic.</li>
 </ul>
-<h3 id="fixed-11"><a class="header" href="#fixed-11">Fixed</a></h3>
+<h3 id="fixed-10"><a class="header" href="#fixed-10">Fixed</a></h3>
 <ul>
 <li>Web UI: dependency popover failures are shown inline instead of an
 <code>alert()</code>; copying a path works on plain-HTTP origins (textarea
@@ -9152,7 +9099,7 @@ HTTP client).</li>
 kept), removing the per-line start-up cost that made <code>fn\s+main\(</code> an
 order of magnitude slower than <code>main\(</code> over the same candidates.</li>
 </ul>
-<h3 id="fixed-12"><a class="header" href="#fixed-12">Fixed</a></h3>
+<h3 id="fixed-11"><a class="header" href="#fixed-11">Fixed</a></h3>
 <ul>
 <li>Regex candidate generation treated a repetition as one contiguous copy on
 both sides, so <code>fo+bar</code> demanded the literal <code>fobar</code> and never found
@@ -9258,7 +9205,7 @@ docs.html matches the API; the “INDEX” header stat is labelled as mapped
 content.</li>
 </ul>
 <h2 id="0101---2026-09-06"><a class="header" href="#0101---2026-09-06"><a href="https://github.com/jburrow/fast_code_search/compare/v0.10.0...v0.10.1">0.10.1</a> - 2026-09-06</a></h2>
-<h3 id="fixed-13"><a class="header" href="#fixed-13">Fixed</a></h3>
+<h3 id="fixed-12"><a class="header" href="#fixed-12">Fixed</a></h3>
 <ul>
 <li>The index could keep a file whose delete or rename-away event the watcher
 backend never delivered (FSEvents on macOS drops the source half of a
@@ -9272,7 +9219,7 @@ path is now canonicalized once per importing file.</li>
 annotations; the macOS and Windows test jobs pass.</li>
 </ul>
 <h2 id="0100---2026-09-06"><a class="header" href="#0100---2026-09-06"><a href="https://github.com/jburrow/fast_code_search/compare/v0.9.0...v0.10.0">0.10.0</a> - 2026-09-06</a></h2>
-<h3 id="fixed-14"><a class="header" href="#fixed-14">Fixed</a></h3>
+<h3 id="fixed-13"><a class="header" href="#fixed-13">Fixed</a></h3>
 <ul>
 <li>A freshly loaded index reported absolute display paths (and the UI could
 not round-trip them) until the next finalize, because the configured roots
@@ -9456,7 +9403,7 @@ delay and per-file cache instead of fetching the whole file.</li>
 <li>Docs page documents the <code>context</code> param and the file/context/dependencies/diagnostics
 endpoints, the JSON-error/Retry-After convention, and <code>total_results</code>/<code>has_more</code>.</li>
 </ul>
-<h3 id="fixed-15"><a class="header" href="#fixed-15">Fixed</a></h3>
+<h3 id="fixed-14"><a class="header" href="#fixed-14">Fixed</a></h3>
 <ul>
 <li>Eliminated memory-map UTF-8 undefined behavior and truncation crashes during
 indexing (no more <code>from_utf8_unchecked</code> over bytes that can change underneath it;
@@ -9489,12 +9436,12 @@ tracks server recovery; <code>wss://</code> under HTTPS; rebuilt CSS; removed de
 <li>Search result highlighting now uses dynamic, context-aware highlight styles in the keyword UI.</li>
 <li>Reduced duplicated UI styling by removing redundant syntax-highlighting and tooltip rules from keyword-specific CSS and inheriting from shared styles.</li>
 </ul>
-<h3 id="fixed-16"><a class="header" href="#fixed-16">Fixed</a></h3>
+<h3 id="fixed-15"><a class="header" href="#fixed-15">Fixed</a></h3>
 <ul>
 <li>Keyword UI tooltip cleanup behavior now hides context tooltips immediately when opening file views/modal overlays, preventing lingering tooltip artifacts.</li>
 </ul>
 <h2 id="075---2026-03-24"><a class="header" href="#075---2026-03-24"><a href="https://github.com/jburrow/fast_code_search/compare/v0.7.4...v0.7.5">0.7.5</a> - 2026-03-24</a></h2>
-<h3 id="fixed-17"><a class="header" href="#fixed-17">Fixed</a></h3>
+<h3 id="fixed-16"><a class="header" href="#fixed-16">Fixed</a></h3>
 <ul>
 <li>Web UI regression where loading <code>/</code> or <code>/semantic.html</code> with <code>?q=...</code> restored the query text but did not execute search automatically on page load.</li>
 </ul>
@@ -9513,7 +9460,7 @@ tracks server recovery; <code>wss://</code> under HTTPS; rebuilt CSS; removed de
 <li>Updated scoring factors and improved score tooltip information in keyword search results.</li>
 <li>Enhanced UI/UX across diagnostics and semantic pages: improved status banner styles, typography, spacing, input focus styles, and semantic score display.</li>
 </ul>
-<h3 id="fixed-18"><a class="header" href="#fixed-18">Fixed</a></h3>
+<h3 id="fixed-17"><a class="header" href="#fixed-17">Fixed</a></h3>
 <ul>
 <li>Benchmark CI failure: reset local changes before gh-pages branch switch to prevent dirty <code>Cargo.lock</code> blocking the workflow (#97).</li>
 </ul>
@@ -9528,12 +9475,12 @@ tracks server recovery; <code>wss://</code> under HTTPS; rebuilt CSS; removed de
 <li>UI improvements: wordmark styling, help icon for docs header link, and accessibility enhancements.</li>
 <li>Improved touch target sizes for mobile accessibility.</li>
 </ul>
-<h3 id="fixed-19"><a class="header" href="#fixed-19">Fixed</a></h3>
+<h3 id="fixed-18"><a class="header" href="#fixed-18">Fixed</a></h3>
 <ul>
 <li>Linting issues across the codebase (#94).</li>
 </ul>
 <h2 id="071---2026-03-17"><a class="header" href="#071---2026-03-17"><a href="https://github.com/jburrow/fast_code_search/compare/v0.7.0...v0.7.1">0.7.1</a> - 2026-03-17</a></h2>
-<h3 id="fixed-20"><a class="header" href="#fixed-20">Fixed</a></h3>
+<h3 id="fixed-19"><a class="header" href="#fixed-19">Fixed</a></h3>
 <ul>
 <li>Fix path handling: canonical storage, root-relative display, and proper glob exclusions (#91).</li>
 <li>Fix semantic web API handlers panicking on a poisoned <code>RwLock</code> (#85).</li>
@@ -9569,12 +9516,12 @@ tracks server recovery; <code>wss://</code> under HTTPS; rebuilt CSS; removed de
 <ul>
 <li><strong>Code coverage reports in CI</strong>: A new <code>coverage</code> job runs on every push and pull request using <code>cargo-llvm-cov</code>. The HTML coverage report is uploaded as a <code>coverage-report</code> GitHub Actions artifact and LCOV data is uploaded to Codecov. See the <a href="#code-coverage">Code Coverage</a> section in the copilot instructions for how to generate reports locally.</li>
 </ul>
-<h3 id="fixed-21"><a class="header" href="#fixed-21">Fixed</a></h3>
+<h3 id="fixed-20"><a class="header" href="#fixed-20">Fixed</a></h3>
 <ul>
 <li><strong>Website becomes unresponsive during index building</strong>: API handlers (<code>search</code>, <code>stats</code>, <code>dependents</code>, <code>dependencies</code>, <code>diagnostics</code>) previously called <code>engine.read()</code> which blocks until any pending write lock (held during batch merges) is released. Under concurrent load, this caused blocking threads to pile up and exhaust the Tokio thread pool, leading to memory pressure and system unresponsiveness. All handlers now use <code>engine.try_read()</code> and immediately return <code>503 Service Unavailable</code> with the message <em>“Index is currently being updated, please try again shortly”</em> when the write lock is held. The <code>status</code> endpoint was already safe and is unchanged.</li>
 </ul>
 <h2 id="066---2026-02-27"><a class="header" href="#066---2026-02-27"><a href="https://github.com/jburrow/fast_code_search/compare/v0.6.5...v0.6.6">0.6.6</a> - 2026-02-27</a></h2>
-<h3 id="fixed-22"><a class="header" href="#fixed-22">Fixed</a></h3>
+<h3 id="fixed-21"><a class="header" href="#fixed-21">Fixed</a></h3>
 <ul>
 <li><strong>OOM during indexing of large codebases (Vec/HashMap over-allocation)</strong>: After each doubling growth, Rust’s <code>Vec</code> and <code>FxHashMap</code> may carry up to 2× excess capacity. On a 62 000-file corpus this contributes tens to hundreds of MB of wasted heap. Three changes address this:
 <ol>
@@ -9585,7 +9532,7 @@ tracks server recovery; <code>wss://</code> under HTTPS; rebuilt CSS; removed de
 </li>
 </ul>
 <h2 id="065---2026-02-27"><a class="header" href="#065---2026-02-27"><a href="https://github.com/jburrow/fast_code_search/compare/v0.6.4...v0.6.5">0.6.5</a> - 2026-02-27</a></h2>
-<h3 id="fixed-23"><a class="header" href="#fixed-23">Fixed</a></h3>
+<h3 id="fixed-22"><a class="header" href="#fixed-22">Fixed</a></h3>
 <ul>
 <li><strong><code>content_fallback</code> bytes permanently retained in heap (regression since v0.6.2)</strong>: Files whose mmap failed fell back to a <code>OnceLock&lt;Vec&lt;u8&gt;&gt;</code> cache, which is write-once — once populated, the bytes could never be freed. Replaced with <code>Mutex&lt;Option&lt;Vec&lt;u8&gt;&gt;&gt;</code> so the cached bytes are evictable. Resolves the memory-growth issue tracked in v0.6.4 for Linux deployments approaching the mmap limit.</li>
 </ul>
@@ -9600,7 +9547,7 @@ tracks server recovery; <code>wss://</code> under HTTPS; rebuilt CSS; removed de
 </li>
 </ul>
 <h2 id="064---2026-02-27"><a class="header" href="#064---2026-02-27"><a href="https://github.com/jburrow/fast_code_search/compare/v0.6.3...v0.6.4">0.6.4</a> - 2026-02-27</a></h2>
-<h3 id="fixed-24"><a class="header" href="#fixed-24">Fixed</a></h3>
+<h3 id="fixed-23"><a class="header" href="#fixed-23">Fixed</a></h3>
 <ul>
 <li><strong>OOM / memory errors during indexing on large codebases (regression since v0.6.0)</strong>: <code>BATCH_SIZE</code> was silently raised from 500 to 2000 in v0.6.0 as part of the Phase-2 parallelisation change (#24). During Phase 1, all <code>BATCH_SIZE</code> files are read into memory simultaneously, so peak RAM scales as <code>batch_size × average_file_size × ~4</code>. On repos with many sizable files (generated code, minified JS, large headers, etc.) this caused 4× higher indexing-time memory consumption and triggered out-of-memory crashes. The default has been restored to <strong>500</strong>. A new <code>batch_size</code> key under <code>[indexer]</code> lets operators tune the trade-off between throughput and RAM:
 <pre><code class="language-toml">[indexer]
@@ -9618,7 +9565,7 @@ batch_size = 1000   # raise on high-RAM machines; lower if still OOM
 <li><strong>README and startup warning updated</strong>: Messaging around <code>vm.max_map_count</code> now accurately describes the graceful fallback behaviour introduced in 0.6.2 rather than implying hard failures.</li>
 </ul>
 <h2 id="062---2026-02-27"><a class="header" href="#062---2026-02-27"><a href="https://github.com/jburrow/fast_code_search/compare/v0.6.1...v0.6.2">0.6.2</a> - 2026-02-27</a></h2>
-<h3 id="fixed-25"><a class="header" href="#fixed-25">Fixed</a></h3>
+<h3 id="fixed-24"><a class="header" href="#fixed-24">Fixed</a></h3>
 <ul>
 <li><strong>Files beyond the OS mmap limit were silently dropped from search results (P0 — Correctness)</strong>: When the Linux <code>vm.max_map_count</code> safe limit (85% of system max, typically 55,700 on default kernels) was exceeded during indexing, <code>add_file()</code> bailed out and the remaining files were neither registered in the store nor added to the trigram index. On large codebases (e.g. 629k files) only the first ~55,700 files were searchable. Files are now always registered. For files that cannot be memory-mapped (limit exhausted), content is read via <code>std::fs::read()</code> at result-retrieval time and the result is cached, so there is no repeated I/O cost.</li>
 <li><strong>File count in UI showed mmap-capped number instead of true indexed count</strong>: Because the above fix ensures all files are registered, <code>file_store.len()</code> — which drives the FILES counter in the web UI and <code>/api/status</code> — now reflects the true number of indexed files rather than the OS mmap limit.</li>
@@ -9641,7 +9588,7 @@ batch_size = 1000   # raise on high-RAM machines; lower if still OOM
 </li>
 <li><strong>Filename-only matches now returned</strong>: Searching for a filename that does not appear in the file’s content previously returned zero results (the file was shortlisted by the trigram index but then silently dropped). All three search paths now synthesize a <code>SearchMatch</code> at line 0 when the query matches the filename stem but no content lines match.</li>
 </ul>
-<h3 id="fixed-26"><a class="header" href="#fixed-26">Fixed</a></h3>
+<h3 id="fixed-25"><a class="header" href="#fixed-25">Fixed</a></h3>
 <ul>
 <li><strong>Regex trigram lookup not lowercased (P0 — Correctness)</strong>: <code>search_regex()</code> passed raw literal text (e.g. <code>"MyClass"</code>) to the trigram index which stores only lowercased content. Uppercase literals ≥3 chars returned zero trigram hits, causing missed results or a full scan fallback. The literal is now lowercased before the trigram lookup.</li>
 <li><strong>Exact-match score boost used case-insensitive comparison (P0 — Correctness)</strong>: <code>calculate_score_inline()</code> applied the 2× exact-match boost using the already-lowercased query, so every match received the boost regardless of case. The boost now uses the original (un-lowered) query for a true case-sensitive comparison.</li>
@@ -9656,7 +9603,7 @@ batch_size = 1000   # raise on high-RAM machines; lower if still OOM
 <li><strong><code>FileName</code> symbol search returned wrong content</strong>: <code>search_symbols_in_document()</code> fetched line 0 of the file content for <code>FileName</code> symbols, returning the first line of the file instead of the file path. It now uses the file path as the match content.</li>
 </ul>
 <h2 id="058---2026-02-26"><a class="header" href="#058---2026-02-26"><a href="https://github.com/jburrow/fast_code_search/compare/v0.5.7...v0.5.8">0.5.8</a> - 2026-02-26</a></h2>
-<h3 id="fixed-27"><a class="header" href="#fixed-27">Fixed</a></h3>
+<h3 id="fixed-26"><a class="header" href="#fixed-26">Fixed</a></h3>
 <ul>
 <li><strong>Fix panic in <code>content_safety_check</code> on multi-byte UTF-8 content</strong>: <code>is_binary_content()</code> sliced a <code>&amp;str</code> at a raw byte offset (8192) which panics when that position falls inside a multi-byte UTF-8 character (e.g. CJK text, emoji). The function now operates on <code>as_bytes()</code> directly, avoiding the invalid slice.</li>
 </ul>
@@ -9669,7 +9616,7 @@ batch_size = 1000   # raise on high-RAM machines; lower if still OOM
 <li><strong><code>diagnose_mmap_error()</code> helper</strong>: Mmap failures that look like resource-limit errors now produce a rich diagnostic message including current system limits and concrete fix instructions.</li>
 <li><strong>Deployment troubleshooting docs</strong>: New “Memory Allocation Errors on RHEL7/CentOS7” section in <code>DEPLOYMENT.md</code> covering symptoms, root cause, automatic detection behaviour, and two solution paths (with/without sudo).</li>
 </ul>
-<h3 id="fixed-28"><a class="header" href="#fixed-28">Fixed</a></h3>
+<h3 id="fixed-27"><a class="header" href="#fixed-27">Fixed</a></h3>
 <ul>
 <li><strong><code>include_extensions</code> config now honoured during indexing</strong>: The field was parsed but never forwarded to file discovery; it now filters files correctly.</li>
 <li><strong><code>max_file_size</code> config now honoured during indexing</strong>: The configured value is forwarded to <code>FileDiscoveryConfig</code> instead of hardcoding 10 MB.</li>
@@ -9680,7 +9627,7 @@ batch_size = 1000   # raise on high-RAM machines; lower if still OOM
 <li><strong>Config template corrected</strong>: <code>index_path</code>, <code>save_after_build</code>, <code>save_after_updates</code>, <code>watch</code> placed under <code>[indexer]</code>; <code>telemetry.enabled</code> default fixed.</li>
 </ul>
 <h2 id="056---2026-02-26"><a class="header" href="#056---2026-02-26"><a href="https://github.com/jburrow/fast_code_search/compare/v0.5.5...v0.5.6">0.5.6</a> - 2026-02-26</a></h2>
-<h3 id="fixed-29"><a class="header" href="#fixed-29">Fixed</a></h3>
+<h3 id="fixed-28"><a class="header" href="#fixed-28">Fixed</a></h3>
 <ul>
 <li><strong>Binary-detection tests use genuine binary bytes</strong>: Test helpers in <code>file_store</code>, <code>lazy_file_store</code>, <code>engine</code>, and <code>integration_tests</code> now construct binary payloads from real non-UTF-8 byte sequences instead of synthetic strings, making the tests more robust and accurately representative of real-world binary files.</li>
 </ul>
@@ -9716,7 +9663,7 @@ is running.</li>
 Use these builds when diagnosing crashes — <code>RUST_BACKTRACE=full</code> will show real function names.</li>
 </ul>
 <h2 id="052---2026-02-25"><a class="header" href="#052---2026-02-25"><a href="https://github.com/jburrow/fast_code_search/compare/v0.5.1...v0.5.2">0.5.2</a> - 2026-02-25</a></h2>
-<h3 id="fixed-30"><a class="header" href="#fixed-30">Fixed</a></h3>
+<h3 id="fixed-29"><a class="header" href="#fixed-29">Fixed</a></h3>
 <ul>
 <li><strong>SIGABRT / heap corruption during parallel batch indexing</strong>: Tree-sitter C parsers were being
 called concurrently from rayon’s thread pool (<code>par_iter</code> over a 500-file batch). Tree-sitter’s
@@ -9732,7 +9679,7 @@ are serialised.</li>
 </li>
 </ul>
 <h2 id="051---2026-02-25"><a class="header" href="#051---2026-02-25"><a href="https://github.com/jburrow/fast_code_search/compare/v0.5.0...v0.5.1">0.5.1</a> - 2026-02-25</a></h2>
-<h3 id="fixed-31"><a class="header" href="#fixed-31">Fixed</a></h3>
+<h3 id="fixed-30"><a class="header" href="#fixed-30">Fixed</a></h3>
 <ul>
 <li><strong>OOM crash during background indexing</strong>: <code>PreIndexedFile</code> was retaining a full copy of each file’s content (<code>String</code>, up to 10 MB each) in memory while rayon processed batches in parallel. With a 500-file batch size this could accumulate up to 5 GB of redundant heap on top of the trigram index, causing an allocation failure on large codebases (~60K files). The <code>content</code> field has been removed from <code>PreIndexedFile</code> — it was only needed transiently inside <code>process()</code> to compute trigrams, symbols, and imports, all of which are now the only data carried into <code>index_batch</code>.</li>
 </ul>
@@ -9790,7 +9737,7 @@ are serialised.</li>
 <li>Binary startup reordered: config loads before tracing init so TOML telemetry values are available</li>
 <li><code>--init</code> flag exits before tracing init (no subscriber needed for template generation)</li>
 </ul>
-<h3 id="fixed-32"><a class="header" href="#fixed-32">Fixed</a></h3>
+<h3 id="fixed-31"><a class="header" href="#fixed-31">Fixed</a></h3>
 <ul>
 <li><strong>Persisted index loads now rebuild symbol and dependency caches</strong> to restore symbol scoring boosts and import-based ranking</li>
 <li><strong>gRPC keyword service lock handling</strong> now reports lock errors instead of panicking on poisoned locks</li>
@@ -9920,7 +9867,7 @@ are serialised.</li>
 <ul>
 <li><strong>Updated performance comparison docs</strong>: Added comprehensive benchmark comparison with traditional search tools (ripgrep, ag, git grep, grep) in README.md and PRIOR_ART.md. Includes published benchmark data from ripgrep’s official benchmarks, break-even analysis for when indexing pays off, and detailed feature comparison tables.</li>
 </ul>
-<h3 id="fixed-33"><a class="header" href="#fixed-33">Fixed</a></h3>
+<h3 id="fixed-32"><a class="header" href="#fixed-32">Fixed</a></h3>
 <ul>
 <li><strong>ML models build on Windows</strong>: Fixed ort 2.0 API compatibility issues and CRT linking conflicts
 <ul>
@@ -9949,7 +9896,7 @@ are serialised.</li>
 <li><strong>Indexing completion stats</strong>: When background indexing completes, the log now reports the total size of indexed text and the current process memory usage in human-readable format (e.g., “150.00 MB”). Uses the <code>sysinfo</code> crate for cross-platform memory reporting.</li>
 </ul>
 <h2 id="020---2026-02-01"><a class="header" href="#020---2026-02-01"><a href="https://github.com/jburrow/fast_code_search/compare/v0.1.0...v0.2.0">0.2.0</a> - 2026-02-01</a></h2>
-<h3 id="fixed-34"><a class="header" href="#fixed-34">Fixed</a></h3>
+<h3 id="fixed-33"><a class="header" href="#fixed-33">Fixed</a></h3>
 <ul>
 <li><strong>Duplicate search results</strong>: Fixed issue where the same file could appear multiple times in search results when discovered via symlinks or different path representations. The <code>FileStore</code> now deduplicates files by canonical path.</li>
 </ul>
