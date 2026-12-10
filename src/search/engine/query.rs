@@ -839,15 +839,23 @@ impl SearchEngine {
             let mut best_scores: Vec<(f64, usize)> = Vec::new();
             let mut batch_size = (rayon::current_num_threads().max(1) * 4).clamp(8, 16);
             let mut idx = 0usize;
-            // Lazily build the SIMD symbol-name bitset only if early-stop does
-            // not terminate on the first few batches: scanning the entire
-            // interned name pool up front costs more than direct per-file
-            // matching when only ~10-20 files are opened (e.g. exact symbol
-            // lookups).
+            // Build the symbol-name bitset only once the files already opened
+            // held as many symbols as the name pool has names: the bitset is
+            // one pass over every interned name in the index, so before that
+            // point checking each opened file's names directly is cheaper.
+            // (At 302,000 files the pool holds millions of names: building
+            // it on every search made symbol search ~60% slower.) Building it
+            // at the break-even point costs at most about twice the best
+            // choice made in hindsight.
             let mut name_bits: Option<Option<Vec<u64>>> = None;
+            let name_count = self.symbol_cache.name_count();
+            let mut scanned_syms = 0usize;
 
             'prune: while idx < upper_ranked.len() {
-                if name_bits.is_none() && idx >= 96 && upper_ranked.len() - idx >= 64 {
+                if name_bits.is_none()
+                    && scanned_syms >= name_count
+                    && upper_ranked.len() - idx >= 64
+                {
                     name_bits = Some(self.symbol_cache.matching_name_bits(
                         query,
                         &query_lower,
@@ -868,6 +876,12 @@ impl SearchEngine {
                     break;
                 }
                 let end = (idx + batch_size).min(upper_ranked.len());
+                if name_bits.is_none() {
+                    scanned_syms += upper_ranked[idx..end]
+                        .iter()
+                        .map(|&(_, id)| self.symbol_cache.count(id))
+                        .sum::<usize>();
+                }
                 let per: Vec<(u32, Option<Vec<RawMatch>>)> = upper_ranked[idx..end]
                     .par_iter()
                     .map(|&(_, doc_id)| {
@@ -964,7 +978,9 @@ impl SearchEngine {
                 .iter()
                 .map(|&(_, id, _, _)| self.symbol_cache.of(id).packed().len())
                 .sum();
-            if total_syms >= 4096 {
+            // One pass over the whole name pool pays only when the files
+            // read hold at least as many symbols as the pool has names.
+            if total_syms >= 4096 && total_syms >= self.symbol_cache.name_count() {
                 self.symbol_cache.matching_name_bits(
                     query,
                     &query_lower,
