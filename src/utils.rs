@@ -138,7 +138,7 @@ pub fn get_binary_extensions() -> HashSet<&'static str> {
 
 /// Check if a file should be skipped based on its extension.
 pub fn has_binary_extension(path: &Path) -> bool {
-    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+    let Some(ext) = extension_fast(path).and_then(|e| e.to_str()) else {
         return false;
     };
     if ext.len() > 8 {
@@ -184,11 +184,14 @@ pub fn content_safety_check(content: &str) -> Option<&'static str> {
 }
 
 #[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
+#[target_feature(enable = "avx2", enable = "popcnt")]
 unsafe fn nesting_depth_exceeds_max_avx2(bytes: &[u8]) -> bool {
     use std::arch::x86_64::*;
-    let ptr = bytes.as_ptr();
     let len = bytes.len();
+    if len <= MAX_NESTING_DEPTH {
+        return false;
+    }
+    let ptr = bytes.as_ptr();
     let v_lbrace = _mm256_set1_epi8(b'{' as i8);
     let v_lparen = _mm256_set1_epi8(b'(' as i8);
     let v_lbrack = _mm256_set1_epi8(b'[' as i8);
@@ -196,7 +199,13 @@ unsafe fn nesting_depth_exceeds_max_avx2(bytes: &[u8]) -> bool {
     let v_rparen = _mm256_set1_epi8(b')' as i8);
     let v_rbrack = _mm256_set1_epi8(b']' as i8);
 
-    let mut depth = 0usize;
+    // Maintain a rigorous upper bound `ub >= true_depth` per 32-byte chunk:
+    // if `ub >= closes`, clamping cannot occur so `ub' = ub + opens - closes`;
+    // if `ub < closes`, after the last clamp at most `opens` opens remain, so
+    // `true_depth <= opens` (and if no clamp occurred, `ub + opens - closes < opens`).
+    // Only if `ub + opens > MAX_NESTING_DEPTH` do we fall back to an exact
+    // scalar pass from byte 0.
+    let mut ub = 0usize;
     let mut i = 0usize;
     while i + 32 <= len {
         let v = _mm256_loadu_si256(ptr.add(i) as *const __m256i);
@@ -216,33 +225,38 @@ unsafe fn nesting_depth_exceeds_max_avx2(bytes: &[u8]) -> bool {
         );
         let om = _mm256_movemask_epi8(open) as u32;
         let cm = _mm256_movemask_epi8(close) as u32;
-        let mut both = om | cm;
-        if both != 0 {
-            if cm == 0 {
-                depth += om.count_ones() as usize;
-                if depth > MAX_NESTING_DEPTH {
-                    return true;
-                }
-            } else if om == 0 {
-                depth = depth.saturating_sub(cm.count_ones() as usize);
-            } else {
-                while both != 0 {
-                    let bit = both & both.wrapping_neg();
-                    if om & bit != 0 {
-                        depth += 1;
-                        if depth > MAX_NESTING_DEPTH {
-                            return true;
-                        }
-                    } else {
-                        depth = depth.saturating_sub(1);
-                    }
-                    both &= both - 1;
-                }
+        if (om | cm) != 0 {
+            let o = om.count_ones() as usize;
+            let c = cm.count_ones() as usize;
+            if ub + o > MAX_NESTING_DEPTH {
+                return nesting_depth_exceeds_max_scalar(bytes);
             }
+            ub = if ub >= c { ub + o - c } else { o };
         }
         i += 32;
     }
     for &b in &bytes[i..] {
+        match b {
+            b'{' | b'(' | b'[' => {
+                ub += 1;
+                if ub > MAX_NESTING_DEPTH {
+                    return nesting_depth_exceeds_max_scalar(bytes);
+                }
+            }
+            b'}' | b')' | b']' => {
+                ub = ub.saturating_sub(1);
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+#[cold]
+#[inline(never)]
+fn nesting_depth_exceeds_max_scalar(bytes: &[u8]) -> bool {
+    let mut depth = 0usize;
+    for &b in bytes {
         match b {
             b'{' | b'(' | b'[' => {
                 depth += 1;
@@ -292,8 +306,10 @@ pub fn tree_sitter_safety_check(content: &str) -> Option<&'static str> {
     // Deeply nested bracket structures cause unbounded recursion in C parsers.
     #[cfg(target_arch = "x86_64")]
     {
-        if std::arch::is_x86_feature_detected!("avx2") {
-            // SAFETY: AVX2 checked above; all loads stay within `bytes`.
+        if std::arch::is_x86_feature_detected!("avx2")
+            && std::arch::is_x86_feature_detected!("popcnt")
+        {
+            // SAFETY: AVX2 + POPCNT checked above; all loads stay within `bytes`.
             if unsafe { nesting_depth_exceeds_max_avx2(bytes) } {
                 return Some("extreme nesting depth (likely generated code)");
             }
@@ -783,8 +799,8 @@ pub(crate) fn is_clean_unix_path(bytes: &[u8]) -> bool {
     }
     #[cfg(target_arch = "x86_64")]
     {
-        if len >= 33 && std::arch::is_x86_feature_detected!("avx2") {
-            // SAFETY: AVX2 support checked above and `len >= 33`.
+        if len >= 65 && std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 support checked above and `len >= 65`.
             return unsafe { is_clean_unix_path_avx2(bytes) };
         }
         if len >= 17 {
@@ -825,59 +841,56 @@ unsafe fn is_clean_unix_path_avx2(bytes: &[u8]) -> bool {
     let ptr = bytes.as_ptr();
     let len = bytes.len();
     let v_slash = _mm256_set1_epi8(b'/' as i8);
-    let v_dot = _mm256_set1_epi8(b'.' as i8);
+    // `'.' == 0x2E` and `'/' == 0x2F`, so `(b | 1) == 0x2F` matches both in one op.
+    let v_one = _mm256_set1_epi8(1);
+    let mut acc = _mm256_setzero_si256();
     let mut i = 0usize;
     while i + 33 <= len {
         let v0 = _mm256_loadu_si256(ptr.add(i) as *const __m256i);
         let v1 = _mm256_loadu_si256(ptr.add(i + 1) as *const __m256i);
         let eq_s0 = _mm256_cmpeq_epi8(v0, v_slash);
-        let bad1 = _mm256_or_si256(_mm256_cmpeq_epi8(v1, v_slash), _mm256_cmpeq_epi8(v1, v_dot));
-        if _mm256_movemask_epi8(_mm256_and_si256(eq_s0, bad1)) != 0 {
-            return is_clean_unix_path_scalar(bytes, i);
-        }
+        let bad1 = _mm256_cmpeq_epi8(_mm256_or_si256(v1, v_one), v_slash);
+        acc = _mm256_or_si256(acc, _mm256_and_si256(eq_s0, bad1));
         i += 32;
     }
-    if i < len - 1 {
-        let tail = len - 33;
-        let v0 = _mm256_loadu_si256(ptr.add(tail) as *const __m256i);
-        let v1 = _mm256_loadu_si256(ptr.add(tail + 1) as *const __m256i);
-        let eq_s0 = _mm256_cmpeq_epi8(v0, v_slash);
-        let bad1 = _mm256_or_si256(_mm256_cmpeq_epi8(v1, v_slash), _mm256_cmpeq_epi8(v1, v_dot));
-        if _mm256_movemask_epi8(_mm256_and_si256(eq_s0, bad1)) != 0 {
-            return is_clean_unix_path_scalar(bytes, tail);
-        }
+    let tail = len - 33;
+    let v0 = _mm256_loadu_si256(ptr.add(tail) as *const __m256i);
+    let v1 = _mm256_loadu_si256(ptr.add(tail + 1) as *const __m256i);
+    let eq_s0 = _mm256_cmpeq_epi8(v0, v_slash);
+    let bad1 = _mm256_cmpeq_epi8(_mm256_or_si256(v1, v_one), v_slash);
+    acc = _mm256_or_si256(acc, _mm256_and_si256(eq_s0, bad1));
+    if _mm256_movemask_epi8(acc) != 0 {
+        return is_clean_unix_path_scalar(bytes, 0);
     }
     true
 }
 
 #[cfg(all(unix, target_arch = "x86_64"))]
-#[target_feature(enable = "sse2")]
+#[inline(always)]
 unsafe fn is_clean_unix_path_sse2(bytes: &[u8]) -> bool {
     use std::arch::x86_64::*;
     let ptr = bytes.as_ptr();
     let len = bytes.len();
     let v_slash = _mm_set1_epi8(b'/' as i8);
-    let v_dot = _mm_set1_epi8(b'.' as i8);
+    let v_one = _mm_set1_epi8(1);
+    let mut acc = _mm_setzero_si128();
     let mut i = 0usize;
     while i + 17 <= len {
         let v0 = _mm_loadu_si128(ptr.add(i) as *const __m128i);
         let v1 = _mm_loadu_si128(ptr.add(i + 1) as *const __m128i);
         let eq_s0 = _mm_cmpeq_epi8(v0, v_slash);
-        let bad1 = _mm_or_si128(_mm_cmpeq_epi8(v1, v_slash), _mm_cmpeq_epi8(v1, v_dot));
-        if _mm_movemask_epi8(_mm_and_si128(eq_s0, bad1)) != 0 {
-            return is_clean_unix_path_scalar(bytes, i);
-        }
+        let bad1 = _mm_cmpeq_epi8(_mm_or_si128(v1, v_one), v_slash);
+        acc = _mm_or_si128(acc, _mm_and_si128(eq_s0, bad1));
         i += 16;
     }
-    if i < len - 1 {
-        let tail = len - 17;
-        let v0 = _mm_loadu_si128(ptr.add(tail) as *const __m128i);
-        let v1 = _mm_loadu_si128(ptr.add(tail + 1) as *const __m128i);
-        let eq_s0 = _mm_cmpeq_epi8(v0, v_slash);
-        let bad1 = _mm_or_si128(_mm_cmpeq_epi8(v1, v_slash), _mm_cmpeq_epi8(v1, v_dot));
-        if _mm_movemask_epi8(_mm_and_si128(eq_s0, bad1)) != 0 {
-            return is_clean_unix_path_scalar(bytes, tail);
-        }
+    let tail = len - 17;
+    let v0 = _mm_loadu_si128(ptr.add(tail) as *const __m128i);
+    let v1 = _mm_loadu_si128(ptr.add(tail + 1) as *const __m128i);
+    let eq_s0 = _mm_cmpeq_epi8(v0, v_slash);
+    let bad1 = _mm_cmpeq_epi8(_mm_or_si128(v1, v_one), v_slash);
+    acc = _mm_or_si128(acc, _mm_and_si128(eq_s0, bad1));
+    if _mm_movemask_epi8(acc) != 0 {
+        return is_clean_unix_path_scalar(bytes, 0);
     }
     true
 }
@@ -951,6 +964,27 @@ pub(crate) fn file_name_fast(path: &std::path::Path) -> Option<&std::ffi::OsStr>
         }
     }
     path.file_name()
+}
+
+/// Fast `Path::extension()` on Unix using [`file_name_fast`] + `memrchr(b'.')`,
+/// avoiding `Path::components()`.
+#[inline]
+pub(crate) fn extension_fast(path: &std::path::Path) -> Option<&std::ffi::OsStr> {
+    #[cfg(unix)]
+    {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let name = file_name_fast(path)?.as_bytes();
+        let dot = memchr::memrchr(b'.', name)?;
+        if dot == 0 {
+            return None;
+        }
+        Some(OsStr::from_bytes(&name[dot + 1..]))
+    }
+    #[cfg(not(unix))]
+    {
+        path.extension()
+    }
 }
 
 /// Fast `Path::starts_with` on clean Unix paths without `Path::components()`.
@@ -1251,13 +1285,36 @@ mod fast_path_tests {
             }
         }
         // Short edge cases
-        for s in ["", "/", "//", ".", "..", "a", "/a", "a/", "/a/", "/.env"] {
+        for s in [
+            "",
+            "/",
+            "//",
+            ".",
+            "..",
+            "...",
+            "a",
+            "/a",
+            "a/",
+            "/a/",
+            "/.env",
+            ".gitignore",
+            "..foo",
+            ".foo.rs",
+            "foo.",
+            "a/b/c.rs",
+            "a/b/c.rs/",
+        ] {
             let p = Path::new(s);
             assert_eq!(parent_fast(p), p.parent(), "parent mismatch for {s:?}");
             assert_eq!(
                 file_name_fast(p),
                 p.file_name(),
                 "file_name mismatch for {s:?}"
+            );
+            assert_eq!(
+                extension_fast(p),
+                p.extension(),
+                "extension mismatch for {s:?}"
             );
         }
     }
@@ -1270,6 +1327,16 @@ mod fast_path_tests {
         ok_src.push_str(&")".repeat(500));
         ok_src.push_str(&"b".repeat(40));
         assert!(tree_sitter_safety_check(&ok_src).is_none());
+
+        // Unmatched closes before 500 opens must stay ok (`None`); 501 opens must reject.
+        let mut ok_closes_first = "))))".repeat(10);
+        ok_closes_first.push_str(&"(".repeat(500));
+        ok_closes_first.push_str(&")".repeat(500));
+        assert!(tree_sitter_safety_check(&ok_closes_first).is_none());
+        let mut bad_closes_first = "))))".repeat(10);
+        bad_closes_first.push_str(&"(".repeat(501));
+        bad_closes_first.push_str(&")".repeat(501));
+        assert!(tree_sitter_safety_check(&bad_closes_first).is_some());
 
         // Depth 501 across >32-byte SIMD chunks -> rejected (`Some(reason)`)
         let mut deep_src = "a".repeat(31);

@@ -79,6 +79,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   SWAR `u64` ASCII-CI verification and specialized 3-segment AVX2 suffix
   chain regex scanning, bitmask 2/3-byte `AsciiCiNeedle`, and O(1)
   Phase-1 symbol upper-bound pruning with exponential batch growth.
+- Performance (round 5): cut incremental file update instructions by
+  **-39.1%**, no-literal regex instructions by **-17.9%** (-7% wall-clock),
+  index save instructions by **-10.7%**, index load by **-10%** wall-clock
+  (**-9.5%** instructions), symbol prefix instructions by **-7.0%**, full
+  index build instructions by **-5.8%**, case-insensitive regex
+  instructions by **-4.1%**, and post-build RSS / posting heap memory by
+  **-10%** / **-16%** (`113 MB` → `101 MB` RSS, `26 MB` → `22 MB` postings)
+  on `tokio` + `Django` via inline 16-byte `PostingEntry` small-posting
+  storage (0..=3 sorted doc IDs inline with direct Roaring `Posting::Inline`
+  wire serialization and zero heap allocations), AVX2-lowercased + BMI2
+  `_pext_u32` ASCII and unaligned-`u32` 24-bit trigram scanners, O(1)
+  `RootSet` first-segment-to-roots Python batch import hints with
+  raw-`OsStr` per-worker caching, hardware `popcnt` upper-bound bracket
+  nesting checks, branchless 32-byte AVX2 bitmask 3-segment suffix chain
+  regex verification with SIMD `prev1` prefiltering, LUT + floor-bounded
+  inline text/regex scoring with lazy `TopHits` allocation, lazy SIMD
+  symbol name-pool bitset filtering, and zero-allocation `memrchr2` path
+  signals, `extension_fast`, `FileMetadata::compute`, ASCII save root
+  matching, and identity `SymbolNameIndex` persistence remaps.
 - Rust references now include the type in `Type::new()`, `Item::default()`
   and `Item::A`, and no longer include generic parameters (`T`) or `Self`;
   functions in a `mod tests` block are functions, not methods. These come

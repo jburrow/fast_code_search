@@ -184,12 +184,23 @@ const ASCII_LOWER: [u8; 256] = {
 const ASCII_BITSET_WORDS: usize = (1usize << 21) / 64;
 const BITSET_WORDS: usize = (1usize << 24) / 64;
 
+const ASCII_LOWER_CHUNK: usize = 4096;
+const ASCII_LOWER_BUF_LEN: usize = ASCII_LOWER_CHUNK + 2 + 32;
+
+struct AsciiTrigramScratch {
+    bits: [u64; ASCII_BITSET_WORDS],
+    buf: [u8; ASCII_LOWER_BUF_LEN],
+}
+
 // 2^21 bits (256 KiB) per thread for pure-ASCII inputs (7 bits per byte):
 // fits inside L2 cache, avoiding L2/L3 random-access misses on every byte.
 // 2^24 bits (2 MiB) per thread is only touched for non-ASCII inputs.
 thread_local! {
-    static ASCII_TRIGRAM_BITSET: std::cell::RefCell<Box<[u64; ASCII_BITSET_WORDS]>> =
-        std::cell::RefCell::new(vec![0u64; ASCII_BITSET_WORDS].into_boxed_slice().try_into().unwrap());
+    static ASCII_TRIGRAM_BITSET: std::cell::RefCell<Box<AsciiTrigramScratch>> =
+        std::cell::RefCell::new(Box::new(AsciiTrigramScratch {
+            bits: [0u64; ASCII_BITSET_WORDS],
+            buf: [0u8; ASCII_LOWER_BUF_LEN],
+        }));
     static TRIGRAM_BITSET: std::cell::RefCell<Box<[u64; BITSET_WORDS]>> =
         std::cell::RefCell::new(vec![0u64; BITSET_WORDS].into_boxed_slice().try_into().unwrap());
 }
@@ -214,19 +225,108 @@ fn push_trigram_fast(unique: &mut Vec<Trigram>, t: Trigram) {
     }
 }
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2", enable = "bmi2")]
+unsafe fn scan_ascii_trigrams_fold_avx2_bmi2(
+    bytes: &[u8],
+    bits: &mut [u64; ASCII_BITSET_WORDS],
+    buf: &mut [u8; ASCII_LOWER_BUF_LEN],
+    unique: &mut Vec<Trigram>,
+) {
+    use std::arch::x86_64::*;
+
+    const CHUNK: usize = ASCII_LOWER_CHUNK;
+    let v_bias = _mm256_set1_epi8((b'A'.wrapping_add(0x80)) as i8);
+    let v_thresh = _mm256_set1_epi8((26u8.wrapping_sub(0x80)) as i8);
+    let v_0x20 = _mm256_set1_epi8(0x20i8);
+
+    let len = bytes.len();
+    let src = bytes.as_ptr();
+    let bits_ptr = bits.as_mut_ptr();
+    let buf_ptr = buf.as_mut_ptr();
+    let mut off = 0usize;
+    let mut prev0 = 0u8;
+    let mut prev1 = 0u8;
+    let mut have_prev = false;
+
+    while off < len {
+        let take = (len - off).min(CHUNK);
+        let dst_start = if have_prev {
+            *buf_ptr = prev0;
+            *buf_ptr.add(1) = prev1;
+            2usize
+        } else {
+            0usize
+        };
+        let mut i = 0usize;
+        let s = src.add(off);
+        let d = buf_ptr.add(dst_start);
+        while i + 32 <= take {
+            let v = _mm256_loadu_si256(s.add(i) as *const __m256i);
+            let is_up = _mm256_cmpgt_epi8(v_thresh, _mm256_sub_epi8(v, v_bias));
+            let lo = _mm256_or_si256(v, _mm256_and_si256(is_up, v_0x20));
+            _mm256_storeu_si256(d.add(i) as *mut __m256i, lo);
+            i += 32;
+        }
+        while i < take {
+            *d.add(i) = *ASCII_LOWER.get_unchecked(*s.add(i) as usize);
+            i += 1;
+        }
+        let total = dst_start + take;
+        if total >= 3 {
+            let mut p = buf_ptr as *const u8;
+            let end = p.add(total - 2);
+            // `buf` is zero-initialized once and has +32 trailing bytes, so unaligned u32 reads stay in bounds.
+            while p < end {
+                let raw = u32::from_le((p as *const u32).read_unaligned());
+                p = p.add(1);
+                let key = _pext_u32(raw, 0x007F_7F7F) as usize;
+                let slot = bits_ptr.add(key >> 6);
+                let old = *slot;
+                let mask = 1u64 << (key & 63);
+                if (old & mask) == 0 {
+                    *slot = old | mask;
+                    push_trigram_fast(
+                        unique,
+                        Trigram([raw as u8, (raw >> 8) as u8, (raw >> 16) as u8]),
+                    );
+                }
+            }
+        }
+        if take == CHUNK && off + take < len {
+            prev0 = *buf_ptr.add(total - 2);
+            prev1 = *buf_ptr.add(total - 1);
+            have_prev = true;
+        }
+        off += take;
+    }
+}
+
 #[inline(never)]
 fn scan_ascii_trigrams_fold(
     bytes: &[u8],
     bits: &mut [u64; ASCII_BITSET_WORDS],
+    buf: &mut [u8; ASCII_LOWER_BUF_LEN],
     unique: &mut Vec<Trigram>,
 ) {
     if bytes.len() < 3 {
         return;
     }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if bytes.len() >= 64
+            && std::arch::is_x86_feature_detected!("avx2")
+            && std::arch::is_x86_feature_detected!("bmi2")
+        {
+            // SAFETY: AVX2 + BMI2 verified above.
+            unsafe { scan_ascii_trigrams_fold_avx2_bmi2(bytes, bits, buf, unique) };
+            return;
+        }
+    }
     let tbl = &ASCII_LOWER;
     let b0 = tbl[bytes[0] as usize] as usize;
     let b1 = tbl[bytes[1] as usize] as usize;
-    let mut key = (b0 << 7) | b1;
+    let mut key = (b0 << 7) | (b1 << 14);
     let mut p = bytes.as_ptr();
     // SAFETY: `bytes.len() >= 3`.
     let end = unsafe { p.add(bytes.len()) };
@@ -237,15 +337,15 @@ fn scan_ascii_trigrams_fold(
         unsafe {
             let b2 = *tbl.get_unchecked(*p as usize) as usize;
             p = p.add(1);
-            key = ((key << 7) & 0x1F_FF80) | b2;
-            let word = key >> 6;
-            let slot = bits_ptr.add(word);
+            key = (key >> 7) | (b2 << 14);
+            let slot = bits_ptr.add(key >> 6);
             let old = *slot;
-            if (old >> (b2 & 63)) & 1 == 0 {
-                *slot = old | (1u64 << (b2 & 63));
+            let mask = 1u64 << (key & 63);
+            if (old & mask) == 0 {
+                *slot = old | mask;
                 push_trigram_fast(
                     unique,
-                    Trigram([(key >> 14) as u8, ((key >> 7) & 0x7F) as u8, b2 as u8]),
+                    Trigram([(key & 0x7F) as u8, ((key >> 7) & 0x7F) as u8, b2 as u8]),
                 );
             }
         }
@@ -261,7 +361,7 @@ fn scan_ascii_trigrams_raw(
     if bytes.len() < 3 {
         return;
     }
-    let mut key = ((bytes[0] as usize) << 7) | (bytes[1] as usize);
+    let mut key = ((bytes[0] as usize) << 7) | ((bytes[1] as usize) << 14);
     let mut p = bytes.as_ptr();
     // SAFETY: `bytes.len() >= 3`.
     let end = unsafe { p.add(bytes.len()) };
@@ -272,15 +372,15 @@ fn scan_ascii_trigrams_raw(
         unsafe {
             let b2 = *p as usize;
             p = p.add(1);
-            key = ((key << 7) & 0x1F_FF80) | b2;
-            let word = key >> 6;
-            let slot = bits_ptr.add(word);
+            key = (key >> 7) | (b2 << 14);
+            let slot = bits_ptr.add(key >> 6);
             let old = *slot;
-            if (old >> (b2 & 63)) & 1 == 0 {
-                *slot = old | (1u64 << (b2 & 63));
+            let mask = 1u64 << (key & 63);
+            if (old & mask) == 0 {
+                *slot = old | mask;
                 push_trigram_fast(
                     unique,
-                    Trigram([(key >> 14) as u8, ((key >> 7) & 0x7F) as u8, b2 as u8]),
+                    Trigram([(key & 0x7F) as u8, ((key >> 7) & 0x7F) as u8, b2 as u8]),
                 );
             }
         }
@@ -330,13 +430,15 @@ fn unique_trigrams_vec_slices(slices: &[(&[u8], bool)], all_ascii: bool) -> Vec<
     }
     if all_ascii {
         return ASCII_TRIGRAM_BITSET.with(|cell| {
-            let mut bits = cell.borrow_mut();
-            let bits: &mut [u64; ASCII_BITSET_WORDS] = &mut bits;
+            let mut scratch = cell.borrow_mut();
+            let scratch: &mut AsciiTrigramScratch = &mut scratch;
+            let bits = &mut scratch.bits;
+            let buf = &mut scratch.buf;
             let mut unique: Vec<Trigram> =
                 Vec::with_capacity(total_len.min(MAX_INITIAL_TRIGRAM_CAPACITY));
             for &(bytes, ascii_fold) in slices {
                 if ascii_fold {
-                    scan_ascii_trigrams_fold(bytes, bits, &mut unique);
+                    scan_ascii_trigrams_fold(bytes, bits, buf, &mut unique);
                 } else {
                     scan_ascii_trigrams_raw(bytes, bits, &mut unique);
                 }
@@ -345,7 +447,7 @@ fn unique_trigrams_vec_slices(slices: &[(&[u8], bool)], all_ascii: bool) -> Vec<
             // at 0, so clearing the whole word avoids read-modify-write + shifts).
             for t in &unique {
                 let word =
-                    (((t.0[0] as usize) << 14) | ((t.0[1] as usize) << 7) | (t.0[2] as usize)) >> 6;
+                    ((t.0[0] as usize) | ((t.0[1] as usize) << 7) | ((t.0[2] as usize) << 14)) >> 6;
                 // SAFETY: `all_ascii` guarantees bytes `< 128`, so `word < ASCII_BITSET_WORDS`.
                 unsafe {
                     *bits.get_unchecked_mut(word) = 0;
@@ -369,7 +471,7 @@ fn unique_trigrams_vec_slices(slices: &[(&[u8], bool)], all_ascii: bool) -> Vec<
         // Reset only touched words.
         for t in &unique {
             let word =
-                (((t.0[0] as usize) << 16) | ((t.0[1] as usize) << 8) | (t.0[2] as usize)) >> 6;
+                ((t.0[0] as usize) | ((t.0[1] as usize) << 8) | ((t.0[2] as usize) << 16)) >> 6;
             // SAFETY: 24-bit key, so `word < BITSET_WORDS`.
             unsafe {
                 *bits.get_unchecked_mut(word) = 0;
@@ -391,7 +493,7 @@ fn scan_bytes_trigrams_fold(
     let tbl = &ASCII_LOWER;
     let b0 = tbl[bytes[0] as usize] as usize;
     let b1 = tbl[bytes[1] as usize] as usize;
-    let mut key = (b0 << 8) | b1;
+    let mut key = (b0 << 8) | (b1 << 16);
     let mut p = bytes.as_ptr();
     // SAFETY: `bytes.len() >= 3`.
     let end = unsafe { p.add(bytes.len()) };
@@ -402,16 +504,13 @@ fn scan_bytes_trigrams_fold(
         unsafe {
             let b2 = *tbl.get_unchecked(*p as usize) as usize;
             p = p.add(1);
-            key = ((key << 8) & 0xFF_FF00) | b2;
-            let word = key >> 6;
-            let slot = bits_ptr.add(word);
+            key = (key >> 8) | (b2 << 16);
+            let slot = bits_ptr.add(key >> 6);
             let old = *slot;
-            if (old >> (b2 & 63)) & 1 == 0 {
-                *slot = old | (1u64 << (b2 & 63));
-                push_trigram_fast(
-                    unique,
-                    Trigram([(key >> 16) as u8, (key >> 8) as u8, b2 as u8]),
-                );
+            let mask = 1u64 << (key & 63);
+            if (old & mask) == 0 {
+                *slot = old | mask;
+                push_trigram_fast(unique, Trigram([key as u8, (key >> 8) as u8, b2 as u8]));
             }
         }
     }
@@ -423,31 +522,41 @@ fn scan_bytes_trigrams_raw(
     bits: &mut [u64; BITSET_WORDS],
     unique: &mut Vec<Trigram>,
 ) {
-    if bytes.len() < 3 {
+    let len = bytes.len();
+    if len < 3 {
         return;
     }
-    let mut key = ((bytes[0] as usize) << 8) | (bytes[1] as usize);
-    let mut p = bytes.as_ptr();
-    // SAFETY: `bytes.len() >= 3`.
-    let end = unsafe { p.add(bytes.len()) };
-    p = unsafe { p.add(2) };
     let bits_ptr = bits.as_mut_ptr();
-    while p < end {
-        // SAFETY: `p < end`, `key <= 0xFF_FFFF`, so `word < BITSET_WORDS`.
-        unsafe {
-            let b2 = *p as usize;
-            p = p.add(1);
-            key = ((key << 8) & 0xFF_FF00) | b2;
-            let word = key >> 6;
-            let slot = bits_ptr.add(word);
-            let old = *slot;
-            if (old >> (b2 & 63)) & 1 == 0 {
-                *slot = old | (1u64 << (b2 & 63));
-                push_trigram_fast(
-                    unique,
-                    Trigram([(key >> 16) as u8, (key >> 8) as u8, b2 as u8]),
-                );
+    if len >= 4 {
+        let mut p = bytes.as_ptr();
+        // SAFETY: for `p < end`, `p + 4 <= bytes.as_ptr() + len`.
+        let end = unsafe { p.add(len - 3) };
+        while p < end {
+            unsafe {
+                let k = (u32::from_le((p as *const u32).read_unaligned()) & 0x00FF_FFFF) as usize;
+                p = p.add(1);
+                let slot = bits_ptr.add(k >> 6);
+                let old = *slot;
+                let mask = 1u64 << (k & 63);
+                if (old & mask) == 0 {
+                    *slot = old | mask;
+                    push_trigram_fast(unique, Trigram([k as u8, (k >> 8) as u8, (k >> 16) as u8]));
+                }
             }
+        }
+    }
+    // Final trigram at `len - 3..len`.
+    let b0 = bytes[len - 3];
+    let b1 = bytes[len - 2];
+    let b2 = bytes[len - 1];
+    let k = (b0 as usize) | ((b1 as usize) << 8) | ((b2 as usize) << 16);
+    unsafe {
+        let slot = bits_ptr.add(k >> 6);
+        let old = *slot;
+        let mask = 1u64 << (k & 63);
+        if (old & mask) == 0 {
+            *slot = old | mask;
+            push_trigram_fast(unique, Trigram([b0, b1, b2]));
         }
     }
 }
@@ -467,6 +576,341 @@ fn shard_of(trigram: &Trigram) -> usize {
     (trigram.as_u32().wrapping_mul(0x9E37_79B9) >> 26) as usize
 }
 
+/// Compact posting list stored in heap shards.
+///
+/// Over half of all trigrams in a codebase (and virtually every trigram touched
+/// by an incremental edit on a loaded mmap index) appear in at most 3 documents.
+/// Storing up to 3 sorted unique document IDs inline eliminates 2 heap
+/// allocations (`Vec<Container>` + `Vec<u16>`) per trigram and shrinks each
+/// shard map slot from 32 bytes to 24 bytes.
+enum PostingEntry {
+    /// `0..=3` sorted unique document IDs stored inline.
+    Inline { ids: [u32; 3], len: u8 },
+    /// `4+` document IDs stored in a boxed `RoaringBitmap`.
+    Bitmap(Box<RoaringBitmap>),
+}
+
+const _: () = assert!(std::mem::size_of::<PostingEntry>() == 16);
+
+impl Default for PostingEntry {
+    #[inline]
+    fn default() -> Self {
+        Self::Inline {
+            ids: [0; 3],
+            len: 0,
+        }
+    }
+}
+
+impl PostingEntry {
+    #[inline]
+    fn from_one(id: u32) -> Self {
+        Self::Inline {
+            ids: [id, 0, 0],
+            len: 1,
+        }
+    }
+
+    #[inline]
+    fn from_bitmap(bm: RoaringBitmap) -> Self {
+        let len = bm.len();
+        if len <= 3 {
+            let mut ids = [0u32; 3];
+            for (i, id) in bm.iter().enumerate() {
+                ids[i] = id;
+            }
+            Self::Inline {
+                ids,
+                len: len as u8,
+            }
+        } else {
+            Self::Bitmap(Box::new(bm))
+        }
+    }
+
+    #[inline]
+    fn from_sorted_run(run: &[u64]) -> Self {
+        match run.len() {
+            0 => Self::default(),
+            1 => Self::from_one(run[0] as u32),
+            2 => {
+                let a = run[0] as u32;
+                let b = run[1] as u32;
+                if a < b {
+                    Self::Inline {
+                        ids: [a, b, 0],
+                        len: 2,
+                    }
+                } else if a == b {
+                    Self::from_one(a)
+                } else {
+                    Self::Inline {
+                        ids: [b, a, 0],
+                        len: 2,
+                    }
+                }
+            }
+            3 => {
+                let a = run[0] as u32;
+                let b = run[1] as u32;
+                let c = run[2] as u32;
+                if a < b && b < c {
+                    Self::Inline {
+                        ids: [a, b, c],
+                        len: 3,
+                    }
+                } else {
+                    let mut entry = Self::default();
+                    entry.insert(a);
+                    entry.insert(b);
+                    entry.insert(c);
+                    entry
+                }
+            }
+            _ => {
+                let bm = RoaringBitmap::from_sorted_iter(run.iter().map(|&p| p as u32))
+                    .unwrap_or_else(|_| {
+                        let mut bm = RoaringBitmap::new();
+                        bm.extend(run.iter().map(|&p| p as u32));
+                        bm
+                    });
+                Self::from_bitmap(bm)
+            }
+        }
+    }
+
+    #[inline]
+    fn len(&self) -> u64 {
+        match self {
+            Self::Inline { len, .. } => u64::from(*len),
+            Self::Bitmap(bm) => bm.len(),
+        }
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::Inline { len, .. } => *len == 0,
+            Self::Bitmap(bm) => bm.is_empty(),
+        }
+    }
+
+    #[inline]
+    fn contains(&self, id: u32) -> bool {
+        match self {
+            Self::Inline { ids, len } => ids[..*len as usize].contains(&id),
+            Self::Bitmap(bm) => bm.contains(id),
+        }
+    }
+
+    #[inline]
+    fn insert(&mut self, id: u32) {
+        match self {
+            Self::Inline { ids, len } => {
+                let n = *len as usize;
+                let mut pos = 0usize;
+                while pos < n {
+                    let cur = ids[pos];
+                    if cur == id {
+                        return;
+                    }
+                    if cur > id {
+                        break;
+                    }
+                    pos += 1;
+                }
+                if n < 3 {
+                    let mut j = n;
+                    while j > pos {
+                        ids[j] = ids[j - 1];
+                        j -= 1;
+                    }
+                    ids[pos] = id;
+                    *len = (n + 1) as u8;
+                } else {
+                    let mut bm = RoaringBitmap::new();
+                    for &existing in &ids[..3] {
+                        TrigramIndex::insert_id(&mut bm, existing);
+                    }
+                    TrigramIndex::insert_id(&mut bm, id);
+                    *self = Self::Bitmap(Box::new(bm));
+                }
+            }
+            Self::Bitmap(bm) => TrigramIndex::insert_id(bm, id),
+        }
+    }
+
+    #[inline]
+    fn append_run(&mut self, run: &[u64]) {
+        match self {
+            Self::Inline { len, .. } if (*len as usize) + run.len() <= 3 => {
+                for &p in run {
+                    self.insert(p as u32);
+                }
+            }
+            Self::Inline { ids, len } => {
+                let n = *len as usize;
+                let mut bm = RoaringBitmap::new();
+                for &existing in &ids[..n] {
+                    TrigramIndex::insert_id(&mut bm, existing);
+                }
+                if bm.append(run.iter().map(|&p| p as u32)).is_err() {
+                    bm.extend(run.iter().map(|&p| p as u32));
+                }
+                *self = Self::Bitmap(Box::new(bm));
+            }
+            Self::Bitmap(bm) => {
+                if bm.append(run.iter().map(|&p| p as u32)).is_err() {
+                    bm.extend(run.iter().map(|&p| p as u32));
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn remove(&mut self, id: u32) {
+        match self {
+            Self::Inline { ids, len } => {
+                let n = *len as usize;
+                if let Some(pos) = ids[..n].iter().position(|&x| x == id) {
+                    for j in pos..n - 1 {
+                        ids[j] = ids[j + 1];
+                    }
+                    *len = (n - 1) as u8;
+                }
+            }
+            Self::Bitmap(bm) => {
+                if bm.contains(id) {
+                    bm.remove(id);
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn sub_assign_bitmap(&mut self, doomed: &RoaringBitmap) {
+        match self {
+            Self::Inline { ids, len } => {
+                let n = *len as usize;
+                let mut out = 0usize;
+                for i in 0..n {
+                    if !doomed.contains(ids[i]) {
+                        ids[out] = ids[i];
+                        out += 1;
+                    }
+                }
+                *len = out as u8;
+            }
+            Self::Bitmap(bm) => {
+                if bm.intersection_len(doomed) > 0 {
+                    **bm -= doomed;
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn optimize(&mut self) {
+        if let Self::Bitmap(bm) = self {
+            if bm.len() > 3 {
+                bm.optimize();
+            }
+        }
+    }
+
+    #[inline]
+    fn to_bitmap(&self) -> RoaringBitmap {
+        match self {
+            Self::Inline { ids, len } => {
+                let mut bm = RoaringBitmap::new();
+                for &id in &ids[..*len as usize] {
+                    TrigramIndex::insert_id(&mut bm, id);
+                }
+                bm
+            }
+            Self::Bitmap(bm) => (**bm).clone(),
+        }
+    }
+
+    #[inline]
+    fn to_cow(&self) -> Cow<'_, RoaringBitmap> {
+        match self {
+            Self::Inline { .. } => Cow::Owned(self.to_bitmap()),
+            Self::Bitmap(bm) => Cow::Borrowed(bm),
+        }
+    }
+
+    #[inline]
+    fn to_posting(&self) -> Posting<'_> {
+        match self {
+            Self::Inline { ids, len } => Posting::Inline {
+                ids: *ids,
+                len: *len,
+            },
+            Self::Bitmap(bm) => Posting::from(bm.as_ref()),
+        }
+    }
+
+    #[inline]
+    fn union_into(&self, dst: &mut RoaringBitmap) {
+        match self {
+            Self::Inline { ids, len } => {
+                for &id in &ids[..*len as usize] {
+                    dst.insert(id);
+                }
+            }
+            Self::Bitmap(bm) => {
+                *dst |= bm.as_ref();
+            }
+        }
+    }
+
+    #[inline]
+    fn intersect_into(&self, dst: &mut RoaringBitmap) {
+        match self {
+            Self::Inline { ids, len } => {
+                let mut kept = [0u32; 3];
+                let mut k = 0usize;
+                for &id in &ids[..*len as usize] {
+                    if dst.contains(id) {
+                        kept[k] = id;
+                        k += 1;
+                    }
+                }
+                dst.clear();
+                for &id in &kept[..k] {
+                    TrigramIndex::insert_id(dst, id);
+                }
+            }
+            Self::Bitmap(bm) => {
+                *dst &= bm.as_ref();
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn as_bitmap_mut(&mut self) -> &mut RoaringBitmap {
+        if let Self::Inline { .. } = self {
+            let bm = self.to_bitmap();
+            *self = Self::Bitmap(Box::new(bm));
+        }
+        match self {
+            Self::Bitmap(bm) => bm,
+            Self::Inline { .. } => unreachable!(),
+        }
+    }
+
+    #[inline]
+    fn heap_bytes(&self) -> u64 {
+        match self {
+            Self::Inline { .. } => 0,
+            Self::Bitmap(bm) => {
+                std::mem::size_of::<RoaringBitmap>() as u64 + crate::heap_size::bitmap(bm)
+            }
+        }
+    }
+}
+
 /// Inverted index mapping trigrams to document IDs using roaring bitmaps.
 ///
 /// After a load or a checkpoint the posting lists live in the index file,
@@ -481,7 +925,7 @@ pub struct TrigramIndex {
     // Trigram -> documents containing it, split by `shard_of`. FxHashMap is
     // faster than std HashMap for small keys like Trigram. With a base,
     // only the documents indexed since it was written.
-    shards: Vec<FxHashMap<Trigram, RoaringBitmap>>,
+    shards: Vec<FxHashMap<Trigram, PostingEntry>>,
     // Superset of document IDs currently present in `shards`. Lets incremental
     // `remove_document` / `remove_documents` skip scanning heap shards in O(1)
     // when a modified file only lives in the mapped `base`.
@@ -544,7 +988,7 @@ impl TrigramIndex {
         use crate::heap_size as h;
         self.shards
             .iter()
-            .map(|m| h::map(m) + m.values().map(h::bitmap).sum::<u64>())
+            .map(|m| h::map(m) + m.values().map(PostingEntry::heap_bytes).sum::<u64>())
             .sum::<u64>()
             + h::vec(&self.shards)
             + h::bitmap(&self.shard_docs)
@@ -644,7 +1088,7 @@ impl TrigramIndex {
         }
     }
 
-    fn list_mut(&mut self, trigram: Trigram) -> &mut RoaringBitmap {
+    fn list_mut(&mut self, trigram: Trigram) -> &mut PostingEntry {
         self.shards[shard_of(&trigram)].entry(trigram).or_default()
     }
 
@@ -655,8 +1099,7 @@ impl TrigramIndex {
         let trigrams = extract_unique_trigrams_vec(content);
         if !trigrams.is_empty() {
             for trigram in trigrams {
-                let bm = self.list_mut(trigram);
-                Self::insert_id(bm, doc_id);
+                self.list_mut(trigram).insert(doc_id);
             }
             Self::insert_id(&mut self.shard_docs, doc_id);
         }
@@ -673,17 +1116,18 @@ impl TrigramIndex {
         self.void([doc_id]);
         let iter = trigrams.into_iter();
         let (lower, _) = iter.size_hint();
-        if lower >= 64 && self.shards_empty() {
+        if lower >= 64 {
             let per_shard = (lower / SHARDS).saturating_add(4);
             for map in &mut self.shards {
-                map.reserve(per_shard);
+                if map.capacity() < map.len() + per_shard {
+                    map.reserve(per_shard);
+                }
             }
         }
         let mut any = false;
         for trigram in iter {
             any = true;
-            let bm = self.list_mut(trigram);
-            Self::insert_id(bm, doc_id);
+            self.list_mut(trigram).insert(doc_id);
         }
         if any {
             Self::insert_id(&mut self.shard_docs, doc_id);
@@ -750,8 +1194,7 @@ impl TrigramIndex {
                         for &packed in &chunk[shard] {
                             let key = packed >> 32;
                             let t = Trigram([(key >> 16) as u8, (key >> 8) as u8, key as u8]);
-                            let bm = map.entry(t).or_default();
-                            Self::insert_id(bm, packed as u32);
+                            map.entry(t).or_default().insert(packed as u32);
                         }
                     }
                     return;
@@ -846,29 +1289,13 @@ impl TrigramIndex {
                         while i < n && (buf[i] >> 32) == key {
                             i += 1;
                         }
-                        if i - start == 1 {
-                            let bm = map.entry(t).or_default();
-                            Self::insert_id(bm, buf[start] as u32);
-                        } else {
-                            let run = &buf[start..i];
-                            match map.entry(t) {
-                                std::collections::hash_map::Entry::Vacant(e) => {
-                                    if let Ok(bm) = RoaringBitmap::from_sorted_iter(
-                                        run.iter().map(|&p| p as u32),
-                                    ) {
-                                        e.insert(bm);
-                                    } else {
-                                        let mut bm = RoaringBitmap::new();
-                                        bm.extend(run.iter().map(|&p| p as u32));
-                                        e.insert(bm);
-                                    }
-                                }
-                                std::collections::hash_map::Entry::Occupied(mut e) => {
-                                    let bm = e.get_mut();
-                                    if bm.append(run.iter().map(|&p| p as u32)).is_err() {
-                                        bm.extend(run.iter().map(|&p| p as u32));
-                                    }
-                                }
+                        let run = &buf[start..i];
+                        match map.entry(t) {
+                            std::collections::hash_map::Entry::Vacant(e) => {
+                                e.insert(PostingEntry::from_sorted_run(run));
+                            }
+                            std::collections::hash_map::Entry::Occupied(mut e) => {
+                                e.get_mut().append_run(run);
                             }
                         }
                     }
@@ -902,17 +1329,13 @@ impl TrigramIndex {
             if total_lists < 16_384 {
                 for map in &mut self.shards {
                     for docs in map.values_mut() {
-                        if docs.contains(doc_id) {
-                            docs.remove(doc_id);
-                        }
+                        docs.remove(doc_id);
                     }
                 }
             } else {
                 self.shards.par_iter_mut().for_each(|map| {
                     for docs in map.values_mut() {
-                        if docs.contains(doc_id) {
-                            docs.remove(doc_id);
-                        }
+                        docs.remove(doc_id);
                     }
                 });
             }
@@ -946,17 +1369,13 @@ impl TrigramIndex {
             if total_lists < 16_384 {
                 for map in &mut self.shards {
                     for docs in map.values_mut() {
-                        if docs.intersection_len(doomed) > 0 {
-                            *docs -= doomed;
-                        }
+                        docs.sub_assign_bitmap(doomed);
                     }
                 }
             } else {
                 self.shards.par_iter_mut().for_each(|map| {
                     for docs in map.values_mut() {
-                        if docs.intersection_len(doomed) > 0 {
-                            *docs -= doomed;
-                        }
+                        docs.sub_assign_bitmap(doomed);
                     }
                 });
             }
@@ -988,15 +1407,10 @@ impl TrigramIndex {
         // every removal.
         self.shards.par_iter_mut().for_each(|map| {
             map.retain(|_, docs| {
-                let len = docs.len();
-                if len == 0 {
+                if docs.is_empty() {
                     return false;
                 }
-                // A run container takes at least 2 + 4 = 6 bytes, so an array
-                // container of <= 3 elements (<= 6 bytes) can never shrink.
-                if len > 3 {
-                    docs.optimize();
-                }
+                docs.optimize();
                 true
             });
             // Release over-allocated hash-map bucket slots accumulated during
@@ -1035,14 +1449,14 @@ impl TrigramIndex {
                         return RoaringBitmap::new();
                     }
                     let est =
-                        mapped.map_or(0, |e| u64::from(e.len)) + heap.map_or(0, RoaringBitmap::len);
+                        mapped.map_or(0, |e| u64::from(e.len)) + heap.map_or(0, PostingEntry::len);
                     seen[count] = t;
                     lookups[count] = (est, mapped, heap);
                     count += 1;
                 }
                 return Self::intersect_mapped(base_ref, &mut lookups[..count]);
             } else {
-                let mut bitmaps: [Option<&RoaringBitmap>; 32] = [None; 32];
+                let mut entries: [Option<&PostingEntry>; 32] = [None; 32];
                 for w in bytes.windows(3) {
                     let t = Trigram([w[0], w[1], w[2]]);
                     if seen[..count].contains(&t) {
@@ -1052,14 +1466,14 @@ impl TrigramIndex {
                         return RoaringBitmap::new();
                     };
                     seen[count] = t;
-                    bitmaps[count] = Some(docs);
+                    entries[count] = Some(docs);
                     count += 1;
                 }
-                let slice = &mut bitmaps[..count];
+                let slice = &mut entries[..count];
                 slice.sort_unstable_by_key(|b| b.unwrap().len());
-                let mut result = slice[0].unwrap().clone();
+                let mut result = slice[0].unwrap().to_bitmap();
                 for b in &slice[1..] {
-                    result &= b.unwrap();
+                    b.unwrap().intersect_into(&mut result);
                     if result.is_empty() {
                         return result;
                     }
@@ -1076,17 +1490,17 @@ impl TrigramIndex {
 
         // Fast path when there is no mapped base: borrow directly from heap shards.
         let Some(base_ref) = base_ref else {
-            let mut bitmaps: Vec<&RoaringBitmap> = Vec::with_capacity(unique_trigrams.len());
+            let mut entries: Vec<&PostingEntry> = Vec::with_capacity(unique_trigrams.len());
             for trigram in &unique_trigrams {
                 match self.shards[shard_of(trigram)].get(trigram) {
-                    Some(docs) => bitmaps.push(docs),
+                    Some(docs) => entries.push(docs),
                     None => return RoaringBitmap::new(),
                 }
             }
-            bitmaps.sort_unstable_by_key(|b| b.len());
-            let mut result = bitmaps[0].clone();
-            for &bitmap in &bitmaps[1..] {
-                result &= bitmap;
+            entries.sort_unstable_by_key(|b| b.len());
+            let mut result = entries[0].to_bitmap();
+            for &entry in &entries[1..] {
+                entry.intersect_into(&mut result);
                 if result.is_empty() {
                     return result;
                 }
@@ -1097,7 +1511,7 @@ impl TrigramIndex {
         // Mapped base present: look up every trigram's directory entry and heap
         // list BEFORE decoding any bitmap, so a missing trigram returns at once
         // without decoding anything, and smallest lists are decoded first.
-        let mut lookups: Vec<(u64, Option<&DirEntry>, Option<&RoaringBitmap>)> =
+        let mut lookups: Vec<(u64, Option<&DirEntry>, Option<&PostingEntry>)> =
             Vec::with_capacity(unique_trigrams.len());
         for trigram in &unique_trigrams {
             let heap = self.shards[shard_of(trigram)].get(trigram);
@@ -1107,7 +1521,7 @@ impl TrigramIndex {
             }
             // Estimate size for ordering: mapped serialized byte length plus
             // heap cardinality (small lists first for early empty exit).
-            let est = mapped.map_or(0, |e| u64::from(e.len)) + heap.map_or(0, RoaringBitmap::len);
+            let est = mapped.map_or(0, |e| u64::from(e.len)) + heap.map_or(0, PostingEntry::len);
             lookups.push((est, mapped, heap));
         }
         Self::intersect_mapped(base_ref, &mut lookups)
@@ -1115,17 +1529,17 @@ impl TrigramIndex {
 
     fn intersect_mapped(
         base_ref: &Base,
-        lookups: &mut [(u64, Option<&DirEntry>, Option<&RoaringBitmap>)],
+        lookups: &mut [(u64, Option<&DirEntry>, Option<&PostingEntry>)],
     ) -> RoaringBitmap {
         lookups.sort_unstable_by_key(|&(est, _, _)| est);
 
         let mut iter = lookups.iter().copied();
         let (_, m0, h0) = iter.next().unwrap();
         let mut result = match (m0.map(|e| base_ref.decode(e)), h0) {
-            (None, Some(docs)) => docs.clone(),
+            (None, Some(docs)) => docs.to_bitmap(),
             (Some(mut docs), heap) => {
                 if let Some(heap) = heap {
-                    docs |= heap;
+                    heap.union_into(&mut docs);
                 }
                 docs
             }
@@ -1136,10 +1550,10 @@ impl TrigramIndex {
         }
         for (_, mapped, heap) in iter {
             match (mapped.map(|e| base_ref.decode(e)), heap) {
-                (None, Some(docs)) => result &= docs,
+                (None, Some(docs)) => docs.intersect_into(&mut result),
                 (Some(mut docs), heap) => {
                     if let Some(heap) = heap {
-                        docs |= heap;
+                        heap.union_into(&mut docs);
                     }
                     result &= &docs;
                 }
@@ -1168,12 +1582,12 @@ impl TrigramIndex {
             for c in 0u8..=255 {
                 let t1 = Trigram([a, b, c]);
                 if let Some(docs) = self.shards[shard_of(&t1)].get(&t1) {
-                    result |= docs;
+                    docs.union_into(&mut result);
                 }
                 let t2 = Trigram([c, a, b]);
                 if t2 != t1 {
                     if let Some(docs) = self.shards[shard_of(&t2)].get(&t2) {
-                        result |= docs;
+                        docs.union_into(&mut result);
                     }
                 }
             }
@@ -1192,10 +1606,10 @@ impl TrigramIndex {
         let mapped = base.and_then(|b| b.postings.find(*trigram).map(|e| b.decode(e)));
         match (mapped, heap) {
             (None, None) => None,
-            (None, Some(docs)) => Some(Cow::Borrowed(docs)),
+            (None, Some(docs)) => Some(docs.to_cow()),
             (Some(mut docs), heap) => {
                 if let Some(heap) = heap {
-                    docs |= heap;
+                    heap.union_into(&mut docs);
                 }
                 Some(Cow::Owned(docs))
             }
@@ -1235,7 +1649,7 @@ impl TrigramIndex {
     pub fn postings(&self) -> Box<dyn Iterator<Item = (Trigram, Cow<'_, RoaringBitmap>)> + '_> {
         let heap = self.shards.iter().flat_map(|m| m.iter());
         let Some(base) = self.base() else {
-            return Box::new(heap.map(|(t, docs)| (*t, Cow::Borrowed(docs))));
+            return Box::new(heap.map(|(t, docs)| (*t, docs.to_cow())));
         };
         let in_base = {
             let base = base.clone();
@@ -1248,7 +1662,7 @@ impl TrigramIndex {
         Box::new(
             mapped.chain(
                 heap.filter(move |(t, _)| !in_base(t))
-                    .map(|(t, docs)| (*t, Cow::Borrowed(docs))),
+                    .map(|(t, docs)| (*t, docs.to_cow())),
             ),
         )
     }
@@ -1266,9 +1680,7 @@ impl TrigramIndex {
         use rayon::prelude::*;
         let heap = self.shards.par_iter().flat_map(|m| m.par_iter());
         let Some(base) = self.base() else {
-            return heap
-                .filter_map(|(t, docs)| f(*t, Cow::Borrowed(docs)))
-                .collect();
+            return heap.filter_map(|(t, docs)| f(*t, docs.to_cow())).collect();
         };
         let mapped = base.postings.entries().par_iter().map(|e| {
             let docs = self.list(Some(&base), &e.trigram).expect("listed");
@@ -1277,7 +1689,7 @@ impl TrigramIndex {
         mapped
             .chain(
                 heap.filter(|(t, _)| base.postings.find(**t).is_none())
-                    .map(|(t, docs)| (*t, Cow::Borrowed(docs))),
+                    .map(|(t, docs)| (*t, docs.to_cow())),
             )
             .filter_map(|(t, docs)| f(t, docs))
             .collect()
@@ -1294,7 +1706,7 @@ impl TrigramIndex {
         use rayon::prelude::*;
         let heap = self.shards.par_iter().flat_map(|m| m.par_iter());
         let Some(base) = self.base() else {
-            return save(heap.map(|(t, docs)| (*t, Posting::from(docs))).collect());
+            return save(heap.map(|(t, docs)| (*t, docs.to_posting())).collect());
         };
         // Pre-group small void sets by high 16-bit container key so unchanged
         // mapped lists can be verified disjoint directly in the mmap without
@@ -1323,7 +1735,16 @@ impl TrigramIndex {
                             base.postings.list_is_disjoint_grouped(e, g) == Some(true)
                         })
                 }
-                Some(h) => {
+                Some(PostingEntry::Inline { ids, len }) => {
+                    let vg = void_groups.as_deref().unwrap_or(&[]);
+                    (base.void.is_empty() || void_groups.is_some())
+                        && base.postings.list_unchanged_after_update_ids(
+                            e,
+                            vg,
+                            &ids[..*len as usize],
+                        ) == Some(true)
+                }
+                Some(PostingEntry::Bitmap(h)) => {
                     let vg = void_groups.as_deref().unwrap_or(&[]);
                     (base.void.is_empty() || void_groups.is_some())
                         && base.postings.list_unchanged_after_update(e, vg, h) == Some(true)
@@ -1342,7 +1763,7 @@ impl TrigramIndex {
                 } else {
                     raw -= &base.void;
                     if let Some(heap) = heap {
-                        raw |= heap;
+                        heap.union_into(&mut raw);
                     }
                     Posting::from(raw)
                 }
@@ -1352,7 +1773,7 @@ impl TrigramIndex {
         let postings = mapped
             .chain(
                 heap.filter(|(t, _)| base.postings.find(**t).is_none())
-                    .map(|(t, docs)| (*t, Posting::from(docs))),
+                    .map(|(t, docs)| (*t, docs.to_posting())),
             )
             .collect();
         save(postings)
@@ -1376,8 +1797,10 @@ impl TrigramIndex {
 
     /// The posting lists held on the heap (all of them when there is no
     /// mapped file).
-    pub fn lists(&self) -> impl Iterator<Item = (&Trigram, &RoaringBitmap)> {
-        self.shards.iter().flat_map(|m| m.iter())
+    pub fn lists(&self) -> impl Iterator<Item = (&Trigram, Cow<'_, RoaringBitmap>)> {
+        self.shards
+            .iter()
+            .flat_map(|m| m.iter().map(|(t, docs)| (t, docs.to_cow())))
     }
 
     /// One posting list as queries see it, for tests.
@@ -1389,7 +1812,9 @@ impl TrigramIndex {
     /// One posting list, to corrupt on purpose in tests of the self-check.
     #[cfg(test)]
     pub(crate) fn posting_mut(&mut self, trigram: &Trigram) -> Option<&mut RoaringBitmap> {
-        self.shards[shard_of(trigram)].get_mut(trigram)
+        self.shards[shard_of(trigram)]
+            .get_mut(trigram)
+            .map(PostingEntry::as_bitmap_mut)
     }
 
     /// Restore the index from persisted posting lists.
@@ -1400,12 +1825,12 @@ impl TrigramIndex {
         // Sort into shards by moving (no hashing), then build every shard's
         // table and the union of all lists in parallel: on load this runs
         // over every posting list.
-        let mut buckets: Vec<Vec<(Trigram, RoaringBitmap)>> =
+        let mut buckets: Vec<Vec<(Trigram, PostingEntry)>> =
             (0..SHARDS).map(|_| Vec::new()).collect();
         for (trigram, docs) in lists {
-            buckets[shard_of(&trigram)].push((trigram, docs));
+            buckets[shard_of(&trigram)].push((trigram, PostingEntry::from_bitmap(docs)));
         }
-        let shards: Vec<FxHashMap<Trigram, RoaringBitmap>> = buckets
+        let shards: Vec<FxHashMap<Trigram, PostingEntry>> = buckets
             .into_par_iter()
             .map(|bucket| bucket.into_iter().collect())
             .collect();
@@ -1414,7 +1839,7 @@ impl TrigramIndex {
             .map(|map| {
                 let mut all = RoaringBitmap::new();
                 for docs in map.values() {
-                    all |= docs;
+                    docs.union_into(&mut all);
                 }
                 all
             })
@@ -1535,7 +1960,7 @@ mod tests {
         batch.add_documents(&docs[250..]);
         assert_eq!(one.num_trigrams(), batch.num_trigrams());
         for (t, docs) in one.lists() {
-            assert_eq!(batch.posting(t), Some(Cow::Borrowed(docs)), "{t:?}");
+            assert_eq!(batch.posting(t).as_deref(), Some(docs.as_ref()), "{t:?}");
         }
         assert_eq!(one.all_documents(), batch.all_documents());
     }
@@ -1645,5 +2070,89 @@ mod tests {
         // Second removal of same doc is a clean no-op
         index.remove_document(10);
         assert!(!index.search("common_prefix_alpha").contains(10));
+    }
+
+    #[test]
+    fn test_posting_entry_inline_and_promotion() {
+        let mut e = PostingEntry::default();
+        assert!(e.is_empty());
+        assert_eq!(e.len(), 0);
+
+        // Out-of-order and duplicate inserts stay sorted & inline up to 3.
+        e.insert(20);
+        e.insert(20);
+        e.insert(5);
+        e.insert(12);
+        assert_eq!(e.len(), 3);
+        assert!(matches!(
+            e,
+            PostingEntry::Inline {
+                ids: [5, 12, 20],
+                len: 3
+            }
+        ));
+        assert!(e.contains(5) && e.contains(12) && e.contains(20) && !e.contains(7));
+
+        // 4th distinct ID promotes to Bitmap.
+        e.insert(1);
+        assert_eq!(e.len(), 4);
+        assert!(matches!(e, PostingEntry::Bitmap(_)));
+        assert!(e.contains(1) && e.contains(20));
+
+        // Removal on Inline and Bitmap.
+        let mut inline = PostingEntry::from_sorted_run(&[3, 3, 9, 15]);
+        assert!(matches!(
+            inline,
+            PostingEntry::Inline {
+                ids: [3, 9, 15],
+                len: 3
+            }
+        ));
+        inline.remove(9);
+        inline.remove(9);
+        assert!(matches!(
+            inline,
+            PostingEntry::Inline {
+                ids: [3, 15, _],
+                len: 2
+            }
+        ));
+
+        // Intersection and union with RoaringBitmap.
+        let mut other = RoaringBitmap::from_iter([1u32, 3, 15, 99]);
+        inline.intersect_into(&mut other);
+        assert_eq!(other.iter().collect::<Vec<_>>(), vec![3, 15]);
+        let mut dest = RoaringBitmap::from_iter([100u32]);
+        inline.union_into(&mut dest);
+        assert_eq!(dest.iter().collect::<Vec<_>>(), vec![3, 15, 100]);
+
+        // Bulk sorted run > 3 promotes directly to Bitmap.
+        let big = PostingEntry::from_sorted_run(&[1, 2, 2, 3, 4, 5, 5, 9]);
+        assert!(matches!(big, PostingEntry::Bitmap(_)));
+        assert_eq!(big.len(), 6);
+    }
+
+    #[test]
+    fn test_trigram_avx2_chunk_boundary_parity() {
+        for len in [63, 64, 65, 4094, 4095, 4096, 4097, 4098, 8200] {
+            let mut s = String::with_capacity(len);
+            for i in 0..len {
+                let c = match i % 7 {
+                    0 => b'A' + ((i / 7) % 26) as u8,
+                    1 => b'a' + ((i * 3) % 26) as u8,
+                    2 => b'0' + (i % 10) as u8,
+                    3 => b'_',
+                    4 => b' ',
+                    5 => b'Z' - ((i / 5) % 26) as u8,
+                    _ => b'\n',
+                };
+                s.push(c as char);
+            }
+            let mut fast = extract_unique_trigrams_lowercase_pair("Stem", &s, true);
+            let mut slow = extract_unique_trigrams_lowercase_pair("Stem", &s, false);
+            fast.sort_unstable_by_key(|t| t.0);
+            slow.sort_unstable_by_key(|t| t.0);
+            assert_eq!(fast, slow, "trigram parity mismatch at len={len}");
+        }
     }
 }

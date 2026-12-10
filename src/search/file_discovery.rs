@@ -4,7 +4,7 @@
 //! search indexers. Handles exclude patterns, binary file detection, and large file filtering.
 
 use crate::search::path_filter::PathFilter;
-use crate::utils::{get_binary_extensions, has_binary_extension};
+use crate::utils::get_binary_extensions;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -556,7 +556,7 @@ impl From<ignore::Error> for WalkError {
 impl EligibilityProbe {
     /// Check if a path matches any exclude pattern.
     fn is_excluded(&self, path: &Path) -> bool {
-        let path_str = path.to_string_lossy();
+        let path_str = crate::utils::path_to_str_lossy_fast(path);
         // PathFilter::matches() normalizes backslashes lazily when needed and
         // returns true when the path is *not* excluded; negate for `is_excluded`.
         !self.compiled.exclude_filter.matches(&path_str)
@@ -564,7 +564,7 @@ impl EligibilityProbe {
 
     /// Check if a file has a binary extension.
     fn has_binary_ext(&self, path: &Path) -> bool {
-        let Some(ext) = path.extension() else {
+        let Some(ext) = crate::utils::extension_fast(path) else {
             return false;
         };
         if let Some(s) = ext.to_str() {
@@ -606,7 +606,7 @@ impl EligibilityProbe {
             return false;
         }
         if !self.compiled.include_extensions.is_empty() {
-            match path.extension() {
+            match crate::utils::extension_fast(path) {
                 Some(ext) => {
                     let ext_lower = ext.to_string_lossy().to_lowercase();
                     if !self.compiled.include_extensions.contains(&ext_lower) {
@@ -616,7 +616,8 @@ impl EligibilityProbe {
                 None => return false, // no extension → skip when filter is active
             }
         }
-        if self.has_binary_ext(path) || has_binary_extension(path) {
+        // `compiled.binary_extensions` is already a superset of `BINARY_EXTENSIONS`.
+        if self.has_binary_ext(path) {
             return false;
         }
         let too_large = match (known_size, self.compiled.max_file_size) {

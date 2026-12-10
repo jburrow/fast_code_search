@@ -559,7 +559,7 @@ fn byte_rarity(b: u8) -> u8 {
 /// Choose the two rarest distinct byte indices `(pos1, pos2)` (`pos1 < pos2`)
 /// in a lowercase ASCII needle of length >= 2.
 #[inline]
-fn select_rare_pair(needle: &[u8]) -> (usize, usize) {
+pub(crate) fn select_rare_pair(needle: &[u8]) -> (usize, usize) {
     debug_assert!(needle.len() >= 2);
     let mut best1 = (0usize, byte_rarity(needle[0]));
     let mut best2 = (1usize, byte_rarity(needle[1]));
@@ -592,7 +592,7 @@ fn eq_ascii_ci_at(bytes: &[u8], pos: usize, needle: &[u8]) -> bool {
 /// using a 2-byte SIMD case-insensitive packed-pair prefilter (AVX2 / SSE2 on
 /// x86_64, `memchr2` fallback elsewhere or for 1-byte needles).
 #[inline]
-fn find_ascii_ci_from(
+pub(crate) fn find_ascii_ci_from(
     bytes: &[u8],
     start: usize,
     needle: &[u8],
@@ -987,6 +987,7 @@ pub(super) fn is_ascii_no_nul_fast(bytes: &[u8]) -> bool {
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
+#[inline]
 unsafe fn is_ascii_no_nul_avx2(bytes: &[u8]) -> bool {
     use std::arch::x86_64::*;
     let zero = _mm256_setzero_si256();
@@ -999,9 +1000,8 @@ unsafe fn is_ascii_no_nul_avx2(bytes: &[u8]) -> bool {
         let c = _mm256_loadu_si256(ptr.add(i + 64) as *const __m256i);
         let d = _mm256_loadu_si256(ptr.add(i + 96) as *const __m256i);
         let hi = _mm256_or_si256(_mm256_or_si256(a, b), _mm256_or_si256(c, d));
-        let z0 = _mm256_or_si256(_mm256_cmpeq_epi8(a, zero), _mm256_cmpeq_epi8(b, zero));
-        let z1 = _mm256_or_si256(_mm256_cmpeq_epi8(c, zero), _mm256_cmpeq_epi8(d, zero));
-        let bad = _mm256_or_si256(hi, _mm256_or_si256(z0, z1));
+        let lo = _mm256_min_epu8(_mm256_min_epu8(a, b), _mm256_min_epu8(c, d));
+        let bad = _mm256_or_si256(hi, _mm256_cmpeq_epi8(lo, zero));
         if _mm256_movemask_epi8(bad) != 0 {
             return false;
         }
@@ -1015,7 +1015,15 @@ unsafe fn is_ascii_no_nul_avx2(bytes: &[u8]) -> bool {
         }
         i += 32;
     }
-    is_ascii_no_nul_swar(&bytes[i..])
+    if i < len {
+        if len >= 32 {
+            let v = _mm256_loadu_si256(ptr.add(len - 32) as *const __m256i);
+            let bad = _mm256_or_si256(v, _mm256_cmpeq_epi8(v, zero));
+            return _mm256_movemask_epi8(bad) == 0;
+        }
+        return is_ascii_no_nul_swar(&bytes[i..]);
+    }
+    true
 }
 
 /// Validate a single raw line slice as UTF-8 (rejecting NUL bytes so UTF-16
@@ -1039,14 +1047,25 @@ pub(super) fn validate_line_utf8(raw: &[u8]) -> Option<(&str, bool)> {
 #[inline]
 unsafe fn find_nl_back_avx2(raw: &[u8], from: usize, pos: usize) -> usize {
     use std::arch::x86_64::*;
-    let ptr = raw.as_ptr();
     let dist = pos - from;
-    if dist >= 32 {
+    if dist == 0 {
+        return from;
+    }
+    let ptr = raw.as_ptr();
+    if pos >= 32 {
         let nl = _mm256_set1_epi8(b'\n' as i8);
-        let m0 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(
+        let mut m0 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(
             _mm256_loadu_si256(ptr.add(pos - 32) as *const __m256i),
             nl,
         )) as u32;
+        if dist < 32 {
+            m0 &= u32::MAX << (32 - dist);
+            return if m0 != 0 {
+                pos - m0.leading_zeros() as usize
+            } else {
+                from
+            };
+        }
         if m0 != 0 {
             return pos - m0.leading_zeros() as usize;
         }
@@ -1439,17 +1458,19 @@ pub(super) unsafe fn for_each_suffix_chain_range_avx2<'a>(
             && *lo2 == lo
             && *sp2 == span
             && sep0 == sep1
+            && sep0.wrapping_sub(lo) > span
         {
             let sep = *sep0;
             let min0 = *min0;
             let min1 = *min1;
             let min2 = *min2;
+            let v_sep = _mm256_set1_epi8(sep as i8);
 
             let mut line_num = 0usize;
             let mut counted_upto = 0usize;
             let mut from = 0usize;
 
-            macro_rules! match_3seg {
+            macro_rules! match_3seg_scalar {
                 ($p:expr) => {{
                     let p = $p;
                     let mut q = p - 1;
@@ -1482,25 +1503,91 @@ pub(super) unsafe fn for_each_suffix_chain_range_avx2<'a>(
                 }};
             }
 
+            // Branchless 32-byte AVX2 bitmask verifier: handles >99% of
+            // candidates (identifiers < 32 bytes long) with a single vector
+            // load and zero loops, rejecting 1- and 2-segment names in ~10 ops.
+            macro_rules! match_3seg {
+                ($p:expr) => {{
+                    let p = $p;
+                    if p >= 32 {
+                        let v = _mm256_loadu_si256(ptr.add(p - 32) as *const __m256i);
+                        let m_lo = _mm256_movemask_epi8(_mm256_cmpgt_epi8(
+                            v_thresh,
+                            _mm256_sub_epi8(v, v_bias),
+                        )) as u32;
+                        let mut m_sep = _mm256_movemask_epi8(_mm256_cmpeq_epi8(v, v_sep)) as u32;
+                        let mut m_valid = m_lo | m_sep;
+                        let avail = (p - from).min(32);
+                        if avail < 32 {
+                            let avail_mask = u32::MAX << (32 - avail);
+                            m_valid &= avail_mask;
+                            m_sep &= avail_mask;
+                        }
+                        let run_len = (!m_valid).leading_zeros();
+                        if (run_len as usize) < min_other {
+                            None
+                        } else if run_len == 32 {
+                            match_3seg_scalar!(p)
+                        } else {
+                            let run_mask = u32::MAX << (32 - run_len);
+                            let seps = m_sep & run_mask;
+                            if seps == 0 {
+                                None
+                            } else {
+                                let lz0 = seps.leading_zeros();
+                                let seps1 = seps ^ (0x8000_0000u32 >> lz0);
+                                if seps1 == 0 || (lz0 as usize) < min0 {
+                                    None
+                                } else {
+                                    let lz1 = seps1.leading_zeros();
+                                    let seg1_len = (lz1 - lz0 - 1) as usize;
+                                    if seg1_len < min1 {
+                                        None
+                                    } else {
+                                        let seps2 = seps1 ^ (0x8000_0000u32 >> lz1);
+                                        let (seg2_len, start_back) = if seps2 == 0 {
+                                            ((run_len - lz1 - 1) as usize, run_len as usize)
+                                        } else {
+                                            let lz2 = seps2.leading_zeros();
+                                            ((lz2 - lz1 - 1) as usize, lz2 as usize)
+                                        };
+                                        if seg2_len >= min2 {
+                                            Some((p - start_back, p + 1))
+                                        } else {
+                                            None
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        match_3seg_scalar!(p)
+                    }
+                }};
+            }
+
             'outer3: while from + min_other < raw_len {
                 let mut i = from + min_other;
                 let mut found: Option<(usize, usize)> = None;
 
                 while i + 128 <= raw_len {
                     let pc = ptr.add(i);
-                    let e0 = _mm256_cmpeq_epi8(_mm256_loadu_si256(pc as *const __m256i), v_anchor);
-                    let e1 = _mm256_cmpeq_epi8(
-                        _mm256_loadu_si256(pc.add(32) as *const __m256i),
-                        v_anchor,
-                    );
-                    let e2 = _mm256_cmpeq_epi8(
-                        _mm256_loadu_si256(pc.add(64) as *const __m256i),
-                        v_anchor,
-                    );
-                    let e3 = _mm256_cmpeq_epi8(
-                        _mm256_loadu_si256(pc.add(96) as *const __m256i),
-                        v_anchor,
-                    );
+                    let pp = ptr.add(i - 1);
+                    macro_rules! pair_ap {
+                        ($off:expr) => {{
+                            let ea = _mm256_cmpeq_epi8(
+                                _mm256_loadu_si256(pc.add($off) as *const __m256i),
+                                v_anchor,
+                            );
+                            let vp = _mm256_loadu_si256(pp.add($off) as *const __m256i);
+                            let in_r = _mm256_cmpgt_epi8(v_thresh, _mm256_sub_epi8(vp, v_bias));
+                            _mm256_and_si256(ea, in_r)
+                        }};
+                    }
+                    let e0 = pair_ap!(0);
+                    let e1 = pair_ap!(32);
+                    let e2 = pair_ap!(64);
+                    let e3 = pair_ap!(96);
                     let any = _mm256_or_si256(_mm256_or_si256(e0, e1), _mm256_or_si256(e2, e3));
                     if _mm256_movemask_epi8(any) != 0 {
                         for (chunk_idx, ev) in [e0, e1, e2, e3].into_iter().enumerate() {
@@ -1511,14 +1598,9 @@ pub(super) unsafe fn for_each_suffix_chain_range_avx2<'a>(
                             let base = i + chunk_idx * 32;
                             while mask != 0 {
                                 let p = base + mask.trailing_zeros() as usize;
-                                if (*ptr.add(p - 1)).wrapping_sub(lo) <= span {
-                                    let bm = *ptr.add(p - min_other);
-                                    if bm.wrapping_sub(lo) <= span || bm == sep {
-                                        if let Some(hit) = match_3seg!(p) {
-                                            found = Some(hit);
-                                            break;
-                                        }
-                                    }
+                                if let Some(hit) = match_3seg!(p) {
+                                    found = Some(hit);
+                                    break;
                                 }
                                 mask &= mask - 1;
                             }
@@ -1535,18 +1617,18 @@ pub(super) unsafe fn for_each_suffix_chain_range_avx2<'a>(
 
                 if found.is_none() {
                     while i + 32 <= raw_len {
-                        let vc = _mm256_loadu_si256(ptr.add(i) as *const __m256i);
-                        let mut mask = _mm256_movemask_epi8(_mm256_cmpeq_epi8(vc, v_anchor)) as u32;
+                        let ea = _mm256_cmpeq_epi8(
+                            _mm256_loadu_si256(ptr.add(i) as *const __m256i),
+                            v_anchor,
+                        );
+                        let vp = _mm256_loadu_si256(ptr.add(i - 1) as *const __m256i);
+                        let in_r = _mm256_cmpgt_epi8(v_thresh, _mm256_sub_epi8(vp, v_bias));
+                        let mut mask = _mm256_movemask_epi8(_mm256_and_si256(ea, in_r)) as u32;
                         while mask != 0 {
                             let p = i + mask.trailing_zeros() as usize;
-                            if (*ptr.add(p - 1)).wrapping_sub(lo) <= span {
-                                let bm = *ptr.add(p - min_other);
-                                if bm.wrapping_sub(lo) <= span || bm == sep {
-                                    if let Some(hit) = match_3seg!(p) {
-                                        found = Some(hit);
-                                        break;
-                                    }
-                                }
+                            if let Some(hit) = match_3seg!(p) {
+                                found = Some(hit);
+                                break;
                             }
                             mask &= mask - 1;
                         }
@@ -1560,12 +1642,9 @@ pub(super) unsafe fn for_each_suffix_chain_range_avx2<'a>(
                 if found.is_none() {
                     while i < raw_len {
                         if *ptr.add(i) == anchor && (*ptr.add(i - 1)).wrapping_sub(lo) <= span {
-                            let bm = *ptr.add(i - min_other);
-                            if bm.wrapping_sub(lo) <= span || bm == sep {
-                                if let Some(hit) = match_3seg!(i) {
-                                    found = Some(hit);
-                                    break;
-                                }
+                            if let Some(hit) = match_3seg!(i) {
+                                found = Some(hit);
+                                break;
                             }
                         }
                         i += 1;
@@ -2333,6 +2412,37 @@ pub(super) fn strip_item_modifiers(mut s: &str) -> &str {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn calculate_score_inline(
     line: &str,
+    match_span: (usize, usize),
+    original_query: &str,
+    query_lower: &str,
+    is_symbol_def: bool,
+    is_src_lib: bool,
+    is_test_path: bool,
+    dependency_boost: f64,
+) -> f64 {
+    calculate_score_inline_bounded(
+        line,
+        match_span,
+        original_query,
+        query_lower,
+        is_symbol_def,
+        is_src_lib,
+        is_test_path,
+        dependency_boost,
+        0.0,
+    )
+}
+
+/// Floor-bounded variant of [`calculate_score_inline`].
+///
+/// When `floor > 0.0`, returns `0.0` immediately if the maximum possible score
+/// for this line (given its length and definition status) cannot beat `floor`,
+/// skipping `contains_bytes_fast`, whitespace trimming, modifier stripping, and
+/// whole-word boundary checks. Otherwise produces the bit-for-bit identical score.
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn calculate_score_inline_bounded(
+    line: &str,
     (match_start, match_end): (usize, usize),
     original_query: &str,
     query_lower: &str,
@@ -2340,6 +2450,7 @@ pub(super) fn calculate_score_inline(
     is_src_lib: bool,
     is_test_path: bool,
     dependency_boost: f64,
+    floor: f64,
 ) -> f64 {
     let w = &RankingWeights::DEFAULT;
     let mut score = dependency_boost;
@@ -2359,9 +2470,27 @@ pub(super) fn calculate_score_inline(
         score *= w.src_lib_dir;
     }
 
+    let line_bytes = line.as_bytes();
+    let line_len = line_bytes.len();
+    let len_factor = if line_len <= 512 {
+        RankingWeights::default_line_length_lut()[line_len]
+    } else {
+        w.line_length_factor(line_len)
+    };
+
+    if floor > 0.0 {
+        let rem_max = if is_symbol_def {
+            w.exact_case * w.public_definition * w.line_start * w.whole_word * (1.0 + 1e-12)
+        } else {
+            w.exact_case * w.line_start * w.whole_word * (1.0 + 1e-12)
+        };
+        if score * len_factor * rem_max <= floor {
+            return 0.0;
+        }
+    }
+
     // Boost for exact case-sensitive matches (using the original un-lowered query).
     // Fast-path: check the matched span first so matching-case hits avoid a full line scan.
-    let line_bytes = line.as_bytes();
     let orig_bytes = original_query.as_bytes();
     if (match_end <= line_bytes.len() && &line_bytes[match_start..match_end] == orig_bytes)
         || contains_bytes_fast(line_bytes, orig_bytes)
@@ -2370,12 +2499,7 @@ pub(super) fn calculate_score_inline(
     }
 
     // Boost for shorter lines (more relevant) — gentle logarithmic curve
-    let line_len = line_bytes.len();
-    score *= if line_len <= 512 {
-        RankingWeights::default_line_length_lut()[line_len]
-    } else {
-        w.line_length_factor(line_len)
-    };
+    score *= len_factor;
 
     // A public definition is what a reader usually wants first: `pub fn
     // block_on` in runtime.rs over the scheduler's internal `fn block_on`.
@@ -2435,6 +2559,7 @@ pub(super) fn calculate_score_regex_inline(
     is_src_lib: bool,
     is_test_path: bool,
     dependency_boost: f64,
+    floor: f64,
 ) -> f64 {
     let w = &RankingWeights::DEFAULT;
     let mut score = 1.0;
@@ -2456,20 +2581,33 @@ pub(super) fn calculate_score_regex_inline(
     }
 
     // Boost for shorter lines (more relevant) — gentle logarithmic curve
-    score *= w.line_length_factor(line.len());
+    let line_len = line.len();
+    score *= if line_len <= 512 {
+        RankingWeights::default_line_length_lut()[line_len]
+    } else {
+        w.line_length_factor(line_len)
+    };
+
+    if floor > 0.0 && score * w.line_start * dependency_boost * (1.0 + 1e-12) <= floor {
+        return 0.0;
+    }
 
     // Boost for matches at the start of the line.
     // `m_start` is the leftmost match in `line`:
     // - If `m_start == leading_ws`, the match starts at offset 0 of `trimmed`.
     // - If `m_start > leading_ws` and the regex has no start/word look-around,
     //   trimming leading whitespace cannot create an earlier match at offset 0.
-    let trimmed = trim_start_ascii_fast(line);
-    let leading_ws = line.len() - trimmed.len();
-    if m_start == leading_ws
-        || ((m_start < leading_ws || has_start_look)
-            && regex.find(trimmed).is_some_and(|m| m.start() == 0))
-    {
-        score *= w.line_start;
+    // Fast-path: a non-whitespace ASCII byte immediately before `m_start`
+    // guarantees `leading_ws < m_start`, skipping the leading-whitespace scan.
+    if has_start_look || m_start == 0 || !line.as_bytes()[m_start - 1].is_ascii_graphic() {
+        let trimmed = trim_start_ascii_fast(line);
+        let leading_ws = line_len - trimmed.len();
+        if m_start == leading_ws
+            || ((m_start < leading_ws || has_start_look)
+                && regex.find(trimmed).is_some_and(|m| m.start() == 0))
+        {
+            score *= w.line_start;
+        }
     }
 
     // Apply pre-computed dependency boost

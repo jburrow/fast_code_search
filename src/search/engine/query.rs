@@ -772,6 +772,8 @@ impl SearchEngine {
             });
         }
 
+        let selected_count = scored.len().min(keep);
+
         // When exact `total_matches` is not needed (either FileCap already
         // truncated the candidate set, or the caller discards `SearchRankingInfo`),
         // sort the selected files by an exact O(1) Phase-2 score upper bound
@@ -793,7 +795,6 @@ impl SearchEngine {
             let max_non_fn_base =
                 w.exact_case * w.symbol_definition * w.line_start * w.whole_word * max_len_and_pub;
             let boost = |id: u32| limits.scope.as_ref().map_or(1.0, |s| s.boost(id));
-            let selected_count = scored.len().min(keep);
             let mut upper_ranked: Vec<(f64, u32)> = scored[..selected_count]
                 .iter()
                 .map(|&(_, id, max_non_fn_nk, has_fn)| {
@@ -838,8 +839,23 @@ impl SearchEngine {
             let mut best_scores: Vec<(f64, usize)> = Vec::new();
             let mut batch_size = (rayon::current_num_threads().max(1) * 4).clamp(8, 16);
             let mut idx = 0usize;
+            // Lazily build the SIMD symbol-name bitset only if early-stop does
+            // not terminate on the first few batches: scanning the entire
+            // interned name pool up front costs more than direct per-file
+            // matching when only ~10-20 files are opened (e.g. exact symbol
+            // lookups).
+            let mut name_bits: Option<Option<Vec<u64>>> = None;
 
             'prune: while idx < upper_ranked.len() {
+                if name_bits.is_none() && idx >= 96 && upper_ranked.len() - idx >= 64 {
+                    name_bits = Some(self.symbol_cache.matching_name_bits(
+                        query,
+                        &query_lower,
+                        opts.case_sensitive,
+                        opts.whole_word,
+                    ));
+                }
+                let name_bits_ref = name_bits.as_ref().and_then(|o| o.as_deref());
                 let chunk_cap = base_cap.min(budget.saturating_add(1));
                 let doc_run = QueryRun::new(
                     &phase2
@@ -860,11 +876,12 @@ impl SearchEngine {
                         }
                         (
                             doc_id,
-                            self.search_symbols_in_document_opts(
+                            self.search_symbols_in_document_with_filter(
                                 doc_id,
                                 query,
                                 &query_lower,
                                 opts,
+                                name_bits_ref,
                                 &doc_run,
                             ),
                         )
@@ -942,6 +959,26 @@ impl SearchEngine {
             ));
         }
 
+        let name_bits = if selected_count >= 48 {
+            let total_syms: usize = scored[..selected_count]
+                .iter()
+                .map(|&(_, id, _, _)| self.symbol_cache.of(id).packed().len())
+                .sum();
+            if total_syms >= 4096 {
+                self.symbol_cache.matching_name_bits(
+                    query,
+                    &query_lower,
+                    opts.case_sensitive,
+                    opts.whole_word,
+                )
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let name_bits_ref = name_bits.as_deref();
+
         let selected: roaring::RoaringBitmap =
             scored.iter().take(keep).map(|&(_, id, _, _)| id).collect();
 
@@ -960,7 +997,14 @@ impl SearchEngine {
             phase2,
             |_, meta| meta.base_score,
             |doc_id, run| {
-                self.search_symbols_in_document_opts(doc_id, query, &query_lower, opts, run)
+                self.search_symbols_in_document_with_filter(
+                    doc_id,
+                    query,
+                    &query_lower,
+                    opts,
+                    name_bits_ref,
+                    run,
+                )
             },
         );
         info.total_candidates = total_candidates;
@@ -1741,6 +1785,7 @@ impl SearchEngine {
 
     /// Search for symbols matching the query in a document.
     /// Returns matches only for lines where a symbol name matches.
+    #[allow(dead_code)]
     pub(super) fn search_symbols_in_document_opts(
         &self,
         doc_id: u32,
@@ -1749,7 +1794,7 @@ impl SearchEngine {
         opts: SearchOptions,
         run: &QueryRun,
     ) -> Option<Vec<RawMatch>> {
-        self.search_symbols_in_document_with_indices(
+        self.search_symbols_in_document_with_filter(
             doc_id,
             original_query,
             query_lower,
@@ -1759,16 +1804,17 @@ impl SearchEngine {
         )
     }
 
-    /// [`Self::search_symbols_in_document_opts`], optionally reusing the matching
-    /// symbol indices already collected during Phase 1 upper-bound scoring so
-    /// `symbols.packed()` is not scanned twice.
-    fn search_symbols_in_document_with_indices(
+    /// [`Self::search_symbols_in_document_opts`], optionally using a precomputed
+    /// `name_bits` bitset (from [`crate::symbols::SymbolStore::matching_name_bits`])
+    /// to test each [`crate::symbols::PackedSymbol::name`] in O(1) without
+    /// scanning symbol name text per file.
+    fn search_symbols_in_document_with_filter(
         &self,
         doc_id: u32,
         original_query: &str,
         query_lower: &str,
         opts: SearchOptions,
-        pre_matched: Option<&[u32]>,
+        name_bits: Option<&[u64]>,
         run: &QueryRun,
     ) -> Option<Vec<RawMatch>> {
         // Consult the symbol cache BEFORE touching file content: most
@@ -1777,16 +1823,18 @@ impl SearchEngine {
         let packed = symbols.packed();
         let mut matching_symbols: Vec<(&str, SymbolType, usize)> = Vec::new();
         let mut wanted_lines: Vec<usize> = Vec::new();
-        if let Some(indices) = pre_matched {
-            matching_symbols.reserve(indices.len());
-            for &sym_idx in indices {
-                let s = &packed[sym_idx as usize];
-                let name = symbols.name(s.name);
-                let kind = SymbolType::from_index(s.kind());
-                let line = s.line as usize;
-                matching_symbols.push((name, kind, line));
-                if kind != SymbolType::FileName && wanted_lines.last() != Some(&line) {
-                    wanted_lines.push(line);
+        if let Some(bits) = name_bits {
+            for s in packed {
+                let nid = s.name as usize;
+                let word = bits.get(nid >> 6).copied().unwrap_or(0);
+                if (word >> (nid & 63)) & 1 != 0 {
+                    let name = symbols.name(s.name);
+                    let kind = SymbolType::from_index(s.kind());
+                    let line = s.line as usize;
+                    matching_symbols.push((name, kind, line));
+                    if kind != SymbolType::FileName && wanted_lines.last() != Some(&line) {
+                        wanted_lines.push(line);
+                    }
                 }
             }
         } else {
@@ -2161,6 +2209,7 @@ impl SearchEngine {
                         is_src_lib,
                         is_test_path,
                         dependency_boost,
+                        top.floor(),
                     );
                     if !top.admits(score) {
                         return true;
@@ -2324,6 +2373,7 @@ impl SearchEngine {
                                     is_src_lib,
                                     is_test_path,
                                     dependency_boost,
+                                    top.floor(),
                                 );
                                 if !top.admits(score) {
                                     return true;
@@ -2903,7 +2953,7 @@ impl SearchEngine {
 
                 let sym_slice = maps.line_slice(line_num);
                 let is_symbol_def = maps.is_definition_in_slice(sym_slice, line);
-                let score = calculate_score_inline(
+                let score = calculate_score_inline_bounded(
                     line,
                     (match_start, match_end),
                     original_query,
@@ -2912,6 +2962,7 @@ impl SearchEngine {
                     is_src_lib,
                     is_test_path,
                     dependency_boost,
+                    top.floor(),
                 );
                 if !top.admits(score) {
                     return true;
@@ -2972,7 +3023,7 @@ impl SearchEngine {
                                 .get_or_insert_with(|| self.path_signals_for(doc_id, &file.path));
                             let sym_slice = maps.line_slice(line_num);
                             let is_symbol_def = maps.is_definition_in_slice(sym_slice, line);
-                            let score = calculate_score_inline(
+                            let score = calculate_score_inline_bounded(
                                 line,
                                 (match_start, match_end),
                                 original_query,
@@ -2981,6 +3032,7 @@ impl SearchEngine {
                                 is_src_lib,
                                 is_test_path,
                                 dependency_boost,
+                                top.floor(),
                             );
                             if !top.admits(score) {
                                 return true;

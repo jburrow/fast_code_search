@@ -93,10 +93,17 @@ pub fn remove_stale_temp_files(path: &Path) -> (usize, u64) {
 }
 
 /// One posting list to save: bytes already in the saved form (copied
-/// from the mapped index file without decoding), or a bitmap.
+/// from the mapped index file without decoding), an inline small list of
+/// 0..=3 sorted unique doc IDs, or a bitmap.
 pub enum Posting<'a> {
     Bytes(&'a [u8]),
     List(std::borrow::Cow<'a, RoaringBitmap>),
+    /// 0..=3 sorted unique doc IDs stored inline (serialized directly into
+    /// standard Roaring format without allocating a `RoaringBitmap`).
+    Inline {
+        ids: [u32; 3],
+        len: u8,
+    },
 }
 
 impl Posting<'_> {
@@ -104,6 +111,23 @@ impl Posting<'_> {
         match self {
             Posting::Bytes(b) => b.len(),
             Posting::List(bm) => bm.serialized_size(),
+            Posting::Inline { ids, len } => {
+                let n = *len as usize;
+                if n == 0 {
+                    return 8;
+                }
+                let mut containers = 1usize;
+                let mut prev_hi = (ids[0] >> 16) as u16;
+                for &id in &ids[1..n] {
+                    let hi = (id >> 16) as u16;
+                    if hi != prev_hi {
+                        containers += 1;
+                        prev_hi = hi;
+                    }
+                }
+                // COOKIE_NO_RUN (4) + size (4) + descriptions (4*c) + offsets (4*c) + values (2*n)
+                8 + 8 * containers + 2 * n
+            }
         }
     }
 
@@ -111,6 +135,46 @@ impl Posting<'_> {
         match self {
             Posting::Bytes(b) => w.write_all(b),
             Posting::List(bm) => bm.serialize_into(w),
+            Posting::Inline { ids, len } => {
+                const COOKIE_NO_RUN: u32 = 12346;
+                let n = *len as usize;
+                let mut buf = [0u8; 40];
+                buf[0..4].copy_from_slice(&COOKIE_NO_RUN.to_le_bytes());
+                if n == 0 {
+                    return w.write_all(&buf[..8]);
+                }
+                let mut keys = [0u16; 3];
+                let mut counts = [0u16; 3];
+                let mut c = 0usize;
+                for &id in &ids[..n] {
+                    let hi = (id >> 16) as u16;
+                    if c > 0 && keys[c - 1] == hi {
+                        counts[c - 1] += 1;
+                    } else {
+                        keys[c] = hi;
+                        counts[c] = 1;
+                        c += 1;
+                    }
+                }
+                buf[4..8].copy_from_slice(&(c as u32).to_le_bytes());
+                let mut pos = 8usize;
+                for i in 0..c {
+                    buf[pos..pos + 2].copy_from_slice(&keys[i].to_le_bytes());
+                    buf[pos + 2..pos + 4].copy_from_slice(&(counts[i] - 1).to_le_bytes());
+                    pos += 4;
+                }
+                let mut data_off = (8 + 8 * c) as u32;
+                for &cnt in &counts[..c] {
+                    buf[pos..pos + 4].copy_from_slice(&data_off.to_le_bytes());
+                    pos += 4;
+                    data_off += 2 * u32::from(cnt);
+                }
+                for &id in &ids[..n] {
+                    buf[pos..pos + 2].copy_from_slice(&(id as u16).to_le_bytes());
+                    pos += 2;
+                }
+                w.write_all(&buf[..pos])
+            }
         }
     }
 }
@@ -305,6 +369,17 @@ impl PersistedTrigramIndex {
         serialized_unchanged_after_update(self.bitmap_bytes(e), void_groups, heap)
     }
 
+    /// Same as [`Self::list_unchanged_after_update`] for sorted unique doc IDs
+    /// stored inline without a `RoaringBitmap`.
+    pub(crate) fn list_unchanged_after_update_ids(
+        &self,
+        e: &DirEntry,
+        void_groups: &[(u16, Vec<u16>)],
+        heap_ids: &[u32],
+    ) -> Option<bool> {
+        serialized_unchanged_after_update_ids(self.bitmap_bytes(e), void_groups, heap_ids)
+    }
+
     /// Bytes of posting lists in the mapping (what the page cache may
     /// hold of them).
     pub fn mapped_bytes(&self) -> u64 {
@@ -461,14 +536,25 @@ fn array_or_bitmap_is_disjoint(body: &[u8], card: usize, lows: &[u16]) -> bool {
     if lows[lows.len() - 1] < first || lows[0] > last {
         return true;
     }
+    if n == 1 {
+        return if lows.len() <= 8 {
+            !lows.contains(&first)
+        } else {
+            lows.binary_search(&first).is_err()
+        };
+    }
     if n <= 16 {
         let mut a = 0usize;
         let mut b = 0usize;
-        while a < n && b < lows.len() {
-            let va = word(a);
+        let mut va = first;
+        while b < lows.len() {
             let vb = lows[b];
             if va < vb {
                 a += 1;
+                if a >= n {
+                    break;
+                }
+                va = word(a);
             } else if va > vb {
                 b += 1;
             } else {
@@ -480,6 +566,9 @@ fn array_or_bitmap_is_disjoint(body: &[u8], card: usize, lows: &[u16]) -> bool {
     if lows.len() * 8 < n {
         let mut alo = 0usize;
         for &low in lows {
+            if low < first {
+                continue;
+            }
             if low > last {
                 break;
             }
@@ -745,6 +834,29 @@ pub(crate) fn serialized_unchanged_after_update(
     if heap.len() > MAX_STACK_HEAP {
         return None;
     }
+    let mut ids = [0u32; 64];
+    let mut n = 0usize;
+    for id in heap {
+        ids[n] = id;
+        n += 1;
+    }
+    serialized_unchanged_after_update_ids(bytes, void_groups, &ids[..n])
+}
+
+/// Check whether `(B \ V) ∪ H == B` directly on serialized Roaring bitmap bytes `B`,
+/// where `V` is sorted `(high, sorted lows)` groups and `H` is a sorted unique
+/// slice of `<= 64` document IDs.
+pub(crate) fn serialized_unchanged_after_update_ids(
+    bytes: &[u8],
+    void_groups: &[(u16, Vec<u16>)],
+    heap_ids: &[u32],
+) -> Option<bool> {
+    if heap_ids.is_empty() {
+        return serialized_is_disjoint_grouped(bytes, void_groups);
+    }
+    if heap_ids.len() > 64 {
+        return None;
+    }
 
     const COOKIE_NO_RUN: u32 = 12346;
     const COOKIE_RUN: u32 = 12347;
@@ -765,7 +877,7 @@ pub(crate) fn serialized_unchanged_after_update(
         return None;
     };
     if size == 0 {
-        // `heap` is non-empty so `H ⊄ ∅`.
+        // `heap_ids` is non-empty so `H ⊄ ∅`.
         return Some(false);
     }
     let descriptions = header_end;
@@ -783,14 +895,14 @@ pub(crate) fn serialized_unchanged_after_update(
         })
     };
 
-    let mut h_iter = heap.iter().peekable();
+    let mut hi_pos = 0usize;
     let mut h_buf = [0u16; 64];
     let mut vi = 0usize;
     let mut search_lo = 0usize;
 
-    while vi < void_groups.len() || h_iter.peek().is_some() {
+    while vi < void_groups.len() || hi_pos < heap_ids.len() {
         let v_hi = void_groups.get(vi).map(|(h, _)| *h);
-        let h_hi = h_iter.peek().map(|&id| (id >> 16) as u16);
+        let h_hi = heap_ids.get(hi_pos).map(|&id| (id >> 16) as u16);
         let hi = match (v_hi, h_hi) {
             (Some(a), Some(b)) => a.min(b),
             (Some(a), None) => a,
@@ -807,13 +919,14 @@ pub(crate) fn serialized_unchanged_after_update(
         };
 
         let mut h_len = 0usize;
-        while let Some(&id) = h_iter.peek() {
+        while hi_pos < heap_ids.len() {
+            let id = heap_ids[hi_pos];
             if (id >> 16) as u16 != hi {
                 break;
             }
             h_buf[h_len] = id as u16;
             h_len += 1;
-            h_iter.next();
+            hi_pos += 1;
         }
         let h_lows = &h_buf[..h_len];
         if v_lows.is_empty() && h_lows.is_empty() {
@@ -2629,6 +2742,48 @@ mod stat_error_tests {
                 super::serialized_unchanged_after_update(&bytes, &[], &big_heap),
                 None
             );
+        }
+    }
+
+    #[test]
+    fn posting_inline_matches_roaring_serialization() {
+        let cases: &[&[u32]] = &[
+            &[],
+            &[0],
+            &[42],
+            &[65_535],
+            &[65_536],
+            &[1, 500],
+            &[5, 65_536],
+            &[1, 100, 65_535],
+            &[1, 100, 65_536],
+            &[1, 65_536, 65_537],
+            &[1, 65_536, 131_072 + 9],
+        ];
+        for &ids in cases {
+            let mut bm = RoaringBitmap::new();
+            for &id in ids {
+                bm.insert(id);
+            }
+            let mut expected = Vec::new();
+            bm.serialize_into(&mut expected).unwrap();
+
+            let mut arr = [0u32; 3];
+            arr[..ids.len()].copy_from_slice(ids);
+            let posting = super::Posting::Inline {
+                ids: arr,
+                len: ids.len() as u8,
+            };
+            assert_eq!(
+                posting.serialized_size(),
+                expected.len(),
+                "serialized_size mismatch for {ids:?}"
+            );
+            let mut got = Vec::new();
+            posting.write_to(&mut got).unwrap();
+            assert_eq!(got, expected, "wire bytes mismatch for {ids:?}");
+            let decoded = RoaringBitmap::deserialize_from(&got[..]).unwrap();
+            assert_eq!(decoded, bm);
         }
     }
 }
