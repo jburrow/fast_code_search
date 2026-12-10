@@ -8,6 +8,7 @@ mod python_locals;
 mod rs_fast;
 mod scope;
 pub mod store;
+mod ts_fast;
 
 pub use extractor::{ImportStatement, Span, Symbol, SymbolExtractor, SymbolType};
 pub use scope::parents;

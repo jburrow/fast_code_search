@@ -667,6 +667,12 @@ impl SymbolExtractor {
             if let Some((symbols, _, _)) = super::js_fast::extract_js_source(source, false) {
                 return Ok(symbols);
             }
+        } else if matches!(self.extension.as_str(), "ts" | "mts" | "cts" | "tsx") {
+            let is_jsx = self.extension == "tsx";
+            if let Some((symbols, _, _)) = super::ts_fast::extract_ts_source(source, is_jsx, false)
+            {
+                return Ok(symbols);
+            }
         }
         let language = match self.language {
             Some(lang) => lang,
@@ -1410,6 +1416,12 @@ impl SymbolExtractor {
             if let Some((_, imports, _)) = super::js_fast::extract_js_source(source, true) {
                 return Ok(imports);
             }
+        } else if matches!(self.extension.as_str(), "ts" | "mts" | "cts" | "tsx") {
+            let is_jsx = self.extension == "tsx";
+            if let Some((_, imports, _)) = super::ts_fast::extract_ts_source(source, is_jsx, false)
+            {
+                return Ok(imports);
+            }
         }
         let language = match self.language {
             Some(lang) => lang,
@@ -1466,6 +1478,11 @@ impl SymbolExtractor {
             }
         } else if matches!(self.extension.as_str(), "js" | "mjs" | "cjs") {
             if let Some(res) = super::js_fast::extract_js_source(source, true) {
+                return Ok(res);
+            }
+        } else if matches!(self.extension.as_str(), "ts" | "mts" | "cts" | "tsx") {
+            let is_jsx = self.extension == "tsx";
+            if let Some(res) = super::ts_fast::extract_ts_source(source, is_jsx, true) {
                 return Ok(res);
             }
         }

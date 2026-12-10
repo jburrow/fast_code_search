@@ -1,6 +1,7 @@
-//! The single-pass Rust and Python extractors (`rs_fast`, `py_fast`) against
-//! the tree-sitter path they replace, over real code. Run by the ripgrep
-//! backtest workflow on its pinned corpora:
+//! The single-pass Rust, Python, JavaScript and TypeScript extractors
+//! (`rs_fast`, `py_fast`, `js_fast`, `ts_fast`) against the tree-sitter path
+//! they replace, over real code. Run by the ripgrep backtest workflow on its
+//! pinned corpora:
 //!
 //! ```bash
 //! FCS_PARITY_CORPUS=bench-corpus/tokio:bench-corpus/django \
@@ -36,7 +37,18 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         } else if ft.is_file()
             && matches!(
                 p.extension().and_then(|s| s.to_str()),
-                Some("rs" | "py" | "pyi" | "pyw" | "js" | "mjs" | "cjs")
+                Some(
+                    "rs" | "py"
+                        | "pyi"
+                        | "pyw"
+                        | "js"
+                        | "mjs"
+                        | "cjs"
+                        | "ts"
+                        | "mts"
+                        | "cts"
+                        | "tsx"
+                )
             )
         {
             out.push(p);
@@ -59,7 +71,7 @@ fn fast_extractors_lose_no_definitions() {
         walk(Path::new(root), &mut files);
     }
     files.sort();
-    assert!(!files.is_empty(), "no .rs/.py/.js files under {roots}");
+    assert!(!files.is_empty(), "no .rs/.py/.js/.ts files under {roots}");
     let (mut fast, mut fallback) = (0usize, 0usize);
     let mut failures = Vec::new();
     for f in &files {
@@ -70,14 +82,16 @@ fn fast_extractors_lose_no_definitions() {
         let res = match ext {
             "rs" => super::rs_fast::extract_rust_source(&src, true),
             "js" | "mjs" | "cjs" => super::js_fast::extract_js_source(&src, true),
+            "ts" | "mts" | "cts" => super::ts_fast::extract_ts_source(&src, false, true),
+            "tsx" => super::ts_fast::extract_ts_source(&src, true, true),
             _ => super::py_fast::extract_python_source(&src, true),
         };
-        let Some((fast_syms, _, _)) = res else {
+        let Some((fast_syms, fast_imps, _)) = res else {
             fallback += 1;
             continue;
         };
         fast += 1;
-        let (ts_syms, _, _) = SymbolExtractor::new(f)
+        let (ts_syms, ts_imps, _) = SymbolExtractor::new(f)
             .extract_all_with_refs_tree_sitter(&src)
             .expect("tree-sitter extraction");
         let have = keys(&fast_syms);
@@ -92,7 +106,16 @@ fn fast_extractors_lose_no_definitions() {
             })
             .collect();
         if !lost.is_empty() {
-            failures.push(format!("{display}: {lost:?}"));
+            failures.push(format!("{display}: lost defs {lost:?}"));
+        }
+        if matches!(ext, "ts" | "mts" | "cts" | "tsx" | "js" | "mjs" | "cjs") {
+            let have_imps: BTreeSet<&str> = fast_imps.iter().map(|i| i.path.as_str()).collect();
+            let want_imps: BTreeSet<&str> = ts_imps.iter().map(|i| i.path.as_str()).collect();
+            if have_imps != want_imps {
+                failures.push(format!(
+                    "{display}: import diff fast={have_imps:?} ts={want_imps:?}"
+                ));
+            }
         }
     }
     eprintln!(
