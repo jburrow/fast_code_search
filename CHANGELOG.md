@@ -12,9 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Speed. Indexing, updates and almost every search are much faster than in
 0.24.0, with the same results: the ripgrep backtest, the symbol and
 reference oracles and the parser parity check all match. On 302,000 files
-(Linux, LLVM, Rust, Kubernetes) a full build takes about a third less time
-and text search about half; on tokio + Django a build is ten times faster.
-Memory after a build is about 3–5% higher.
+(Linux, LLVM, Rust, Kubernetes) a full build takes about a sixth less time
+and text search about half; on tokio + Django a build is seven times
+faster. Memory after a build is 2–8% higher.
 
 **Upgrading:** no config change and no index rebuild. Indexes saved by
 0.24.0 load as they are. Symbols in Rust, Python, JavaScript and TypeScript
@@ -24,19 +24,18 @@ delete the index file to re-read every file at once.
 ### Changed
 
 - **Faster indexing, updates and search.** Same-machine A/B against
-  0.24.0 (`scripts/bench/ab.sh`, one 4 vCPU machine, median of 3 rounds on
-  302,000 files and 5 on tokio + Django):
+  0.24.0 (`scripts/bench/ab.sh`, one 4 vCPU machine, median of 3 rounds):
 
   | | 302,000 files | tokio + Django |
   |---|---|---|
-  | Full build | -36% (140 s → 90 s) | -90% (2.6 s → 0.26 s) |
-  | Save / load the index | -32% / -18% | -26% / -29% |
-  | Text search | -41% to -57% | -53% to -79% |
-  | Regex search | -38% to -81% | -54% to -87% |
-  | Symbol search | about -30% (see below) | -39% to -72% |
-  | Reference search | -60% | -55% |
-  | Updating one changed file | -27% | -97% |
-  | Memory after a build | +3% | +5% |
+  | Full build | -17% (112 s → 94 s) | -86% (2.2 s → 0.3 s) |
+  | Save / load the index | -34% / -16% | -28% / -7% |
+  | Text search | -48% to -57% | -44% to -77% |
+  | Regex search | -48% to -81% | -52% to -87% |
+  | Symbol search | -6% to -15% | -43% to -75% |
+  | Reference search | -60% | -57% |
+  | Updating one changed file | -25% | -97% |
+  | Memory after a build | +2% | +8% |
 
   Where the time went:
   - **Own parsers for Rust, Python, JavaScript and TypeScript.** These
@@ -58,9 +57,6 @@ delete the index file to re-read every file at once.
     results through the plain code paths.
   - **Updating one file** changes only that file's entries in place.
 
-  The symbol-search figure at 302,000 files is from 14 queries on one
-  loaded index, alternating the two versions: the A/B above ran before a
-  fix to a late change that had made symbol search slower at that size.
   The memory rise is memory the allocator keeps after the parallel merge,
   not more data: the index's own size went down.
 - Rust references now include the type in `Type::new()`, `Item::default()`
