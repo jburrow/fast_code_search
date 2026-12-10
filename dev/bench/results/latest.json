@@ -1,18 +1,18 @@
 {
  "schema": 1,
- "generated_at": "2026-12-10T21:45:23Z",
- "commit": "62237a41a25cb680ed0c866f5a4ef18fa947e344",
- "run_url": "https://github.com/jburrow/fast_code_search/actions/runs/48652941456",
+ "generated_at": "2026-12-10T22:44:55Z",
+ "commit": "8a679910efd9020910d52d3485bff9325d23a11b",
+ "run_url": "https://github.com/jburrow/fast_code_search/actions/runs/48663911217",
  "corpus": {
   "build": {
-   "build_ns": 312354951,
-   "discovery_ns": 92706761,
-   "files_per_second": 20066.914194678477,
+   "build_ns": 254887755,
+   "discovery_ns": 50641684,
+   "files_per_second": 24591.216631807205,
    "index_bytes": 25075766,
-   "load_ns": 43128801,
-   "rss_after_bytes": 128847872,
-   "rss_before_bytes": 13672448,
-   "save_ns": 39339671
+   "load_ns": 35731765,
+   "rss_after_bytes": 131817472,
+   "rss_before_bytes": 13889536,
+   "save_ns": 110261485
   },
   "corpus": {
    "bytes": 41382284,
@@ -30,15 +30,15 @@
   "machine": {
    "arch": "x86_64",
    "ci": true,
-   "cpu_model": "AMD EPYC 7763 64-Core Processor",
-   "fast_code_search": "0.24.0",
-   "git_sha": "62237a41a2",
+   "cpu_model": "Intel(R) Xeon(R) 6973P-C",
+   "fast_code_search": "0.25.0",
+   "git_sha": "8a679910ef",
    "logical_cpus": 4,
-   "mem_total_bytes": 16759431168,
+   "mem_total_bytes": 16758362112,
    "os": "Ubuntu 26.04.1 LTS",
-   "runner": "GitHub Actions 1000013831",
+   "runner": "GitHub Actions 1000013881",
    "rustc": "1.91",
-   "timestamp_utc": "2026-12-10T21:40:15Z"
+   "timestamp_utc": "2026-12-10T22:40:13Z"
   },
   "memory": {
    "mapped_postings_bytes": 0,
@@ -95,80 +95,80 @@
    {
     "detail": "50 results",
     "name": "text/common",
-    "p50_ns": 7709717,
-    "p95_ns": 8121951
+    "p50_ns": 5828898,
+    "p95_ns": 6938452
    },
    {
     "detail": "50 results",
     "name": "text/identifier",
-    "p50_ns": 2156717,
-    "p95_ns": 2482180
+    "p50_ns": 1630436,
+    "p95_ns": 1905194
    },
    {
     "detail": "0 results",
     "name": "text/no_match",
-    "p50_ns": 250,
-    "p95_ns": 641
+    "p50_ns": 306,
+    "p95_ns": 745
    },
    {
     "detail": "50 results",
     "name": "text/short",
-    "p50_ns": 3987429,
-    "p95_ns": 4164828
+    "p50_ns": 2806742,
+    "p95_ns": 3181551
    },
    {
     "detail": "50 results",
     "name": "text/full_rank",
-    "p50_ns": 7821404,
-    "p95_ns": 8422939
+    "p50_ns": 5753003,
+    "p95_ns": 6526390
    },
    {
     "detail": "50 results",
     "name": "text/filtered",
-    "p50_ns": 3599050,
-    "p95_ns": 4319848
+    "p50_ns": 2832653,
+    "p95_ns": 3035795
    },
    {
     "detail": "50 results",
     "name": "regex/literal",
-    "p50_ns": 2144314,
-    "p95_ns": 2302106
+    "p50_ns": 1777723,
+    "p95_ns": 2000688
    },
    {
     "detail": "50 results",
     "name": "regex/case_insensitive",
-    "p50_ns": 880464,
-    "p95_ns": 1008110
+    "p50_ns": 686464,
+    "p95_ns": 892397
    },
    {
     "detail": "50 results (budget)",
     "name": "regex/no_literal",
-    "p50_ns": 11190283,
-    "p95_ns": 11670483
+    "p50_ns": 8372755,
+    "p95_ns": 9185301
    },
    {
     "detail": "50 results",
     "name": "symbol/exact",
-    "p50_ns": 542276,
-    "p95_ns": 828417
+    "p50_ns": 451330,
+    "p95_ns": 595576
    },
    {
     "detail": "50 results",
     "name": "symbol/prefix",
-    "p50_ns": 868833,
-    "p95_ns": 980759
+    "p50_ns": 709588,
+    "p95_ns": 1037723
    },
    {
     "detail": "50 results",
     "name": "symbol/references",
-    "p50_ns": 614410,
-    "p95_ns": 722951
+    "p50_ns": 492290,
+    "p95_ns": 593621
    },
    {
     "detail": "20 files",
     "name": "incremental/modify_file",
-    "p50_ns": 140400,
-    "p95_ns": 633936
+    "p50_ns": 94023,
+    "p95_ns": 551585
    }
   ],
   "schema": 1
@@ -510,7 +510,7 @@
  "comparison": {
   "schema": 1,
   "machine": {
-   "cpu_model": "AMD EPYC 7763 64-Core Processor",
+   "cpu_model": "Intel(R) Xeon(R) 6973P-C",
    "logical_cpus": 4
   },
   "tree": "tokio+django",
@@ -526,64 +526,64 @@
     "label": "common word",
     "query": "return",
     "kind": "literal",
-    "ripgrep_ms": 84.519,
-    "ugrep_ms": 77.4729,
-    "fcs_client_ms": 17.9971,
-    "fcs_engine_ms": 11.151863
+    "ripgrep_ms": 51.7131,
+    "ugrep_ms": 52.9089,
+    "fcs_client_ms": 18.363,
+    "fcs_engine_ms": 10.923507
    },
    {
     "label": "identifier",
     "query": "Config",
     "kind": "literal",
-    "ripgrep_ms": 58.4958,
-    "ugrep_ms": 81.7271,
-    "fcs_client_ms": 11.2429,
-    "fcs_engine_ms": 3.802931
+    "ripgrep_ms": 38.6021,
+    "ugrep_ms": 53.135,
+    "fcs_client_ms": 10.1191,
+    "fcs_engine_ms": 3.79691
    },
    {
     "label": "rare identifier",
     "query": "xq9zv_nothing_here",
     "kind": "literal",
-    "ripgrep_ms": 53.7969,
-    "ugrep_ms": 82.5601,
-    "fcs_client_ms": 7.64185,
-    "fcs_engine_ms": 0.016931
+    "ripgrep_ms": 37.3691,
+    "ugrep_ms": 58.636,
+    "fcs_client_ms": 7.00708,
+    "fcs_engine_ms": 0.028226
    },
    {
     "label": "two words",
     "query": "fn main",
     "kind": "literal",
-    "ripgrep_ms": 55.0051,
-    "ugrep_ms": 77.3999,
-    "fcs_client_ms": 8.9231,
-    "fcs_engine_ms": 1.165769
+    "ripgrep_ms": 36.3142,
+    "ugrep_ms": 58.293,
+    "fcs_client_ms": 8.20898,
+    "fcs_engine_ms": 1.093305
    },
    {
     "label": "regex with literal",
     "query": "fn\\s+\\w+\\(",
     "kind": "regex",
-    "ripgrep_ms": 61.3159,
-    "ugrep_ms": 182.009,
-    "fcs_client_ms": 13.0349,
-    "fcs_engine_ms": 5.924780999999999
+    "ripgrep_ms": 40.9238,
+    "ugrep_ms": 147.679,
+    "fcs_client_ms": 10.531,
+    "fcs_engine_ms": 3.3747949999999998
    },
    {
     "label": "regex, no literal",
     "query": "[a-z]+_[a-z]+_[a-z]+\\(",
     "kind": "regex",
-    "ripgrep_ms": 99.394,
-    "ugrep_ms": 97.135,
-    "fcs_client_ms": 21.3501,
-    "fcs_engine_ms": 16.037525
+    "ripgrep_ms": 51.75,
+    "ugrep_ms": 69.925,
+    "fcs_client_ms": 19.5911,
+    "fcs_engine_ms": 14.471881000000002
    },
    {
     "label": "case-insensitive",
     "query": "(?i)unwrap\\(",
     "kind": "regex",
-    "ripgrep_ms": 55.5771,
-    "ugrep_ms": 87.7561,
-    "fcs_client_ms": 9.5542,
-    "fcs_engine_ms": 1.7291100000000001
+    "ripgrep_ms": 37.7651,
+    "ugrep_ms": 55.959,
+    "fcs_client_ms": 9.36108,
+    "fcs_engine_ms": 1.560381
    }
   ]
  }
