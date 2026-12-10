@@ -5,6 +5,7 @@
 //! startup instant when loading a persisted index, and a million-file index
 //! holds no file content between requests.
 
+use crate::utils::{FastArcPath, FastPath};
 use anyhow::{Context, Result};
 use rustc_hash::FxHashMap;
 use std::borrow::Cow;
@@ -33,6 +34,10 @@ pub struct LazyMappedFile {
     /// Detected encoding name for diagnostics (`Some(None)` = natively UTF-8
     /// or not text; unset = not read yet).
     detected_encoding: OnceLock<Option<&'static str>>,
+    /// `(root_fd_index, rel_byte_offset)` into `LazyFileStore::root_fds` for
+    /// fast relative `openat` on Unix. `(u16::MAX, 0)` falls back to full path.
+    #[cfg(unix)]
+    root_rel: (u16, u16),
 }
 
 impl LazyMappedFile {
@@ -46,6 +51,8 @@ impl LazyMappedFile {
         Self {
             path,
             detected_encoding: OnceLock::new(),
+            #[cfg(unix)]
+            root_rel: (u16::MAX, 0),
         }
     }
 
@@ -78,33 +85,33 @@ impl LazyMappedFile {
     /// slice), returning the number of bytes read. Avoids `fstat` for files under
     /// 64 KiB by reading directly into the pre-sized buffer.
     fn read_into(&self, buf: &mut Vec<u8>) -> Result<usize> {
-        use std::io::Read;
-        const INITIAL_BUF: usize = 64 * 1024;
         let mut f = std::fs::File::open(&self.path)
             .with_context(|| format!("Failed to read {}", self.path.display()))?;
-        if buf.len() < INITIAL_BUF {
-            buf.resize(INITIAL_BUF, 0);
+        read_file_into(&mut f, &self.path, buf, None, 0)
+    }
+
+    /// Decode `slice` (already read from disk) as UTF-8 or transcoded text and
+    /// invoke `call`.
+    #[inline]
+    fn decode_and_call<R>(&self, slice: &[u8], call: impl FnOnce(&str) -> R) -> Result<R> {
+        // Fast path: pure ASCII is valid UTF-8 with no UTF-8 BOM (0xEF >= 0x80).
+        if is_ascii_fast(slice) {
+            // SAFETY: `is_ascii_fast` verified every byte is `< 0x80`, which is
+            // valid single-byte UTF-8.
+            return Ok(call(unsafe { std::str::from_utf8_unchecked(slice) }));
         }
-        let mut filled = 0usize;
-        loop {
-            if filled == buf.len() {
-                let target = f
-                    .metadata()
-                    .ok()
-                    .map(|m| (m.len() as usize).saturating_add(1))
-                    .filter(|&len| len > buf.len())
-                    .unwrap_or_else(|| buf.len().saturating_mul(2));
-                buf.resize(target, 0);
-            }
-            match f.read(&mut buf[filled..]) {
-                Ok(0) => return Ok(filled),
-                Ok(n) => filled += n,
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(e) => {
-                    return Err(e)
-                        .with_context(|| format!("Failed to read {}", self.path.display()));
+        match std::str::from_utf8(slice) {
+            Ok(s) => Ok(call(crate::utils::strip_utf8_bom(s))),
+            Err(_) => match crate::utils::transcode_to_utf8(slice) {
+                Ok(Some(result)) => {
+                    let _ = self.detected_encoding.set(Some(result.encoding_name));
+                    Ok(call(&result.content))
                 }
-            }
+                _ => {
+                    let _ = self.detected_encoding.set(None);
+                    anyhow::bail!("File is not valid text: {}", self.path.display())
+                }
+            },
         }
     }
 
@@ -120,25 +127,7 @@ impl LazyMappedFile {
         let mut f = Some(f);
         self.with_read_buf(|slice| {
             let call = f.take().expect("closure available");
-            // Fast path: pure ASCII is valid UTF-8 with no UTF-8 BOM (0xEF >= 0x80).
-            if is_ascii_fast(slice) {
-                // SAFETY: `is_ascii_fast` verified every byte is `< 0x80`, which is
-                // valid single-byte UTF-8.
-                return Ok(call(unsafe { std::str::from_utf8_unchecked(slice) }));
-            }
-            match std::str::from_utf8(slice) {
-                Ok(s) => Ok(call(crate::utils::strip_utf8_bom(s))),
-                Err(_) => match crate::utils::transcode_to_utf8(slice) {
-                    Ok(Some(result)) => {
-                        let _ = self.detected_encoding.set(Some(result.encoding_name));
-                        Ok(call(&result.content))
-                    }
-                    _ => {
-                        let _ = self.detected_encoding.set(None);
-                        anyhow::bail!("File is not valid text: {}", self.path.display())
-                    }
-                },
-            }
+            self.decode_and_call(slice, call)
         })
     }
 
@@ -164,54 +153,15 @@ impl LazyMappedFile {
                 }
             }
             let call = fallback.take().expect("closure available");
-            if is_ascii_fast(slice) {
-                // SAFETY: every byte is `< 0x80`.
-                return Ok(call(unsafe { std::str::from_utf8_unchecked(slice) }));
-            }
-            match std::str::from_utf8(slice) {
-                Ok(s) => Ok(call(crate::utils::strip_utf8_bom(s))),
-                Err(_) => match crate::utils::transcode_to_utf8(slice) {
-                    Ok(Some(result)) => {
-                        let _ = self.detected_encoding.set(Some(result.encoding_name));
-                        Ok(call(&result.content))
-                    }
-                    _ => {
-                        let _ = self.detected_encoding.set(None);
-                        anyhow::bail!("File is not valid text: {}", self.path.display())
-                    }
-                },
-            }
+            self.decode_and_call(slice, call)
         })
     }
 
     fn with_read_buf<R>(&self, f: impl FnOnce(&[u8]) -> Result<R>) -> Result<R> {
-        // Cap retained buffer capacity so one huge file does not pin megabytes
-        // forever on every worker thread.
-        const MAX_RETAINED_BUF: usize = 512 * 1024;
-        thread_local! {
-            static READ_BUF: std::cell::RefCell<Vec<u8>> =
-                std::cell::RefCell::new(vec![0u8; 64 * 1024]);
-        }
-        let mut f = Some(f);
-        let res: Result<Option<R>> = READ_BUF.with(|cell| {
-            let Ok(mut buf) = cell.try_borrow_mut() else {
-                return Ok(None);
-            };
-            let filled = self.read_into(&mut buf)?;
-            let out = (f.take().expect("closure available"))(&buf[..filled])?;
-            if buf.capacity() > MAX_RETAINED_BUF {
-                *buf = vec![0u8; 64 * 1024];
-            }
-            Ok(Some(out))
-        });
-        match res? {
-            Some(out) => Ok(out),
-            None => {
-                let mut owned = Vec::new();
-                let filled = self.read_into(&mut owned)?;
-                (f.take().expect("closure available"))(&owned[..filled])
-            }
-        }
+        with_tls_read_buf(|buf| {
+            let filled = self.read_into(buf)?;
+            f(&buf[..filled])
+        })
     }
 
     /// Get the detected encoding name, if the file was transcoded.
@@ -307,6 +257,122 @@ unsafe fn is_ascii_sse2(bytes: &[u8]) -> bool {
     bytes[i..].is_ascii()
 }
 
+/// Run `f` with a thread-local scratch buffer (capped at 512 KiB retained capacity
+/// so a huge file does not pin megabytes forever on every worker thread).
+fn with_tls_read_buf<R>(f: impl FnOnce(&mut Vec<u8>) -> Result<R>) -> Result<R> {
+    const MAX_RETAINED_BUF: usize = 512 * 1024;
+    thread_local! {
+        static READ_BUF: std::cell::RefCell<Vec<u8>> =
+            std::cell::RefCell::new(vec![0u8; 64 * 1024]);
+    }
+    let mut f = Some(f);
+    let res: Result<Option<R>> = READ_BUF.with(|cell| {
+        let Ok(mut buf) = cell.try_borrow_mut() else {
+            return Ok(None);
+        };
+        let out = (f.take().expect("closure available"))(&mut buf)?;
+        if buf.capacity() > MAX_RETAINED_BUF {
+            *buf = vec![0u8; 64 * 1024];
+        }
+        Ok(Some(out))
+    });
+    match res? {
+        Some(out) => Ok(out),
+        None => {
+            let mut owned = Vec::new();
+            (f.take().expect("closure available"))(&mut owned)
+        }
+    }
+}
+
+/// Read the remainder of `f` into `buf` starting at `initial_filled`, returning
+/// the total byte count. On Linux, when `expected_size` is provided and matches
+/// the bytes read into a strictly larger buffer, stops after a single `read()`
+/// syscall instead of issuing a second `read()` to observe `Ok(0)`.
+fn read_file_into(
+    f: &mut std::fs::File,
+    path: &Path,
+    buf: &mut Vec<u8>,
+    expected_size: Option<usize>,
+    initial_filled: usize,
+) -> Result<usize> {
+    use std::io::Read;
+    const INITIAL_BUF: usize = 64 * 1024;
+    const MAX_HINT_PREALLOC: usize = 2 * 1024 * 1024;
+    let want = expected_size
+        .filter(|&s| s <= MAX_HINT_PREALLOC)
+        .map_or(INITIAL_BUF, |s| s.saturating_add(1).max(INITIAL_BUF));
+    if buf.len() < want {
+        buf.resize(want, 0);
+    }
+    let mut filled = initial_filled;
+    loop {
+        if filled == buf.len() {
+            let target = f
+                .metadata()
+                .ok()
+                .map(|m| (m.len() as usize).saturating_add(1))
+                .filter(|&len| len > buf.len())
+                .unwrap_or_else(|| buf.len().saturating_mul(2));
+            buf.resize(target, 0);
+        }
+        match f.read(&mut buf[filled..]) {
+            Ok(0) => return Ok(filled),
+            Ok(n) => {
+                filled += n;
+                #[cfg(target_os = "linux")]
+                if let Some(exp) = expected_size {
+                    if filled == exp && exp > 0 && filled < buf.len() {
+                        return Ok(filled);
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => {
+                return Err(e).with_context(|| format!("Failed to read {}", path.display()));
+            }
+        }
+    }
+}
+
+/// Issue one `read()` (retrying `EINTR`) into `dst`, returning the bytes read.
+fn read_chunk_once(f: &mut std::fs::File, path: &Path, dst: &mut [u8]) -> Result<usize> {
+    use std::io::Read;
+    loop {
+        match f.read(dst) {
+            Ok(n) => return Ok(n),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e).with_context(|| format!("Failed to read {}", path.display())),
+        }
+    }
+}
+
+#[cfg(unix)]
+fn match_root_fd(path: &Path, roots: &[(PathBuf, std::os::fd::OwnedFd)]) -> (u16, u16) {
+    use std::os::unix::ffi::OsStrExt;
+    let pb = path.as_os_str().as_bytes();
+    for (idx, (root, _)) in roots.iter().enumerate() {
+        if idx >= u16::MAX as usize {
+            break;
+        }
+        let mut rb = root.as_os_str().as_bytes();
+        while rb.len() > 1 && rb[rb.len() - 1] == b'/' {
+            rb = &rb[..rb.len() - 1];
+        }
+        if rb.len() <= 1 {
+            continue;
+        }
+        if pb.len() > rb.len() + 1 && pb.starts_with(rb) && pb[rb.len()] == b'/' {
+            let rel_off = rb.len() + 1;
+            let rel = &pb[rel_off..];
+            if rel_off <= u16::MAX as usize && rel.len() < 512 && !rel.contains(&0) {
+                return (idx as u16, rel_off as u16);
+            }
+        }
+    }
+    (u16::MAX, 0)
+}
+
 /// Store of indexed files: paths are registered up front, content is read
 /// when it is needed (see [`LazyMappedFile`]). Registering is near instant
 /// even with millions of files.
@@ -315,7 +381,7 @@ pub struct LazyFileStore {
     files: Vec<LazyMappedFile>,
     /// Map from path to file ID. Keys share their allocation with the
     /// entry's `path`, so each path is stored once.
-    path_to_id: FxHashMap<Arc<Path>, u32>,
+    path_to_id: FxHashMap<FastArcPath, u32>,
     /// Live files by directory, so the watcher's "everything under this
     /// directory" and "the files in this directory" lookups cost the size of
     /// the answer rather than a scan of every indexed path (a scan per
@@ -325,6 +391,10 @@ pub struct LazyFileStore {
     /// Tombstoned slots are hidden from `get`/`get_path`/lookups and never
     /// reused, so existing file IDs stay stable. Typically tiny.
     tombstoned: std::collections::HashSet<u32>,
+    /// Open directory FDs for registered roots so search reads can use
+    /// `openat(root_fd, rel_path)` instead of walking absolute paths from `/`.
+    #[cfg(unix)]
+    root_fds: Vec<(PathBuf, std::os::fd::OwnedFd)>,
     /// Statistics: total bytes of content indexed (accumulated as files are added)
     total_content_bytes: AtomicU64,
 }
@@ -344,7 +414,7 @@ impl LazyFileStore {
                 .dirs
                 .nodes
                 .iter()
-                .map(|(k, n)| h::arc_path(k) + h::vec(&n.files) + h::vec(&n.subdirs))
+                .map(|(k, n)| h::arc_path(&k.0) + h::vec(&n.files) + h::vec(&n.subdirs))
                 .sum::<u64>();
         (files, dirs)
     }
@@ -355,20 +425,239 @@ impl LazyFileStore {
             path_to_id: FxHashMap::default(),
             dirs: DirIndex::default(),
             tombstoned: std::collections::HashSet::new(),
+            #[cfg(unix)]
+            root_fds: Vec::new(),
             total_content_bytes: AtomicU64::new(0),
+        }
+    }
+
+    /// Open a directory descriptor for a canonical indexed root so subsequent
+    /// file reads under `root` use relative `openat` instead of walking from `/`.
+    pub fn register_root(&mut self, root: &Path) {
+        #[cfg(unix)]
+        {
+            use std::ffi::CString;
+            use std::os::fd::{FromRawFd, OwnedFd};
+            use std::os::unix::ffi::OsStrExt;
+            if self.root_fds.iter().any(|(r, _)| r == root)
+                || self.root_fds.len() >= u16::MAX as usize
+            {
+                return;
+            }
+            let Ok(cpath) = CString::new(root.as_os_str().as_bytes()) else {
+                return;
+            };
+            // SAFETY: `cpath` is NUL-terminated; flags open a read-only directory FD.
+            let fd = unsafe {
+                libc::open(
+                    cpath.as_ptr(),
+                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+                )
+            };
+            if fd < 0 {
+                return;
+            }
+            // SAFETY: `fd >= 0` is a freshly opened owned file descriptor.
+            let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+            let root_idx = self.root_fds.len() as u16;
+            self.root_fds.push((root.to_path_buf(), owned));
+            // Bind any already-registered files (e.g. after `load_index`) to this root.
+            let mut rb = root.as_os_str().as_bytes();
+            while rb.len() > 1 && rb[rb.len() - 1] == b'/' {
+                rb = &rb[..rb.len() - 1];
+            }
+            if rb.len() > 1 && rb.len() < u16::MAX as usize {
+                let rel_off = (rb.len() + 1) as u16;
+                for f in &mut self.files {
+                    if f.root_rel.0 == u16::MAX {
+                        let pb = f.path.as_os_str().as_bytes();
+                        if pb.len() > rb.len() + 1 && pb.starts_with(rb) && pb[rb.len()] == b'/' {
+                            let rel = &pb[rb.len() + 1..];
+                            if rel.len() < 512 && !rel.contains(&0) {
+                                f.root_rel = (root_idx, rel_off);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = root;
+    }
+
+    /// Open `file` using a root directory FD via `openat` when available.
+    #[inline]
+    fn open_file(&self, file: &LazyMappedFile) -> Result<std::fs::File> {
+        #[cfg(unix)]
+        {
+            use std::mem::MaybeUninit;
+            use std::os::fd::{AsRawFd, FromRawFd};
+            use std::os::unix::ffi::OsStrExt;
+            let (root_idx, rel_off) = file.root_rel;
+            if root_idx != u16::MAX {
+                if let Some((_, dir_fd)) = self.root_fds.get(root_idx as usize) {
+                    let bytes = file.path.as_os_str().as_bytes();
+                    let rel = &bytes[rel_off as usize..];
+                    if !rel.is_empty() && rel.len() < 512 {
+                        let mut cbuf = MaybeUninit::<[u8; 512]>::uninit();
+                        let dst = cbuf.as_mut_ptr() as *mut u8;
+                        // SAFETY: `rel.len() < 512`; `root_rel` is only bound when `rel` has no
+                        // NUL bytes, so copying `rel` + trailing `0` forms a valid C string and
+                        // `dir_fd` is an open directory descriptor.
+                        let fd = unsafe {
+                            std::ptr::copy_nonoverlapping(rel.as_ptr(), dst, rel.len());
+                            *dst.add(rel.len()) = 0;
+                            libc::openat(
+                                dir_fd.as_raw_fd(),
+                                dst as *const libc::c_char,
+                                libc::O_RDONLY | libc::O_CLOEXEC,
+                            )
+                        };
+                        if fd >= 0 {
+                            // SAFETY: `fd` is a freshly opened owned file descriptor.
+                            return Ok(unsafe { std::fs::File::from_raw_fd(fd) });
+                        }
+                        let err = std::io::Error::last_os_error();
+                        if matches!(
+                            err.raw_os_error(),
+                            Some(libc::ENOENT | libc::EACCES | libc::EISDIR)
+                        ) {
+                            return Err(err).with_context(|| {
+                                format!("Failed to read {}", file.path.display())
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        std::fs::File::open(&file.path)
+            .with_context(|| format!("Failed to read {}", file.path.display()))
+    }
+
+    /// Read file `id` with an optional size hint (enabling Linux 1-read fast path
+    /// and Unix `openat` via root FD) and pass its UTF-8 text to `f`.
+    pub fn with_str_hint<R>(
+        &self,
+        id: u32,
+        expected_size: Option<usize>,
+        f: impl FnOnce(&str) -> R,
+    ) -> Result<R> {
+        let file = self
+            .get(id)
+            .ok_or_else(|| anyhow::anyhow!("File id {id} is not live"))?;
+        let mut handle = self.open_file(file)?;
+        let mut f = Some(f);
+        with_tls_read_buf(|buf| {
+            let filled = read_file_into(&mut handle, &file.path, buf, expected_size, 0)?;
+            let call = f.take().expect("closure available");
+            file.decode_and_call(&buf[..filled], call)
+        })
+    }
+
+    /// Read file `id` with an optional size hint, passing raw (BOM-stripped)
+    /// bytes to `fast` first and falling back to full UTF-8/transcode + `fallback`
+    /// if `fast` returns `None`.
+    pub fn with_utf8_or_raw_hint<R>(
+        &self,
+        id: u32,
+        expected_size: Option<usize>,
+        fast: impl FnOnce(&[u8]) -> Option<R>,
+        fallback: impl FnOnce(&str) -> R,
+    ) -> Result<R> {
+        let file = self
+            .get(id)
+            .ok_or_else(|| anyhow::anyhow!("File id {id} is not live"))?;
+        let mut handle = self.open_file(file)?;
+        let mut fast = Some(fast);
+        let mut fallback = Some(fallback);
+        with_tls_read_buf(|buf| {
+            let filled = read_file_into(&mut handle, &file.path, buf, expected_size, 0)?;
+            let slice = &buf[..filled];
+            let known_transcoded = file.detected_encoding.get().copied().flatten().is_some();
+            let utf16_bom = slice.starts_with(b"\xFF\xFE") || slice.starts_with(b"\xFE\xFF");
+            if !known_transcoded && !utf16_bom {
+                let raw = slice.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(slice);
+                if let Some(out) = (fast.take().expect("closure available"))(raw) {
+                    return Ok(out);
+                }
+            }
+            let call = fallback.take().expect("closure available");
+            file.decode_and_call(slice, call)
+        })
+    }
+
+    /// Read file `id` trying an initial `initial_chunk`-byte prefix first when
+    /// the file is expected to be larger than `initial_chunk`. `fast(raw, is_complete)`
+    /// is invoked on the prefix with `is_complete = false`; if it returns `None`,
+    /// the rest of the already-open handle is read and `fast(full_raw, true)` (or
+    /// `fallback` on non-UTF-8) is invoked.
+    pub fn with_partial_bytes_hint<R>(
+        &self,
+        id: u32,
+        expected_size: Option<usize>,
+        initial_chunk: usize,
+        mut fast: impl FnMut(&[u8], bool) -> Option<R>,
+        fallback: impl FnOnce(&str) -> R,
+    ) -> Result<R> {
+        let file = self
+            .get(id)
+            .ok_or_else(|| anyhow::anyhow!("File id {id} is not live"))?;
+        let mut handle = self.open_file(file)?;
+        let mut fallback = Some(fallback);
+        with_tls_read_buf(|buf| {
+            let known_transcoded = file.detected_encoding.get().copied().flatten().is_some();
+            let mut filled = 0usize;
+            if !known_transcoded && expected_size.is_some_and(|s| s > initial_chunk) {
+                if buf.len() < initial_chunk {
+                    buf.resize(initial_chunk.max(64 * 1024), 0);
+                }
+                let n = read_chunk_once(&mut handle, &file.path, &mut buf[..initial_chunk])?;
+                filled = n;
+                let prefix = &buf[..filled];
+                let utf16_bom = prefix.starts_with(b"\xFF\xFE") || prefix.starts_with(b"\xFE\xFF");
+                if !utf16_bom {
+                    let raw = prefix.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(prefix);
+                    if let Some(out) = fast(raw, false) {
+                        return Ok(out);
+                    }
+                }
+            }
+            let total = read_file_into(&mut handle, &file.path, buf, expected_size, filled)?;
+            let slice = &buf[..total];
+            let utf16_bom = slice.starts_with(b"\xFF\xFE") || slice.starts_with(b"\xFE\xFF");
+            if !known_transcoded && !utf16_bom {
+                let raw = slice.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(slice);
+                if let Some(out) = fast(raw, true) {
+                    return Ok(out);
+                }
+            }
+            let call = fallback.take().expect("closure available");
+            file.decode_and_call(slice, call)
+        })
+    }
+
+    fn make_entry(&self, shared: Arc<Path>) -> LazyMappedFile {
+        #[cfg(unix)]
+        let root_rel = match_root_fd(&shared, &self.root_fds);
+        LazyMappedFile {
+            path: shared,
+            detected_encoding: OnceLock::new(),
+            #[cfg(unix)]
+            root_rel,
         }
     }
 
     /// Register a file path and return its ID (does not read the file).
     pub fn register_file(&mut self, path: impl AsRef<Path>) -> u32 {
         let path = path.as_ref();
-        if let Some(&existing_id) = self.path_to_id.get(path) {
+        if let Some(&existing_id) = self.path_to_id.get(FastPath::new(path)) {
             return existing_id;
         }
         let shared: Arc<Path> = Arc::from(path);
         let id = self.files.len() as u32;
         self.link(shared.clone(), id);
-        self.files.push(LazyMappedFile::from_shared(shared));
+        let entry = self.make_entry(shared);
+        self.files.push(entry);
         id
     }
 
@@ -398,7 +687,7 @@ impl LazyFileStore {
         };
 
         // Check if already indexed
-        if let Some(&existing_id) = self.path_to_id.get(canonical.as_path()) {
+        if let Some(&existing_id) = self.path_to_id.get(FastPath::new(canonical.as_path())) {
             return Ok(existing_id);
         }
         let size = std::fs::metadata(path)
@@ -411,13 +700,14 @@ impl LazyFileStore {
     /// computed on a worker thread outside the engine write lock). Avoids
     /// repeating `canonicalize()` and `metadata()` syscalls sequentially.
     pub fn add_canonical_file(&mut self, canonical: PathBuf, size: u64) -> u32 {
-        if let Some(&existing_id) = self.path_to_id.get(canonical.as_path()) {
+        if let Some(&existing_id) = self.path_to_id.get(FastPath::new(canonical.as_path())) {
             return existing_id;
         }
         let shared: Arc<Path> = Arc::from(canonical);
         let id = self.files.len() as u32;
         self.link(shared.clone(), id);
-        self.files.push(LazyMappedFile::from_shared(shared));
+        let entry = self.make_entry(shared);
+        self.files.push(entry);
         self.total_content_bytes.fetch_add(size, Ordering::Relaxed);
         id
     }
@@ -441,7 +731,7 @@ impl LazyFileStore {
     /// Returns true if `dir` is already present in the canonical directory index.
     #[inline]
     pub fn has_dir(&self, dir: &Path) -> bool {
-        self.dirs.nodes.contains_key(dir)
+        self.dirs.nodes.contains_key(FastPath::new(dir))
     }
 
     /// Tombstone a file id: hide it from `get`/`get_path`/lookups and remove it
@@ -450,8 +740,8 @@ impl LazyFileStore {
     pub fn remove_file_by_id(&mut self, id: u32) {
         if let Some(f) = self.files.get_mut(id as usize) {
             let p = f.path.clone();
-            if self.path_to_id.get(&*p) == Some(&id) {
-                self.path_to_id.remove(&*p);
+            if self.path_to_id.get(FastPath::new(&p)) == Some(&id) {
+                self.path_to_id.remove(FastPath::new(&p));
                 self.dirs.remove(&p, id);
             }
             *f = LazyMappedFile::from_shared(p);
@@ -464,9 +754,9 @@ impl LazyFileStore {
     /// preserved. Un-tombstones the id if it had been removed. Returns false
     /// if `id` is out of range.
     pub fn refresh_file_by_id(&mut self, id: u32) -> bool {
-        if let Some(f) = self.files.get_mut(id as usize) {
-            let p = f.path.clone();
-            *f = LazyMappedFile::from_shared(p.clone());
+        if let Some(p) = self.files.get(id as usize).map(|f| f.path.clone()) {
+            let entry = self.make_entry(p.clone());
+            self.files[id as usize] = entry;
             // Ensure the path remains resolvable and the id is live again.
             self.link(p, id);
             self.tombstoned.remove(&id);
@@ -529,7 +819,7 @@ impl LazyFileStore {
 
     /// Find a file ID by exact path match (O(1)).
     pub fn find_by_exact_path(&self, path: &Path) -> Option<u32> {
-        self.path_to_id.get(path).copied()
+        self.path_to_id.get(FastPath::new(path)).copied()
     }
 
     /// Find a file ID whose stored path ends with the given suffix (O(n)).
@@ -567,7 +857,7 @@ impl LazyFileStore {
     pub fn ids_under(&self, prefix: &Path) -> Vec<u32> {
         let mut ids = self.dirs.ids_under(prefix);
         // `prefix` itself may be a file (component-wise `starts_with`).
-        ids.extend(self.path_to_id.get(prefix));
+        ids.extend(self.path_to_id.get(FastPath::new(prefix)));
         ids
     }
 
@@ -586,7 +876,7 @@ impl LazyFileStore {
 
     /// Point `path` at `id` in the path map and the directory index.
     fn link(&mut self, path: Arc<Path>, id: u32) {
-        match self.path_to_id.insert(path.clone(), id) {
+        match self.path_to_id.insert(FastArcPath(path.clone()), id) {
             Some(old) if old == id => {}
             Some(old) => {
                 self.dirs.remove(&path, old);
@@ -619,7 +909,7 @@ impl LazyFileStore {
     pub fn check_consistency(&self, out: &mut Vec<(&'static str, String)>) {
         for id in self.live_ids() {
             let path = &self.files[id as usize].path;
-            match self.path_to_id.get(&**path) {
+            match self.path_to_id.get(FastPath::new(path)) {
                 Some(&found) if found == id => {}
                 found => out.push((
                     "path_map",
@@ -685,7 +975,7 @@ impl LazyFileStore {
 /// so a subtree is walked without visiting unrelated paths.
 #[derive(Default)]
 struct DirIndex {
-    nodes: FxHashMap<Arc<Path>, DirNode>,
+    nodes: FxHashMap<FastArcPath, DirNode>,
 }
 
 #[derive(Default)]
@@ -699,13 +989,13 @@ impl DirIndex {
         let Some(parent) = path.parent() else {
             return;
         };
-        if let Some(node) = self.nodes.get_mut(parent) {
+        if let Some(node) = self.nodes.get_mut(FastPath::new(parent)) {
             node.files.push(id);
             return;
         }
         let parent: Arc<Path> = Arc::from(parent);
         self.nodes.insert(
-            parent.clone(),
+            FastArcPath(parent.clone()),
             DirNode {
                 files: vec![id],
                 subdirs: Vec::new(),
@@ -715,13 +1005,13 @@ impl DirIndex {
         // are new as well.
         let mut child = parent;
         while let Some(up) = child.parent() {
-            if let Some(node) = self.nodes.get_mut(up) {
+            if let Some(node) = self.nodes.get_mut(FastPath::new(up)) {
                 node.subdirs.push(child);
                 return;
             }
             let up: Arc<Path> = Arc::from(up);
             self.nodes.insert(
-                up.clone(),
+                FastArcPath(up.clone()),
                 DirNode {
                     files: Vec::new(),
                     subdirs: vec![child],
@@ -735,7 +1025,7 @@ impl DirIndex {
         let Some(parent) = path.parent() else {
             return;
         };
-        let Some(node) = self.nodes.get_mut(parent) else {
+        let Some(node) = self.nodes.get_mut(FastPath::new(parent)) else {
             return;
         };
         if let Some(pos) = node.files.iter().position(|&f| f == id) {
@@ -744,15 +1034,15 @@ impl DirIndex {
         // Drop directories left empty, so renamed-away trees don't linger.
         let mut dir: Arc<Path> = Arc::from(parent);
         loop {
-            match self.nodes.get(&*dir) {
+            match self.nodes.get(FastPath::new(&dir)) {
                 Some(n) if n.files.is_empty() && n.subdirs.is_empty() => {}
                 _ => return,
             }
-            self.nodes.remove(&*dir);
+            self.nodes.remove(FastPath::new(&dir));
             let Some(up) = dir.parent() else {
                 return;
             };
-            let Some(node) = self.nodes.get_mut(up) else {
+            let Some(node) = self.nodes.get_mut(FastPath::new(up)) else {
                 return;
             };
             node.subdirs.retain(|d| **d != *dir);
@@ -761,22 +1051,32 @@ impl DirIndex {
     }
 
     fn subdirs_of(&self, dir: &Path) -> &[Arc<Path>] {
-        self.nodes.get(dir).map(|n| &n.subdirs[..]).unwrap_or(&[])
+        self.nodes
+            .get(FastPath::new(dir))
+            .map(|n| &n.subdirs[..])
+            .unwrap_or(&[])
     }
 
     fn files_in(&self, dir: &Path) -> &[u32] {
-        self.nodes.get(dir).map(|n| &n.files[..]).unwrap_or(&[])
+        self.nodes
+            .get(FastPath::new(dir))
+            .map(|n| &n.files[..])
+            .unwrap_or(&[])
     }
 
     fn ids_under(&self, dir: &Path) -> Vec<u32> {
         let mut out = Vec::new();
-        let Some(root) = self.nodes.get(dir) else {
+        let Some(root) = self.nodes.get(FastPath::new(dir)) else {
             return out;
         };
         let mut stack = vec![root];
         while let Some(node) = stack.pop() {
             out.extend_from_slice(&node.files);
-            stack.extend(node.subdirs.iter().filter_map(|d| self.nodes.get(&**d)));
+            stack.extend(
+                node.subdirs
+                    .iter()
+                    .filter_map(|d| self.nodes.get(FastPath::new(d))),
+            );
         }
         out
     }

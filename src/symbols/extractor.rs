@@ -310,10 +310,32 @@ pub struct SymbolExtractor {
 /// pass the structural pre-check can still be quadratic.
 const PARSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// Route tree-sitter's C allocations through mimalloc (already linked via
+/// `libmimalloc-sys`) instead of glibc malloc/free, avoiding cross-thread
+/// arena contention and letting `mi_collect` reclaim parse memory.
+pub(crate) fn init_ts_allocator() {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        // SAFETY: Called once before any `tree_sitter::Parser` is created;
+        // `mi_malloc`/`mi_calloc`/`mi_realloc`/`mi_free` match C stdlib signatures.
+        unsafe {
+            tree_sitter::ffi::ts_set_allocator(
+                Some(libmimalloc_sys::mi_malloc),
+                Some(libmimalloc_sys::mi_calloc),
+                Some(libmimalloc_sys::mi_realloc),
+                Some(libmimalloc_sys::mi_free),
+            );
+        }
+    });
+}
+
 thread_local! {
     /// One parser per worker thread, re-targeted with `set_language` instead
     /// of being allocated per file.
-    static PARSER: std::cell::RefCell<Parser> = std::cell::RefCell::new(Parser::new());
+    static PARSER: std::cell::RefCell<Parser> = {
+        init_ts_allocator();
+        std::cell::RefCell::new(Parser::new())
+    };
 }
 
 /// Parse `source` with the thread's parser under [`PARSE_TIMEOUT`].
@@ -322,6 +344,7 @@ fn parse_with_reused_parser(
     language: LanguageFn,
     source: &str,
 ) -> Result<Option<tree_sitter::Tree>> {
+    init_ts_allocator();
     PARSER.with(|cell| {
         let mut parser = cell.borrow_mut();
         parser.set_language(&language.into())?;
@@ -655,6 +678,15 @@ impl SymbolExtractor {
     }
 
     pub fn extract(&self, source: &str) -> Result<Vec<Symbol>> {
+        if self.extension == "rs" {
+            if let Some((symbols, _, _)) = super::rs_fast::extract_rust_source(source, false) {
+                return Ok(symbols);
+            }
+        } else if matches!(self.extension.as_str(), "py" | "pyi" | "pyw") {
+            if let Some((symbols, _, _)) = super::py_fast::extract_python_source(source, false) {
+                return Ok(symbols);
+            }
+        }
         let language = match self.language {
             Some(lang) => lang,
             None => return Ok(Vec::new()), // No symbols for unknown languages
@@ -1385,6 +1417,15 @@ impl SymbolExtractor {
 
     /// Extract import statements from source code
     pub fn extract_imports(&self, source: &str) -> Result<Vec<ImportStatement>> {
+        if self.extension == "rs" {
+            if let Some((_, imports, _)) = super::rs_fast::extract_rust_source(source, true) {
+                return Ok(imports);
+            }
+        } else if matches!(self.extension.as_str(), "py" | "pyi" | "pyw") {
+            if let Some((_, imports, _)) = super::py_fast::extract_python_source(source, true) {
+                return Ok(imports);
+            }
+        }
         let language = match self.language {
             Some(lang) => lang,
             None => return Ok(Vec::new()),
@@ -1427,6 +1468,23 @@ impl SymbolExtractor {
     /// the grammar's tags query reports, from the same single parse.
     #[allow(clippy::type_complexity)]
     pub fn extract_all_with_refs(
+        &self,
+        source: &str,
+    ) -> Result<(Vec<Symbol>, Vec<ImportStatement>, Vec<SymbolRef>)> {
+        if self.extension == "rs" {
+            if let Some(res) = super::rs_fast::extract_rust_source(source, true) {
+                return Ok(res);
+            }
+        } else if matches!(self.extension.as_str(), "py" | "pyi" | "pyw") {
+            if let Some(res) = super::py_fast::extract_python_source(source, true) {
+                return Ok(res);
+            }
+        }
+        self.extract_all_with_refs_tree_sitter(source)
+    }
+
+    #[allow(clippy::type_complexity)]
+    pub(super) fn extract_all_with_refs_tree_sitter(
         &self,
         source: &str,
     ) -> Result<(Vec<Symbol>, Vec<ImportStatement>, Vec<SymbolRef>)> {

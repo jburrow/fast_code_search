@@ -92,6 +92,7 @@ pub fn definitions(path: &str, src: &str) -> Vec<Def> {
     let Some(lang) = language(path) else {
         return Vec::new();
     };
+    crate::symbols::extractor::init_ts_allocator();
     let mut parser = tree_sitter::Parser::new();
     if parser.set_language(&lang).is_err() {
         return Vec::new();

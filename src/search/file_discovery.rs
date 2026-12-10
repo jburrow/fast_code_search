@@ -206,11 +206,12 @@ pub struct EligibilityProbe {
     /// 61k files through [`is_gitignored`] alone stat'ed every ancestor's
     /// `.git`, `.gitignore` and `.ignore` per file (about 15 s on reload);
     /// with the chain cached per directory a file costs one map lookup.
-    ignore_chains: Arc<std::sync::RwLock<rustc_hash::FxHashMap<PathBuf, Arc<IgnoreChain>>>>,
+    ignore_chains:
+        Arc<std::sync::RwLock<rustc_hash::FxHashMap<crate::utils::FastPathBuf, Arc<IgnoreChain>>>>,
 
     /// Whether each folder is ignored, as a walk decides it (an ignored
     /// folder is never entered), cached per folder like `ignore_chains`.
-    dirs_ignored: Arc<std::sync::RwLock<rustc_hash::FxHashMap<PathBuf, bool>>>,
+    dirs_ignored: Arc<std::sync::RwLock<rustc_hash::FxHashMap<crate::utils::FastPathBuf, bool>>>,
 }
 
 impl EligibilityProbe {
@@ -283,7 +284,7 @@ impl EligibilityProbe {
             return false;
         };
         if let Ok(map) = self.dirs_ignored.read() {
-            if let Some(&ignored) = map.get(dir) {
+            if let Some(&ignored) = map.get(crate::utils::FastPath::new(dir)) {
                 return ignored;
             }
         }
@@ -297,7 +298,7 @@ impl EligibilityProbe {
             self.decides(dir, true)
         };
         if let Ok(mut map) = self.dirs_ignored.write() {
-            map.insert(dir.to_path_buf(), ignored);
+            map.insert(crate::utils::FastPathBuf(dir.to_path_buf()), ignored);
         }
         ignored
     }
@@ -310,23 +311,24 @@ impl EligibilityProbe {
     /// once.
     fn ignore_chain(&self, dir: &Path) -> Arc<IgnoreChain> {
         if let Ok(map) = self.ignore_chains.read() {
-            if let Some(chain) = map.get(dir) {
+            if let Some(chain) = map.get(crate::utils::FastPath::new(dir)) {
                 return chain.clone();
             }
         }
+        let (dir_ignores, has_git) = ignores_and_git_for_dir(dir);
         let mut chain = IgnoreChain::default();
-        chain.dirs.extend(ignores_for_dir(dir));
+        chain.dirs.extend(dir_ignores);
         let parent = dir.parent().map(|p| self.ignore_chain(p));
         if let Some(parent) = &parent {
             chain.dirs.extend(parent.dirs.iter().cloned());
         }
         chain.global = match parent {
-            Some(parent) if !dir.join(".git").exists() => parent.global.clone(),
+            Some(parent) if !has_git => parent.global.clone(),
             _ => global_gitignore_for_repo(dir),
         };
         let chain = Arc::new(chain);
         if let Ok(mut map) = self.ignore_chains.write() {
-            map.insert(dir.to_path_buf(), chain.clone());
+            map.insert(crate::utils::FastPathBuf(dir.to_path_buf()), chain.clone());
         }
         chain
     }
@@ -546,22 +548,29 @@ impl EligibilityProbe {
     /// Check if a path matches any exclude pattern.
     fn is_excluded(&self, path: &Path) -> bool {
         let path_str = path.to_string_lossy();
-        // Use forward slashes so patterns authored on any OS work uniformly.
-        let normalized = path_str.replace('\\', "/");
-        // PathFilter::matches() returns true when the path is *not* excluded by
-        // any exclude pattern (i.e. the file should be kept).  We negate it here
-        // to satisfy the `is_excluded` contract expected by the call-site.
-        !self.compiled.exclude_filter.matches(&normalized)
+        // PathFilter::matches() normalizes backslashes lazily when needed and
+        // returns true when the path is *not* excluded; negate for `is_excluded`.
+        !self.compiled.exclude_filter.matches(&path_str)
     }
 
     /// Check if a file has a binary extension.
     fn has_binary_ext(&self, path: &Path) -> bool {
-        if let Some(ext) = path.extension() {
-            let ext = ext.to_string_lossy().to_lowercase();
-            self.compiled.binary_extensions.contains(&ext)
-        } else {
-            false
+        let Some(ext) = path.extension() else {
+            return false;
+        };
+        if let Some(s) = ext.to_str() {
+            if s.is_ascii() && s.len() <= 16 {
+                let mut buf = [0u8; 16];
+                for (dst, &b) in buf.iter_mut().zip(s.as_bytes()) {
+                    *dst = b.to_ascii_lowercase();
+                }
+                // SAFETY: lowercasing ASCII bytes preserves valid UTF-8.
+                let lower = unsafe { std::str::from_utf8_unchecked(&buf[..s.len()]) };
+                return self.compiled.binary_extensions.contains(lower);
+            }
         }
+        let ext = ext.to_string_lossy().to_lowercase();
+        self.compiled.binary_extensions.contains(&ext)
     }
 
     /// Check if a file exceeds the size limit.
@@ -776,10 +785,61 @@ type IgnoreKey = [Option<(std::time::SystemTime, u64)>; 4];
 /// them: `.rgignore` over `.ignore` over `.gitignore` over
 /// `.git/info/exclude` (and git's own `.gitignore` over `info/exclude`).
 const IGNORE_FILES: [&str; 4] = [".rgignore", ".ignore", ".gitignore", ".git/info/exclude"];
-type IgnoreCache = std::collections::HashMap<PathBuf, (IgnoreKey, Arc<DirIgnores>)>;
+struct DirIgnoreEntry {
+    dir_mtime: Option<std::time::SystemTime>,
+    has_git: bool,
+    key: IgnoreKey,
+    ignores: Option<Arc<DirIgnores>>,
+}
+
+type IgnoreCache = rustc_hash::FxHashMap<crate::utils::FastPathBuf, DirIgnoreEntry>;
 static IGNORE_CACHE: OnceLock<Mutex<IgnoreCache>> = OnceLock::new();
 
-fn ignores_for_dir(dir: &Path) -> Option<Arc<DirIgnores>> {
+fn ignores_and_git_for_dir(dir: &Path) -> (Option<Arc<DirIgnores>>, bool) {
+    let dir_mtime = std::fs::metadata(dir).ok().and_then(|m| m.modified().ok());
+    // Skip directory-mtime shortcut for brand-new directories (< 2s old) so
+    // same-tick creations of `.gitignore` in tests are never missed.
+    let dir_mtime_trustworthy = dir_mtime
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age >= std::time::Duration::from_secs(2));
+
+    let cache = IGNORE_CACHE.get_or_init(|| Mutex::new(IgnoreCache::default()));
+    if dir_mtime_trustworthy {
+        let cached = cache.lock().ok().and_then(|guard| {
+            guard.get(crate::utils::FastPath::new(dir)).and_then(|e| {
+                if e.dir_mtime == dir_mtime {
+                    Some((e.has_git, e.key, e.ignores.clone()))
+                } else {
+                    None
+                }
+            })
+        });
+        if let Some((has_git, prev_key, prev_ignores)) = cached {
+            if prev_ignores.is_none() {
+                // Directory mtime unchanged and no ignore files existed before:
+                // no new ignore file could have been created here.
+                return (None, has_git);
+            }
+            // Only re-stat the ignore files that actually exist in this dir.
+            let mut still_valid = true;
+            for (k, prev_meta) in prev_key.iter().enumerate() {
+                if let Some(prev) = prev_meta {
+                    let cur = std::fs::metadata(dir.join(IGNORE_FILES[k]))
+                        .ok()
+                        .filter(|m| m.is_file())
+                        .and_then(|m| Some((m.modified().ok()?, m.len())));
+                    if cur != Some(*prev) {
+                        still_valid = false;
+                        break;
+                    }
+                }
+            }
+            if still_valid {
+                return (prev_ignores, has_git);
+            }
+        }
+    }
+
     // A repository root's `.git/info/exclude` applies like a `.gitignore`
     // there, as the initial walk (`git_exclude`) and git itself apply it:
     // without it the watcher indexed an excluded file once it changed, and
@@ -790,28 +850,39 @@ fn ignores_for_dir(dir: &Path) -> Option<Arc<DirIgnores>> {
             .filter(|m| m.is_file())
             .and_then(|m| Some((m.modified().ok()?, m.len())))
     });
-    if key.iter().all(Option::is_none) {
-        return None;
-    }
-    let cache = IGNORE_CACHE.get_or_init(|| Mutex::new(IgnoreCache::new()));
-    if let Ok(guard) = cache.lock() {
-        if let Some((k, gi)) = guard.get(dir) {
-            if *k == key {
-                return Some(gi.clone());
-            }
-        }
-    }
-    let gi: Arc<DirIgnores> = Arc::new(std::array::from_fn(|k| {
-        key[k].and_then(|_| {
-            let mut builder = ignore::gitignore::GitignoreBuilder::new(dir);
-            builder.add(dir.join(IGNORE_FILES[k]));
-            builder.build().ok()
-        })
-    }));
+    let has_git = dir.join(".git").exists();
+    let ignores = if key.iter().all(Option::is_none) {
+        None
+    } else {
+        // Reuse existing compiled matchers if file keys match even when dir mtime moved.
+        let reused = cache.lock().ok().and_then(|guard| {
+            guard
+                .get(crate::utils::FastPath::new(dir))
+                .filter(|e| e.key == key)
+                .and_then(|e| e.ignores.clone())
+        });
+        Some(reused.unwrap_or_else(|| {
+            Arc::new(std::array::from_fn(|k| {
+                key[k].and_then(|_| {
+                    let mut builder = ignore::gitignore::GitignoreBuilder::new(dir);
+                    builder.add(dir.join(IGNORE_FILES[k]));
+                    builder.build().ok()
+                })
+            }))
+        }))
+    };
     if let Ok(mut guard) = cache.lock() {
-        guard.insert(dir.to_path_buf(), (key, gi.clone()));
+        guard.insert(
+            crate::utils::FastPathBuf(dir.to_path_buf()),
+            DirIgnoreEntry {
+                dir_mtime,
+                has_git,
+                key,
+                ignores: ignores.clone(),
+            },
+        );
     }
-    Some(gi)
+    (ignores, has_git)
 }
 
 /// Convenience function to discover files from paths with exclude patterns.

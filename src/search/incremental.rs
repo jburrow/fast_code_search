@@ -47,6 +47,9 @@ pub struct ChangePlan {
     pub(crate) remove: Vec<u32>,
     /// Files to read and (re)index.
     pub(crate) index: Vec<PathBuf>,
+    /// Parallel to `index`: true when the path is already registered verbatim
+    /// in `engine.file_store`, so parsing can skip `canonicalize()`.
+    pub(crate) canonical_known: Vec<bool>,
 }
 
 impl ChangePlan {
@@ -144,10 +147,11 @@ pub fn plan_changes(
     let plan_one = |path: &PathBuf| {
         crate::diagnostics::capture::watcher_progress(1);
         let mut part = ChangePlan::default();
-        let is_dir = path.is_dir();
+        let meta = std::fs::metadata(path).ok();
+        let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
         match ops[path] {
             Op::Delete => part.remove.extend(path_ids(engine, path)),
-            Op::Modify => plan_path(engine, path, is_dir, config, &probe, &mut part),
+            Op::Modify => plan_path(engine, path, meta.as_ref(), config, &probe, &mut part),
         }
         let dir = if is_dir {
             Some(path.clone())
@@ -168,6 +172,7 @@ pub fn plan_changes(
     for (part, dir) in parts {
         plan.remove.extend(part.remove);
         plan.index.extend(part.index);
+        plan.canonical_known.extend(part.canonical_known);
         if let Some(dir) = dir {
             if seen_dirs.insert(dir.clone()) {
                 dirs.push(dir);
@@ -202,17 +207,25 @@ pub fn parse_planned_checked(
     parser: crate::search::engine::FileParser,
     plan: &ChangePlan,
 ) -> (ParsedFiles, Vec<(PathBuf, std::io::Error)>) {
-    let parse_one = |p: &PathBuf| {
+    let parse_one = |idx: usize| {
+        let p = &plan.index[idx];
+        let known_canon = plan.canonical_known.get(idx).copied().unwrap_or(false);
         crate::diagnostics::capture::watcher_progress(1);
-        (p.clone(), parser.parse_checked(p))
+        (
+            p.clone(),
+            parser.parse_checked_with_canonical(p, known_canon),
+        )
     };
     let results: Vec<(
         PathBuf,
         std::io::Result<Option<crate::search::PreIndexedFile>>,
     )> = if plan.index.len() <= 1 {
-        plan.index.iter().map(parse_one).collect()
+        (0..plan.index.len()).map(parse_one).collect()
     } else {
-        plan.index.par_iter().map(parse_one).collect()
+        (0..plan.index.len())
+            .into_par_iter()
+            .map(parse_one)
+            .collect()
     };
     let mut parsed = Vec::with_capacity(results.len());
     let mut unreadable = Vec::new();
@@ -277,25 +290,31 @@ fn path_ids(engine: &SearchEngine, path: &Path) -> Vec<u32> {
 fn plan_path(
     engine: &SearchEngine,
     path: &Path,
-    is_dir: bool,
+    meta: Option<&std::fs::Metadata>,
     config: &IndexerConfig,
     probe: &EligibilityProbe,
     plan: &mut ChangePlan,
 ) {
-    if is_dir {
-        return reconcile_dir(engine, path, config, probe, plan);
-    }
-    if !path.is_file() {
+    let Some(meta) = meta else {
         // Vanished between the event and now; treat as a delete.
         plan.remove.extend(path_ids(engine, path));
         return;
+    };
+    if meta.is_dir() {
+        return reconcile_dir(engine, path, config, probe, plan);
     }
-    if config.is_file_excluded(path) || !probe.is_eligible_path(path, None) {
+    if !meta.is_file() {
+        // Not a regular file (symlink/fifo/vanished); treat as a delete.
+        plan.remove.extend(path_ids(engine, path));
+        return;
+    }
+    if config.is_file_excluded(path) || !probe.is_eligible_path(path, Some(meta.len())) {
         // A file that is not eligible (wrong extension, excluded) but was
         // previously indexed must be dropped rather than refreshed.
         plan.remove.extend(engine.find_file_id_exact(path));
         return;
     }
+    plan.canonical_known.push(engine.is_registered_exact(path));
     plan.index.push(path.to_path_buf());
 }
 
@@ -331,10 +350,14 @@ fn reconcile_dir(
             Some(id) => {
                 keep.insert(id);
                 if !engine.is_unchanged_on_disk(id, &file) {
+                    plan.canonical_known.push(engine.is_registered_exact(&file));
                     plan.index.push(file);
                 }
             }
-            None => plan.index.push(file),
+            None => {
+                plan.canonical_known.push(false);
+                plan.index.push(file);
+            }
         }
     }
     plan.remove.extend(

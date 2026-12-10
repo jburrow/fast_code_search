@@ -130,12 +130,15 @@ pub fn get_binary_extensions() -> HashSet<&'static str> {
 
 /// Check if a file should be skipped based on its extension.
 pub fn has_binary_extension(path: &Path) -> bool {
-    if let Some(ext) = path.extension() {
-        let ext = ext.to_string_lossy().to_lowercase();
-        BINARY_EXTENSIONS.contains(&ext.as_str())
-    } else {
-        false
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    if ext.len() > 8 {
+        return false;
     }
+    BINARY_EXTENSIONS
+        .iter()
+        .any(|&b| ext.eq_ignore_ascii_case(b))
 }
 
 /// Check if content appears to be binary: a NUL byte in its first 8 KB.
@@ -649,5 +652,302 @@ impl SystemLimits {
             max_fds = ?self.max_fds,
             "System resource limits"
         );
+    }
+}
+
+/// Fast-hashing wrapper around [`std::path::Path`] that avoids `Path::components()`
+/// on clean Unix paths while preserving exact `Path` equality semantics.
+///
+/// `std::path::Path`'s `Hash` iterates `Path::components()` on every lookup,
+/// which accounted for ~20% of `index_load` instructions across `LazyFileStore`
+/// and `DependencyIndex` maps.
+#[repr(transparent)]
+#[derive(Debug)]
+pub struct FastPath(std::path::Path);
+
+impl FastPath {
+    #[inline]
+    pub fn new(p: &std::path::Path) -> &Self {
+        // SAFETY: `FastPath` is `#[repr(transparent)]` over `std::path::Path`.
+        unsafe { &*(p as *const std::path::Path as *const Self) }
+    }
+
+    #[inline]
+    pub fn as_path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+#[cfg(unix)]
+#[inline]
+fn is_clean_unix_path(bytes: &[u8]) -> bool {
+    let len = bytes.len();
+    if len == 0 {
+        return true;
+    }
+    if len > 1 && bytes[len - 1] == b'/' {
+        return false;
+    }
+    const LO: u64 = 0x0101_0101_0101_0101;
+    const HI: u64 = 0x8080_8080_8080_8080;
+    const SLASH: u64 = 0x2f2f_2f2f_2f2f_2f2f;
+    const DOT: u64 = 0x2e2e_2e2e_2e2e_2e2e;
+    let ptr = bytes.as_ptr();
+    let mut i = 0usize;
+    while i + 9 <= len {
+        // SAFETY: `i + 9 <= len`, so 8-byte unaligned loads at `i` and `i + 1` stay in bounds.
+        let w0 = unsafe { (ptr.add(i) as *const u64).read_unaligned() };
+        let x0 = w0 ^ SLASH;
+        let eq_slash0 = x0.wrapping_sub(LO) & !x0 & HI;
+        if eq_slash0 != 0 {
+            let w1 = unsafe { (ptr.add(i + 1) as *const u64).read_unaligned() };
+            let x1 = w1 ^ SLASH;
+            let eq_slash1 = x1.wrapping_sub(LO) & !x1 & HI;
+            let d1 = w1 ^ DOT;
+            let eq_dot1 = d1.wrapping_sub(LO) & !d1 & HI;
+            if (eq_slash0 & (eq_slash1 | eq_dot1)) != 0 {
+                return is_clean_unix_path_scalar(bytes, i);
+            }
+        }
+        i += 8;
+    }
+    is_clean_unix_path_scalar(bytes, i)
+}
+
+#[cfg(unix)]
+#[inline]
+fn is_clean_unix_path_scalar(bytes: &[u8], mut i: usize) -> bool {
+    let len = bytes.len();
+    while i < len {
+        if bytes[i] == b'/' {
+            let next = i + 1;
+            if next < len {
+                let b = bytes[next];
+                if b == b'/' || (b == b'.' && (next + 1 == len || bytes[next + 1] == b'/')) {
+                    return false;
+                }
+            }
+        }
+        i += 1;
+    }
+    true
+}
+
+#[cfg(unix)]
+#[cold]
+fn hash_unclean_unix_path<H: std::hash::Hasher>(path: &std::path::Path, state: &mut H) {
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Component;
+    let mut norm = Vec::with_capacity(path.as_os_str().len());
+    let mut need_sep = false;
+    for comp in path.components() {
+        match comp {
+            Component::RootDir => {
+                norm.push(b'/');
+                need_sep = false;
+            }
+            Component::CurDir => {
+                if need_sep {
+                    norm.push(b'/');
+                }
+                norm.push(b'.');
+                need_sep = true;
+            }
+            Component::ParentDir => {
+                if need_sep {
+                    norm.push(b'/');
+                }
+                norm.extend_from_slice(b"..");
+                need_sep = true;
+            }
+            Component::Normal(s) => {
+                if need_sep {
+                    norm.push(b'/');
+                }
+                norm.extend_from_slice(s.as_bytes());
+                need_sep = true;
+            }
+            Component::Prefix(_) => {}
+        }
+    }
+    state.write(&norm);
+}
+
+impl PartialEq for FastPath {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let a = self.0.as_os_str().as_bytes();
+            let b = other.0.as_os_str().as_bytes();
+            if a == b {
+                return true;
+            }
+            if is_clean_unix_path(a) && is_clean_unix_path(b) {
+                return false;
+            }
+        }
+        self.0 == other.0
+    }
+}
+
+impl Eq for FastPath {}
+
+impl std::hash::Hash for FastPath {
+    #[inline]
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let bytes = self.0.as_os_str().as_bytes();
+            if is_clean_unix_path(bytes) {
+                state.write(bytes);
+            } else {
+                hash_unclean_unix_path(&self.0, state);
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            self.0.hash(state);
+        }
+    }
+}
+
+/// Owned `Arc<Path>` key that hashes and compares via [`FastPath`].
+#[derive(Debug, Clone)]
+pub struct FastArcPath(pub std::sync::Arc<std::path::Path>);
+
+impl FastArcPath {
+    #[inline]
+    pub fn as_path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl std::ops::Deref for FastArcPath {
+    type Target = std::path::Path;
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::borrow::Borrow<FastPath> for FastArcPath {
+    #[inline]
+    fn borrow(&self) -> &FastPath {
+        FastPath::new(&self.0)
+    }
+}
+
+impl PartialEq for FastArcPath {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        FastPath::new(&self.0) == FastPath::new(&other.0)
+    }
+}
+
+impl Eq for FastArcPath {}
+
+impl std::hash::Hash for FastArcPath {
+    #[inline]
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        FastPath::new(&self.0).hash(state);
+    }
+}
+
+/// Owned `PathBuf` key that hashes and compares via [`FastPath`].
+#[derive(Debug, Clone)]
+pub struct FastPathBuf(pub std::path::PathBuf);
+
+impl std::ops::Deref for FastPathBuf {
+    type Target = std::path::Path;
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::borrow::Borrow<FastPath> for FastPathBuf {
+    #[inline]
+    fn borrow(&self) -> &FastPath {
+        FastPath::new(&self.0)
+    }
+}
+
+impl PartialEq for FastPathBuf {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        FastPath::new(&self.0) == FastPath::new(&other.0)
+    }
+}
+
+impl Eq for FastPathBuf {}
+
+impl std::hash::Hash for FastPathBuf {
+    #[inline]
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        FastPath::new(&self.0).hash(state);
+    }
+}
+
+#[cfg(test)]
+mod fast_path_tests {
+    use super::*;
+    use std::hash::{Hash, Hasher};
+    use std::path::Path;
+
+    fn hash_fast(p: &Path) -> u64 {
+        let mut h = rustc_hash::FxHasher::default();
+        FastPath::new(p).hash(&mut h);
+        h.finish()
+    }
+
+    #[test]
+    fn fast_path_eq_and_hash_agree_with_std_path() {
+        let cases = [
+            "",
+            "/",
+            "//",
+            "///",
+            ".",
+            "./",
+            "./.",
+            "./a",
+            "./a/",
+            "././a",
+            "a",
+            "a/",
+            "a/.",
+            "a//b",
+            "a/b",
+            "a/./b",
+            "/a/b",
+            "//a/b",
+            "/a//b/",
+            "/a/./b",
+            "/./a/b",
+            "a/..",
+            "a/..//",
+            "../a",
+            "/a/..",
+            "/a/b/c.rs",
+        ];
+        for &a in &cases {
+            for &b in &cases {
+                let pa = Path::new(a);
+                let pb = Path::new(b);
+                let std_eq = pa == pb;
+                let fast_eq = FastPath::new(pa) == FastPath::new(pb);
+                assert_eq!(std_eq, fast_eq, "eq mismatch for {a:?} vs {b:?}");
+                if std_eq {
+                    assert_eq!(
+                        hash_fast(pa),
+                        hash_fast(pb),
+                        "hash mismatch for equal paths {a:?} vs {b:?}"
+                    );
+                }
+            }
+        }
     }
 }

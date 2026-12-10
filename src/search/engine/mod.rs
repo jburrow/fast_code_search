@@ -693,6 +693,18 @@ impl RawMatch {
     }
 }
 
+/// Borrowed hit retained inside [`TopHits`] until the document's top `cap`
+/// hits are finalized, avoiding `String` allocations (`truncate_around_match`)
+/// and `char_column` work for hits that get evicted by [`TopHits::compact`].
+pub(super) struct PendingHit<'a> {
+    pub(super) line_number: usize,
+    pub(super) line: &'a str,
+    pub(super) match_start: usize,
+    pub(super) match_end: usize,
+    pub(super) score: f64,
+    pub(super) is_symbol: bool,
+}
+
 /// One document's hits, keeping its best `cap` by score rather than its
 /// first `cap` in file order. A file with more hits than the cap used to
 /// contribute its earliest lines, so page 1 showed a busy file's weakest
@@ -702,14 +714,14 @@ impl RawMatch {
 /// sorted and cut back to the cap, and from then on a hit is only built
 /// when it beats the weakest one kept. Ties go to the earlier line, as in
 /// the final ordering.
-pub(super) struct TopHits {
+pub(super) struct TopHits<'a> {
     cap: usize,
-    items: Vec<RawMatch>,
+    items: Vec<PendingHit<'a>>,
     /// Score a new hit must beat once the buffer has been cut.
     floor: Option<f64>,
 }
 
-impl TopHits {
+impl<'a> TopHits<'a> {
     pub(super) fn new(cap: usize) -> Self {
         Self {
             cap: cap.max(1),
@@ -725,7 +737,7 @@ impl TopHits {
     }
 
     #[inline]
-    pub(super) fn push(&mut self, m: RawMatch) {
+    pub(super) fn push(&mut self, m: PendingHit<'a>) {
         self.items.push(m);
         if self.items.len() >= self.cap.saturating_mul(2) {
             self.compact();
@@ -733,7 +745,12 @@ impl TopHits {
     }
 
     fn compact(&mut self) {
-        sort_doc_hits(&mut self.items);
+        self.items.sort_unstable_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.line_number.cmp(&b.line_number))
+        });
         self.items.truncate(self.cap);
         self.floor = self.items.last().map(|m| m.score);
     }
@@ -741,13 +758,33 @@ impl TopHits {
     /// The kept hits; marks the run capped and truncates to `cap` when the
     /// document overflowed. Non-overflowing files skip sorting here because
     /// `sort_and_page` only sorts files that reach the returned page.
-    pub(super) fn finish(mut self, run: &QueryRun) -> Vec<RawMatch> {
+    pub(super) fn finish(mut self, run: &QueryRun, dependency_count: u32) -> Vec<RawMatch> {
         let overflowed = self.floor.is_some() || self.items.len() > self.cap;
         if overflowed {
             run.mark_capped();
             self.compact();
         }
         self.items
+            .into_iter()
+            .map(|h| {
+                let truncated = truncate_around_match(h.line, h.match_start, h.match_end);
+                RawMatch {
+                    line_number: h.line_number,
+                    content: truncated.content,
+                    match_start: truncated.match_start,
+                    match_end: truncated.match_end,
+                    content_truncated: truncated.was_truncated,
+                    line_match_start: h.match_start,
+                    line_match_end: h.match_end,
+                    match_column: char_column(h.line, h.match_start),
+                    score: h.score,
+                    is_symbol: h.is_symbol,
+                    is_reference: false,
+                    reference_kind: None,
+                    dependency_count,
+                }
+            })
+            .collect()
     }
 }
 
@@ -890,7 +927,16 @@ impl PartialIndexedFile {
         transcode_non_utf8: bool,
         max_file_size: u64,
     ) -> std::io::Result<Option<(Self, bool)>> {
-        match Self::process_inner(path, transcode_non_utf8, max_file_size) {
+        Self::process_checked_with_canonical(path, transcode_non_utf8, max_file_size, false)
+    }
+
+    pub(crate) fn process_checked_with_canonical(
+        path: &Path,
+        transcode_non_utf8: bool,
+        max_file_size: u64,
+        already_canonical: bool,
+    ) -> std::io::Result<Option<(Self, bool)>> {
+        match Self::process_inner(path, transcode_non_utf8, max_file_size, already_canonical) {
             Ok(file) => Ok(Some(file)),
             Err(Unindexed::Skipped) => Ok(None),
             Err(Unindexed::Unreadable(e)) => Err(e),
@@ -901,6 +947,7 @@ impl PartialIndexedFile {
         path: &Path,
         transcode_non_utf8: bool,
         max_file_size: u64,
+        already_canonical: bool,
     ) -> Result<(Self, bool), Unindexed> {
         use std::io::Read;
 
@@ -925,7 +972,8 @@ impl PartialIndexedFile {
         crate::faults::panic_point("parse.panic", path);
         // Read directly into a buffer sized from `metadata` so we avoid
         // `File::read_to_end`'s second `fstat` syscall.
-        let mut raw_bytes = vec![0u8; (size as usize).saturating_add(1)];
+        let expected = size as usize;
+        let mut raw_bytes = vec![0u8; expected.saturating_add(1)];
         let mut filled = 0usize;
         loop {
             if filled == raw_bytes.len() {
@@ -933,12 +981,21 @@ impl PartialIndexedFile {
             }
             match file.read(&mut raw_bytes[filled..]) {
                 Ok(0) => break,
-                Ok(n) => filled += n,
+                Ok(n) => {
+                    filled += n;
+                    // On Linux regular files, a single read into a buffer larger than
+                    // `metadata.len()` returns the full file when unchanged.
+                    #[cfg(target_os = "linux")]
+                    if filled == expected && expected > 0 && filled < raw_bytes.len() {
+                        break;
+                    }
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(e) => return Err(e.into()),
             }
         }
         raw_bytes.truncate(filled);
+
         // Attempt zero-copy consume: pure ASCII is valid UTF-8 with no BOM.
         let (content, transcoded) = if crate::index::lazy_file_store::is_ascii_fast(&raw_bytes) {
             // SAFETY: `is_ascii_fast` verified every byte is `< 0x80`.
@@ -1013,8 +1070,13 @@ impl PartialIndexedFile {
         let trigrams = extract_unique_trigrams_lowercase_vec(&[&filename_stem, &content]);
 
         // Canonicalize off the engine write lock so merge_batch needs zero
-        // realpath/stat syscalls per file.
-        let canonical_path = path.canonicalize().ok();
+        // realpath/stat syscalls per file. Already-registered canonical paths
+        // (incremental edits) skip the realpath walk.
+        let canonical_path = if already_canonical {
+            Some(path.to_path_buf())
+        } else {
+            path.canonicalize().ok()
+        };
 
         Ok((
             PartialIndexedFile {
@@ -1103,13 +1165,24 @@ impl FileParser {
     /// [`Self::parse`], with `Err` for a file that could not be read (see
     /// [`PartialIndexedFile::process_checked`]).
     pub fn parse_checked(&self, path: &Path) -> std::io::Result<Option<PreIndexedFile>> {
-        Ok(
-            PartialIndexedFile::process_checked(path, self.transcode_non_utf8, self.max_file_size)?
-                .map(|(partial, _)| {
-                    let symbols = self.symbols_for(&partial.path);
-                    PreIndexedFile::from_partial(partial, symbols)
-                }),
-        )
+        self.parse_checked_with_canonical(path, false)
+    }
+
+    pub(crate) fn parse_checked_with_canonical(
+        &self,
+        path: &Path,
+        already_canonical: bool,
+    ) -> std::io::Result<Option<PreIndexedFile>> {
+        Ok(PartialIndexedFile::process_checked_with_canonical(
+            path,
+            self.transcode_non_utf8,
+            self.max_file_size,
+            already_canonical,
+        )?
+        .map(|(partial, _)| {
+            let symbols = self.symbols_for(&partial.path);
+            PreIndexedFile::from_partial(partial, symbols)
+        }))
     }
 
     /// Whether a file at `path` is parsed for symbols, references and
@@ -1296,12 +1369,20 @@ impl FileMetadata {
 
         // Boost for high-value extensions
         if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-            match ext.to_lowercase().as_str() {
-                "rs" | "py" | "ts" | "js" | "go" | "java" | "c" | "cpp" | "h" => {
-                    base_score += w.code_extension
+            if ext.len() <= 4 && ext.is_ascii() {
+                let mut buf = [0u8; 4];
+                for (dst, &b) in buf.iter_mut().zip(ext.as_bytes()) {
+                    *dst = b.to_ascii_lowercase();
                 }
-                "md" | "txt" | "json" | "toml" | "yaml" | "yml" => base_score += w.doc_extension,
-                _ => {}
+                match &buf[..ext.len()] {
+                    b"rs" | b"py" | b"ts" | b"js" | b"go" | b"java" | b"c" | b"cpp" | b"h" => {
+                        base_score += w.code_extension
+                    }
+                    b"md" | b"txt" | b"json" | b"toml" | b"yaml" | b"yml" => {
+                        base_score += w.doc_extension
+                    }
+                    _ => {}
+                }
             }
         }
 
@@ -1510,6 +1591,10 @@ pub struct SearchEngine {
     /// Files whose (mtime, size) cannot vouch for their content: they were
     /// read within [`RACY_WINDOW`] of being modified.
     racy_files: roaring::RoaringBitmap,
+    /// Live documents whose on-disk size is tiny (`<= 16` bytes) or whose
+    /// filename stem is `< 3` bytes, so a 2-byte query may match them even
+    /// without producing a 3-byte trigram.
+    short_docs: roaring::RoaringBitmap,
     /// Pre-computed file metadata for fast ranking
     file_metadata: Vec<FileMetadata>,
     /// Pending imports to resolve after all files are indexed
@@ -1610,6 +1695,7 @@ impl SearchEngine {
             ref_name_ids: FxHashMap::default(),
             indexed_meta: Vec::new(),
             racy_files: roaring::RoaringBitmap::new(),
+            short_docs: roaring::RoaringBitmap::new(),
             file_metadata: Vec::new(),
             pending_imports: Vec::new(),
             waiting_imports: Vec::new(),
@@ -1652,6 +1738,9 @@ impl SearchEngine {
         fresh.show_root_name = self.show_root_name;
         fresh.root_paths = self.root_paths.clone();
         fresh.root_labels = self.root_labels.clone();
+        for root in &fresh.root_paths {
+            fresh.file_store.register_root(root);
+        }
         fresh
     }
 
@@ -1680,9 +1769,68 @@ impl SearchEngine {
             .canonicalize()
             .unwrap_or_else(|_| path.as_ref().to_path_buf());
         if !self.root_paths.contains(&canonical) {
+            self.file_store.register_root(&canonical);
             self.root_paths.push(canonical);
             self.root_labels = crate::utils::root_labels(&self.root_paths);
         }
+    }
+
+    /// Update `short_docs` membership for document `id`. Any document whose
+    /// on-disk size is `<= 16` bytes (covers `< 3` chars even with UTF-8/UTF-16
+    /// BOM) or whose filename stem is `< 3` bytes could match a 2-byte query
+    /// without generating a trigram.
+    #[inline]
+    pub(super) fn update_short_doc(&mut self, id: u32, size: u64, path: &Path) {
+        let short = if size <= 16 {
+            true
+        } else {
+            #[cfg(unix)]
+            {
+                use std::os::unix::ffi::OsStrExt;
+                let pb = path.as_os_str().as_bytes();
+                let mut end = pb.len();
+                while end > 1 && pb[end - 1] == b'/' {
+                    end -= 1;
+                }
+                let trimmed = &pb[..end];
+                let fname = match trimmed.iter().rposition(|&b| b == b'/') {
+                    Some(pos) => &trimmed[pos + 1..],
+                    None => trimmed,
+                };
+                if fname.is_empty() || fname == b"." || fname == b".." {
+                    true
+                } else {
+                    // Match `Path::file_stem`: a leading dot is part of the stem.
+                    let stem = match fname[1..].iter().rposition(|&b| b == b'.') {
+                        Some(dot_off) => &fname[..dot_off + 1],
+                        None => fname,
+                    };
+                    if stem.is_ascii() {
+                        stem.len() < 3
+                    } else {
+                        std::str::from_utf8(stem).ok().is_none_or(|s| s.len() < 3)
+                    }
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                path.file_stem()
+                    .and_then(|s| s.to_str())
+                    .is_none_or(|s| s.len() < 3)
+            }
+        };
+        if short {
+            self.short_docs.insert(id);
+        } else {
+            self.short_docs.remove(id);
+        }
+    }
+
+    /// Indexed size hint for `id` (`None` when unknown/0).
+    #[inline]
+    pub(super) fn expected_size_hint(&self, id: u32) -> Option<usize> {
+        let sz = self.indexed_size(id);
+        (sz > 0).then_some(sz as usize)
     }
 
     /// The indexed roots with the names their files are shown under.
@@ -1693,17 +1841,66 @@ impl SearchEngine {
             .zip(self.root_labels.iter().map(String::as_str))
     }
 
+    /// Fast Unix `strip_prefix` for canonical paths without `Path::components()`.
+    #[inline]
+    fn strip_root_prefix<'a>(path: &'a Path, root: &Path) -> Option<&'a Path> {
+        #[cfg(unix)]
+        {
+            use std::ffi::OsStr;
+            use std::os::unix::ffi::OsStrExt;
+            let pb = path.as_os_str().as_bytes();
+            let mut rb = root.as_os_str().as_bytes();
+            while rb.len() > 1 && rb[rb.len() - 1] == b'/' {
+                rb = &rb[..rb.len() - 1];
+            }
+            if rb == b"/" {
+                if let Some(rest) = pb.strip_prefix(b"/") {
+                    return Some(Path::new(OsStr::from_bytes(rest)));
+                }
+            } else if pb.starts_with(rb) {
+                if pb.len() == rb.len() {
+                    return Some(Path::new(""));
+                }
+                if pb[rb.len()] == b'/' {
+                    let mut start = rb.len() + 1;
+                    while start < pb.len() && pb[start] == b'/' {
+                        start += 1;
+                    }
+                    return Some(Path::new(OsStr::from_bytes(&pb[start..])));
+                }
+                return None;
+            } else if pb.first() == Some(&b'/')
+                && rb.first() == Some(&b'/')
+                && !pb.windows(2).any(|w| w == b"//" || w == b"/.")
+                && !rb.windows(2).any(|w| w == b"//" || w == b"/.")
+            {
+                return None;
+            }
+        }
+        path.strip_prefix(root).ok()
+    }
+
     /// `path` relative to the indexed root holding it (no root name), with
     /// forward slashes; the whole path when it is under no root. Ranking
     /// reads this, so where a repository sits on disk (`~/src/…`,
     /// `/mnt/tests/…`) cannot change its scores.
     pub fn root_relative_path(&self, path: &Path) -> String {
         for root in &self.root_paths {
-            if let Ok(rel) = path.strip_prefix(root) {
-                return rel.to_string_lossy().replace('\\', "/");
+            if let Some(rel) = Self::strip_root_prefix(path, root) {
+                let s = rel.to_string_lossy();
+                return if s.as_bytes().contains(&b'\\') {
+                    s.replace('\\', "/")
+                } else {
+                    s.into_owned()
+                };
             }
         }
-        path.to_string_lossy().replace('\\', "/")
+        let s = path.to_string_lossy();
+        if s.as_bytes().contains(&b'\\') {
+            s.replace('\\', "/")
+        } else {
+            s.into_owned()
+        }
     }
 
     /// Whether displayed paths leave off the root folder's name: only when
@@ -1717,8 +1914,13 @@ impl SearchEngine {
     /// displayed form starts (see [`Self::make_display_path`]).
     fn qualified_display_path(&self, path: &Path) -> (String, usize) {
         for (root, label) in self.roots_with_labels() {
-            if let Ok(relative) = path.strip_prefix(root) {
-                let relative_str = relative.to_string_lossy().replace('\\', "/");
+            if let Some(relative) = Self::strip_root_prefix(path, root) {
+                let raw = relative.to_string_lossy();
+                let relative_str: std::borrow::Cow<'_, str> = if raw.as_bytes().contains(&b'\\') {
+                    std::borrow::Cow::Owned(raw.replace('\\', "/"))
+                } else {
+                    raw
+                };
                 // Include the root's name so the path is workspace-relative
                 // (e.g. `project/src/main.rs`).
                 if !label.is_empty() {
@@ -1731,15 +1933,25 @@ impl SearchEngine {
                     } else {
                         0
                     };
-                    return (format!("{label}/{relative_str}"), start);
+                    let mut out = String::with_capacity(label.len() + 1 + relative_str.len());
+                    out.push_str(label);
+                    out.push('/');
+                    out.push_str(&relative_str);
+                    return (out, start);
                 }
                 // Root has no file_name (e.g. filesystem root "/") — fall back
                 // to the bare relative path.
-                return (relative_str, 0);
+                return (relative_str.into_owned(), 0);
             }
         }
         // Fallback: return the full path with forward slashes
-        (path.to_string_lossy().replace('\\', "/"), 0)
+        let s = path.to_string_lossy();
+        let out = if s.as_bytes().contains(&b'\\') {
+            s.replace('\\', "/")
+        } else {
+            s.into_owned()
+        };
+        (out, 0)
     }
 
     /// Root-qualified path of a (canonical) stored file path, always starting
@@ -1893,6 +2105,7 @@ impl SearchEngine {
                 pre_indexed.size,
                 pre_indexed.racy,
             );
+            self.update_short_doc(file_id, pre_indexed.size, &pre_indexed.path);
             self.note_added_file(&pre_indexed.path);
 
             // Register file in dependency index under the store's canonical
@@ -2269,7 +2482,6 @@ impl SearchEngine {
                     || c == '}'
                     || c.is_whitespace()
             })
-            .map(|s| s.trim_end_matches(".rs").trim_end_matches(".py"))
             .filter(|s| {
                 !s.is_empty() && *s != "*" && *s != "crate" && *s != "super" && *s != "self"
             })
@@ -2750,10 +2962,6 @@ impl SearchEngine {
         for (id, path, pre) in known {
             match pre {
                 Some(mut pre) => {
-                    self.clear_symbols(id);
-                    if let Some(slot) = self.reference_cache.get_mut(id as usize) {
-                        slot.clear();
-                    }
                     self.file_store.refresh_file_by_id(id);
                     trigrams.push((id, std::mem::take(&mut pre.trigrams)));
                     self.install_reindexed_in_place(id, &path, pre);
@@ -2816,13 +3024,10 @@ impl SearchEngine {
         let symbols = self.symbols_for(path);
         let mut pre = PreIndexedFile::from_partial(partial, symbols);
 
-        // Strip stale postings and caches while keeping incoming dependency
-        // edges and path registration intact.
+        // Strip stale postings while keeping incoming dependency edges and
+        // path registration intact; `install_reindexed_in_place` overwrites
+        // symbols and references directly.
         self.trigram_index.remove_document(id);
-        self.clear_symbols(id);
-        if let Some(slot) = self.reference_cache.get_mut(id as usize) {
-            slot.clear();
-        }
         self.file_store.refresh_file_by_id(id);
         self.trigram_index
             .add_document_trigrams(id, std::mem::take(&mut pre.trigrams));
@@ -2860,6 +3065,7 @@ impl SearchEngine {
     /// file's own import list did not change, its outgoing edges stay valid.
     fn install_reindexed_in_place(&mut self, id: u32, path: &std::path::Path, pre: PreIndexedFile) {
         self.set_indexed_meta(id, pre.mtime, pre.size, pre.racy);
+        self.update_short_doc(id, pre.size, path);
         if let Some(canonical) = self.file_store.shared_path(id).cloned() {
             if DependencyIndex::is_config_file(&canonical) {
                 self.dependency_index
@@ -2935,6 +3141,12 @@ impl SearchEngine {
             return self.file_store.find_by_exact_path(&canonical);
         }
         None
+    }
+
+    /// True if `path` is already registered verbatim (already canonical) in `file_store`.
+    #[inline]
+    pub(crate) fn is_registered_exact(&self, path: &std::path::Path) -> bool {
+        self.file_store.find_by_exact_path(path).is_some()
     }
 
     /// Remove every indexed file under directory `dir` (for directory delete /
@@ -3122,6 +3334,7 @@ impl SearchEngine {
     /// recreated regains its dependents when it is indexed again.
     fn forget_id(&mut self, id: u32) {
         self.generation += 1;
+        self.short_docs.remove(id);
         self.clear_symbols(id);
         self.clear_waiting_for(id);
         if let Some(slot) = self.reference_cache.get_mut(id as usize) {

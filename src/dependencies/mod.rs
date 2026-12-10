@@ -7,6 +7,7 @@
 pub mod graph;
 pub mod scope;
 
+use crate::utils::{FastArcPath, FastPath, FastPathBuf};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -33,7 +34,7 @@ pub struct DependencyIndex {
     /// Map from normalized path to file_id for import resolution
     /// The three path tables share one allocation per file, normally the
     /// file store's own.
-    path_to_id: FxHashMap<Arc<Path>, u32>,
+    path_to_id: FxHashMap<FastArcPath, u32>,
     /// Inverted index: filename -> list of full paths (for fast non-relative import lookup)
     filename_to_paths: FxHashMap<String, Vec<Arc<Path>>>,
     /// Reverse of `path_to_id`, so removal and re-registration are O(1)
@@ -42,12 +43,12 @@ pub struct DependencyIndex {
     /// Directory -> how many indexed files sit directly in it. A directory
     /// missing here holds no indexed file of its own (it is outside the
     /// index, or only holds folders).
-    files_per_dir: FxHashMap<PathBuf, u32>,
+    files_per_dir: FxHashMap<FastPathBuf, u32>,
     /// Directory -> how many indexed files sit anywhere below it. Python's
     /// import search asks "is there anything under `root/a`?" for every
     /// ancestor of every importing file; one lookup here answers it, where
     /// probing each candidate path cost 40% of a build.
-    files_below: FxHashMap<PathBuf, u32>,
+    files_below: FxHashMap<FastPathBuf, u32>,
     /// Rust crate directory (the one holding `Cargo.toml`) -> the name the
     /// crate's own binaries and tests `use` it by, or `None` when the
     /// manifest names no package. Read once per crate.
@@ -294,9 +295,17 @@ impl DependencyIndex {
                 .sum::<u64>()
             + h::map(&self.id_to_path)
             + h::map(&self.files_per_dir)
-            + self.files_per_dir.keys().map(h::path_buf).sum::<u64>()
+            + self
+                .files_per_dir
+                .keys()
+                .map(|k| h::path_buf(&k.0))
+                .sum::<u64>()
             + h::map(&self.files_below)
-            + self.files_below.keys().map(h::path_buf).sum::<u64>();
+            + self
+                .files_below
+                .keys()
+                .map(|k| h::path_buf(&k.0))
+                .sum::<u64>();
         (edges, paths)
     }
 
@@ -311,7 +320,7 @@ impl DependencyIndex {
     /// of one file never accumulate duplicate `filename_to_paths` entries.
     pub fn register_file(&mut self, file_id: u32, path: &Path) {
         // Only a path we have not seen needs the realpath walk.
-        if self.path_to_id.get(path) == Some(&file_id) {
+        if self.path_to_id.get(FastPath::new(path)) == Some(&file_id) {
             return;
         }
         let stored_path = match path.canonicalize() {
@@ -342,7 +351,7 @@ impl DependencyIndex {
         };
         self.path_to_id.reserve(expected);
         self.id_to_path.reserve(expected);
-        let mut per_dir: FxHashMap<PathBuf, u32> = FxHashMap::default();
+        let mut per_dir: FxHashMap<FastPathBuf, u32> = FxHashMap::default();
         // Files come in id order, which is walk order, so neighbours share a
         // folder: count each run of one folder's files with one lookup
         // instead of hashing the folder for every file (a third of
@@ -352,10 +361,10 @@ impl DependencyIndex {
             let Some((path, n)) = run else { return };
             let Some(dir) = path.parent() else { return };
             for counts in [&mut this.files_per_dir, &mut per_dir] {
-                match counts.get_mut(dir) {
+                match counts.get_mut(FastPath::new(dir)) {
                     Some(count) => *count += n,
                     None => {
-                        counts.insert(dir.to_path_buf(), n);
+                        counts.insert(FastPathBuf(dir.to_path_buf()), n);
                     }
                 }
             }
@@ -375,10 +384,10 @@ impl DependencyIndex {
         flush(self, run.take());
         for (dir, n) in per_dir {
             for above in dir.ancestors() {
-                match self.files_below.get_mut(above) {
+                match self.files_below.get_mut(FastPath::new(above)) {
                     Some(count) => *count += n,
                     None => {
-                        self.files_below.insert(above.to_path_buf(), n);
+                        self.files_below.insert(FastPathBuf(above.to_path_buf()), n);
                     }
                 }
             }
@@ -393,7 +402,7 @@ impl DependencyIndex {
         &mut self,
         file_id: u32,
         stored_path: Arc<Path>,
-        per_dir: Option<&mut FxHashMap<PathBuf, u32>>,
+        per_dir: Option<&mut FxHashMap<FastPathBuf, u32>>,
         count_dir: bool,
     ) -> bool {
         // `path_to_id` maps the path to `file_id` exactly when `id_to_path`
@@ -441,32 +450,33 @@ impl DependencyIndex {
             *self.js_packages.write().unwrap_or_else(|e| e.into_inner()) = None;
         }
         if let Some(dir) = stored_path.parent().filter(|_| count_dir) {
-            match self.files_per_dir.get_mut(dir) {
+            match self.files_per_dir.get_mut(FastPath::new(dir)) {
                 Some(n) => *n += 1,
                 None => {
-                    self.files_per_dir.insert(dir.to_path_buf(), 1);
+                    self.files_per_dir.insert(FastPathBuf(dir.to_path_buf()), 1);
                 }
             }
             match per_dir {
-                Some(per_dir) => match per_dir.get_mut(dir) {
+                Some(per_dir) => match per_dir.get_mut(FastPath::new(dir)) {
                     Some(n) => *n += 1,
                     None => {
-                        per_dir.insert(dir.to_path_buf(), 1);
+                        per_dir.insert(FastPathBuf(dir.to_path_buf()), 1);
                     }
                 },
                 None => {
                     for above in dir.ancestors() {
-                        match self.files_below.get_mut(above) {
+                        match self.files_below.get_mut(FastPath::new(above)) {
                             Some(n) => *n += 1,
                             None => {
-                                self.files_below.insert(above.to_path_buf(), 1);
+                                self.files_below.insert(FastPathBuf(above.to_path_buf()), 1);
                             }
                         }
                     }
                 }
             }
         }
-        self.path_to_id.insert(stored_path.clone(), file_id);
+        self.path_to_id
+            .insert(FastArcPath(stored_path.clone()), file_id);
         self.id_to_path.insert(file_id, stored_path);
         true
     }
@@ -476,19 +486,19 @@ impl DependencyIndex {
         let Some(path) = self.id_to_path.remove(&file_id) else {
             return;
         };
-        self.path_to_id.remove(&path);
+        self.path_to_id.remove(FastPath::new(&path));
         if let Some(dir) = path.parent() {
-            if let Some(n) = self.files_per_dir.get_mut(dir) {
+            if let Some(n) = self.files_per_dir.get_mut(FastPath::new(dir)) {
                 *n -= 1;
                 if *n == 0 {
-                    self.files_per_dir.remove(dir);
+                    self.files_per_dir.remove(FastPath::new(dir));
                 }
             }
             for above in dir.ancestors() {
-                if let Some(n) = self.files_below.get_mut(above) {
+                if let Some(n) = self.files_below.get_mut(FastPath::new(above)) {
                     *n -= 1;
                     if *n == 0 {
-                        self.files_below.remove(above);
+                        self.files_below.remove(FastPath::new(above));
                     }
                 }
             }
@@ -576,7 +586,7 @@ impl DependencyIndex {
             return self.indexed_id(literal);
         }
         let canonical;
-        let from_file = if self.path_to_id.contains_key(from_file) {
+        let from_file = if self.path_to_id.contains_key(FastPath::new(from_file)) {
             from_file
         } else {
             match from_file.canonicalize() {
@@ -593,7 +603,7 @@ impl DependencyIndex {
             "py" | "pyi" | "pyw" => self.resolve_python_id(from_file, import_path),
             "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts" => self
                 .resolve_js(from_file, import_path)
-                .and_then(|p| self.path_to_id.get(p.as_path()).copied()),
+                .and_then(|p| self.path_to_id.get(FastPath::new(p.as_path())).copied()),
             _ => {
                 if ext.eq_ignore_ascii_case("rs") {
                     self.resolve_rust_id(from_file, import_path)
@@ -612,7 +622,7 @@ impl DependencyIndex {
                     || ext.eq_ignore_ascii_case("cts")
                 {
                     self.resolve_js(from_file, import_path)
-                        .and_then(|p| self.path_to_id.get(p.as_path()).copied())
+                        .and_then(|p| self.path_to_id.get(FastPath::new(p.as_path())).copied())
                 } else {
                     None
                 }
@@ -646,7 +656,7 @@ impl DependencyIndex {
     /// a `PathBuf` on hit.
     #[inline]
     fn indexed_id(&self, candidate: &Path) -> Option<u32> {
-        if let Some(&id) = self.path_to_id.get(candidate) {
+        if let Some(&id) = self.path_to_id.get(FastPath::new(candidate)) {
             return Some(id);
         }
         let needs_normalizing = candidate.components().any(|c| {
@@ -660,7 +670,10 @@ impl DependencyIndex {
         }
         let normalized = normalize_lexically(candidate);
         if normalized != candidate {
-            return self.path_to_id.get(normalized.as_path()).copied();
+            return self
+                .path_to_id
+                .get(FastPath::new(normalized.as_path()))
+                .copied();
         }
         None
     }
@@ -669,7 +682,7 @@ impl DependencyIndex {
     /// plain identifier segments (never containing `.` or `..`).
     #[inline]
     fn indexed_clean_id(&self, candidate: &Path) -> Option<u32> {
-        self.path_to_id.get(candidate).copied()
+        self.path_to_id.get(FastPath::new(candidate)).copied()
     }
 
     /// Is `candidate` an indexed file?
@@ -741,13 +754,13 @@ impl DependencyIndex {
     /// each manifest is read once.
     fn rust_library_name(&self, file: &Path, buf: &mut PathBuf) -> Option<String> {
         let root = file.ancestors().skip(1).find(|d| {
-            if !self.files_per_dir.contains_key(*d) {
+            if !self.files_per_dir.contains_key(FastPath::new(d)) {
                 return false;
             }
             buf.clear();
             buf.push(d);
             buf.push("Cargo.toml");
-            self.path_to_id.contains_key(buf.as_path())
+            self.path_to_id.contains_key(FastPath::new(buf.as_path()))
         })?;
         if let Some(cached) = self
             .rust_crate_names
@@ -939,13 +952,13 @@ impl DependencyIndex {
         // and resolve to None.
         let mut best: Option<(usize, u32)> = None;
         let is_package = |d: &Path, buf: &mut PathBuf| -> bool {
-            if !self.files_per_dir.contains_key(d) {
+            if !self.files_per_dir.contains_key(FastPath::new(d)) {
                 return false;
             }
             buf.clear();
             buf.push(d);
             buf.push("__init__.py");
-            self.path_to_id.contains_key(buf.as_path())
+            self.path_to_id.contains_key(FastPath::new(buf.as_path()))
         };
         let mut src_buf = PathBuf::with_capacity(from_file.as_os_str().len() + 8);
         for b in dir.ancestors() {
@@ -961,7 +974,7 @@ impl DependencyIndex {
                 src_buf.clear();
                 src_buf.push(b);
                 src_buf.push("src");
-                if self.files_below.contains_key(&src_buf) {
+                if self.files_below.contains_key(FastPath::new(&src_buf)) {
                     if let Some((k, id)) = self.python_candidates_id(&src_buf, &segments, &mut buf)
                     {
                         if k == segments.len() {
@@ -990,7 +1003,7 @@ impl DependencyIndex {
             let nothing_above = |b: &Path| {
                 b.ancestors()
                     .skip(1)
-                    .all(|a| !self.files_per_dir.contains_key(a))
+                    .all(|a| !self.files_per_dir.contains_key(FastPath::new(a)))
             };
             for b in dir.ancestors() {
                 let top = is_package(b, &mut buf)
@@ -1036,9 +1049,9 @@ impl DependencyIndex {
         buf.clear();
         buf.push(base);
         buf.push(segments[0]);
-        let has_subdir = self.files_below.contains_key(buf.as_path());
+        let has_subdir = self.files_below.contains_key(FastPath::new(buf.as_path()));
         if !has_subdir {
-            if !self.files_per_dir.contains_key(base) {
+            if !self.files_per_dir.contains_key(FastPath::new(base)) {
                 return None;
             }
             buf.as_mut_os_string().push(".py");
@@ -1342,7 +1355,7 @@ impl DependencyIndex {
 
     /// Get file ID for a resolved path. Thread-safe.
     pub fn get_file_id(&self, path: &Path) -> Option<u32> {
-        self.path_to_id.get(path).copied()
+        self.path_to_id.get(FastPath::new(path)).copied()
     }
 
     /// Batch insert multiple import edges. More efficient than repeated add_import calls.
@@ -1549,7 +1562,7 @@ impl DependencyIndex {
                     format!("removed file {id} is still registered for import resolution"),
                 ));
             }
-            if self.path_to_id.get(path) != Some(&id) {
+            if self.path_to_id.get(FastPath::new(path)) != Some(&id) {
                 out.push((
                     "graph",
                     format!(
@@ -1597,9 +1610,10 @@ impl DependencyIndex {
         // through `use my_crate::…`: they are the library's modules, not its
         // children.
         if from.file_name().is_some_and(|n| n == "main.rs")
-            && from
-                .parent()
-                .is_some_and(|d| self.path_to_id.contains_key(d.join("lib.rs").as_path()))
+            && from.parent().is_some_and(|d| {
+                self.path_to_id
+                    .contains_key(FastPath::new(d.join("lib.rs").as_path()))
+            })
         {
             return false;
         }
@@ -1660,16 +1674,16 @@ mod tests {
         let mut batch = DependencyIndex::new();
         batch
             .register_canonical_files(paths.iter().enumerate().map(|(i, p)| (i as u32, p.clone())));
-        let sorted = |m: &FxHashMap<PathBuf, u32>| {
-            let mut v: Vec<_> = m.iter().map(|(k, v)| (k.clone(), *v)).collect();
+        let sorted = |m: &FxHashMap<FastPathBuf, u32>| {
+            let mut v: Vec<_> = m.iter().map(|(k, v)| (k.0.clone(), *v)).collect();
             v.sort();
             v
         };
         assert_eq!(sorted(&batch.files_below), sorted(&one.files_below));
         assert_eq!(sorted(&batch.files_per_dir), sorted(&one.files_per_dir));
-        assert_eq!(batch.files_below[Path::new("/r")], 6);
-        assert_eq!(batch.files_below[Path::new("/r/a")], 4);
-        assert_eq!(batch.files_per_dir[Path::new("/r/a")], 3);
+        assert_eq!(batch.files_below[FastPath::new(Path::new("/r"))], 6);
+        assert_eq!(batch.files_below[FastPath::new(Path::new("/r/a"))], 4);
+        assert_eq!(batch.files_per_dir[FastPath::new(Path::new("/r/a"))], 3);
         // Registering a file again under the same id and path counts nothing.
         batch.register_canonical_files([(0, paths[0].clone())]);
         assert_eq!(sorted(&batch.files_below), sorted(&one.files_below));
