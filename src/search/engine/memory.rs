@@ -66,8 +66,8 @@ impl SearchEngine {
             + self.reference_cache.iter().map(h::vec).sum::<u64>()
             + h::vec(&self.ref_names)
             + self.ref_names.iter().map(h::string).sum::<u64>()
-            + h::map(&self.ref_name_ids)
-            + self.ref_name_ids.keys().map(h::string).sum::<u64>();
+            // 4-byte u32 slot + 1 control byte per bucket (matches SymbolStore::Names).
+            + (self.ref_name_ids.capacity() * 5) as u64;
         // Import paths are the file store's (counted there).
         let spec = |(_, v): &(std::sync::Arc<std::path::Path>, Vec<String>)| {
             h::vec(v) + v.iter().map(h::string).sum::<u64>()

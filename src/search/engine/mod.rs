@@ -1,5 +1,5 @@
 use crate::dependencies::DependencyIndex;
-use crate::index::{extract_unique_trigrams_lowercase_vec, LazyFileStore, Trigram, TrigramIndex};
+use crate::index::{LazyFileStore, Trigram, TrigramIndex};
 use crate::search::fold::{ascii_fold_suffices, fold_char, fold_str};
 use crate::search::path_filter::PathFilter;
 use crate::search::query_syntax::{ParsedQuery, SearchOptions};
@@ -997,7 +997,8 @@ impl PartialIndexedFile {
         raw_bytes.truncate(filled);
 
         // Attempt zero-copy consume: pure ASCII is valid UTF-8 with no BOM.
-        let (content, transcoded) = if crate::index::lazy_file_store::is_ascii_fast(&raw_bytes) {
+        let content_is_ascii = crate::index::lazy_file_store::is_ascii_fast(&raw_bytes);
+        let (content, transcoded) = if content_is_ascii {
             // SAFETY: `is_ascii_fast` verified every byte is `< 0x80`.
             (unsafe { String::from_utf8_unchecked(raw_bytes) }, false)
         } else {
@@ -1067,7 +1068,11 @@ impl PartialIndexedFile {
         // trigrams are generated at all, which is strictly better.
         // Filename stem + content, lowercased the way queries are (no
         // whole-buffer lowercase copy for ASCII content).
-        let trigrams = extract_unique_trigrams_lowercase_vec(&[&filename_stem, &content]);
+        let trigrams = crate::index::trigram::extract_unique_trigrams_lowercase_pair(
+            &filename_stem,
+            &content,
+            content_is_ascii,
+        );
 
         // Canonicalize off the engine write lock so merge_batch needs zero
         // realpath/stat syscalls per file. Already-registered canonical paths
@@ -1584,7 +1589,7 @@ pub struct SearchEngine {
     reference_cache: Vec<Vec<PackedRef>>,
     /// Interned reference names, indexed by `PackedRef::name`.
     ref_names: Vec<String>,
-    ref_name_ids: FxHashMap<String, u32>,
+    ref_name_ids: hashbrown::HashTable<u32>,
     /// (mtime, size) of each file's content *as indexed*, by file id.
     /// `(0, 0)` means unknown (fall back to a stat at save time).
     indexed_meta: Vec<(u64, u64)>,
@@ -1692,7 +1697,7 @@ impl SearchEngine {
             dir_stamps: None,
             reference_cache: Vec::new(),
             ref_names: Vec::new(),
-            ref_name_ids: FxHashMap::default(),
+            ref_name_ids: hashbrown::HashTable::new(),
             indexed_meta: Vec::new(),
             racy_files: roaring::RoaringBitmap::new(),
             short_docs: roaring::RoaringBitmap::new(),
@@ -2068,9 +2073,14 @@ impl SearchEngine {
         // Trigrams are merged after the loop, all files at once and in
         // parallel ([`TrigramIndex::add_documents`]). A path given twice
         // keeps its last version, as merging one by one did.
-        let mut trigrams: Vec<(u32, Vec<Trigram>)> = Vec::with_capacity(batch.len());
+        let batch_len = batch.len();
+        let mut trigrams: Vec<(u32, Vec<Trigram>)> = Vec::with_capacity(batch_len);
         let mut slot: FxHashMap<u32, usize> = FxHashMap::default();
-        let mut new_dep_files: Vec<(u32, std::sync::Arc<Path>)> = Vec::with_capacity(batch.len());
+        let mut new_dep_files: Vec<(u32, std::sync::Arc<Path>)> = Vec::with_capacity(batch_len);
+        let mut batch_symbols: Vec<(u32, Vec<Symbol>)> = Vec::with_capacity(batch_len);
+        let mut batch_refs: Vec<(u32, Vec<SymbolRef>)> = Vec::with_capacity(batch_len);
+        let mut batch_imports: Vec<(u32, std::sync::Arc<Path>, Vec<String>)> =
+            Vec::with_capacity(batch_len);
 
         for pre_indexed in batch {
             // Add file to store - use pre-canonicalized path + size when
@@ -2136,24 +2146,105 @@ impl SearchEngine {
                 }
             }
 
-            self.set_symbols(file_id, pre_indexed.symbols);
-            self.store_references(file_id, pre_indexed.references);
+            batch_symbols.push((file_id, pre_indexed.symbols));
+            batch_refs.push((file_id, pre_indexed.references));
 
-            // Store imports for later resolution
             let path = self.interned_path(file_id, &pre_indexed.path);
-            self.record_import_specs(file_id, &path, &pre_indexed.imports);
-            if !pre_indexed.imports.is_empty() {
-                self.pending_imports
-                    .push((file_id, path, pre_indexed.imports));
-            }
+            batch_imports.push((file_id, path, pre_indexed.imports));
 
             count += 1;
         }
-        if !new_dep_files.is_empty() {
-            self.dependency_index
-                .register_canonical_files(new_dep_files);
+
+        // Trigrams, symbols+dependency paths, and references+import specs live
+        // in disjoint fields of `SearchEngine` and can be merged concurrently
+        // on larger batches.
+        let mut need_symbol_rebuild = false;
+        if count > 4 {
+            let trigram_index = &mut self.trigram_index;
+            let symbol_cache = &mut self.symbol_cache;
+            let symbol_names = &mut self.symbol_names;
+            let symbol_names_rebuild = &mut self.symbol_names_rebuild;
+            let dependency_index = &mut self.dependency_index;
+            let ref_names = &mut self.ref_names;
+            let ref_name_ids = &mut self.ref_name_ids;
+            let reference_cache = &mut self.reference_cache;
+            let import_specs = &mut self.import_specs;
+            let spec_keys = &mut self.spec_keys;
+            let pending_imports = &mut self.pending_imports;
+
+            let ((), (rebuild, ())) = rayon::join(
+                || trigram_index.add_documents(&trigrams),
+                || {
+                    rayon::join(
+                        || {
+                            let mut rebuild = false;
+                            let rebuild_state = symbol_names_rebuild
+                                .get_mut()
+                                .unwrap_or_else(|p| p.into_inner());
+                            let track_changes = rebuild_state.running;
+                            for (id, syms) in batch_symbols {
+                                symbol_cache.set(id, syms);
+                                if track_changes {
+                                    rebuild_state.changed.push(id);
+                                }
+                                if symbol_names.mark_stale(id) {
+                                    rebuild = true;
+                                }
+                            }
+                            if !new_dep_files.is_empty() {
+                                dependency_index.register_canonical_files(new_dep_files);
+                            }
+                            rebuild
+                        },
+                        || {
+                            for (id, refs) in batch_refs {
+                                Self::store_references_into(
+                                    ref_names,
+                                    ref_name_ids,
+                                    reference_cache,
+                                    id,
+                                    refs,
+                                );
+                            }
+                            for (id, path, imports) in batch_imports {
+                                Self::record_import_specs_into(
+                                    import_specs,
+                                    spec_keys,
+                                    id,
+                                    &path,
+                                    &imports,
+                                );
+                                if !imports.is_empty() {
+                                    pending_imports.push((id, path, imports));
+                                }
+                            }
+                        },
+                    )
+                },
+            );
+            need_symbol_rebuild = rebuild;
+        } else {
+            for (id, syms) in batch_symbols {
+                self.set_symbols(id, syms);
+            }
+            for (id, refs) in batch_refs {
+                self.store_references(id, refs);
+            }
+            for (id, path, imports) in batch_imports {
+                self.record_import_specs(id, &path, &imports);
+                if !imports.is_empty() {
+                    self.pending_imports.push((id, path, imports));
+                }
+            }
+            if !new_dep_files.is_empty() {
+                self.dependency_index
+                    .register_canonical_files(new_dep_files);
+            }
+            self.trigram_index.add_documents(&trigrams);
         }
-        self.trigram_index.add_documents(&trigrams);
+        if need_symbol_rebuild {
+            self.symbol_names_due_or_rebuild();
+        }
 
         count
     }
@@ -2247,17 +2338,38 @@ impl SearchEngine {
 
     /// Remember `imports` as `id`'s complete import list.
     fn record_import_specs(&mut self, id: u32, path: &std::sync::Arc<Path>, imports: &[String]) {
+        Self::record_import_specs_into(
+            &mut self.import_specs,
+            &mut self.spec_keys,
+            id,
+            path,
+            imports,
+        );
+    }
+
+    fn record_import_specs_into(
+        import_specs: &mut FxHashMap<u32, (std::sync::Arc<Path>, Vec<String>)>,
+        spec_keys: &mut FxHashMap<String, FxHashSet<u32>>,
+        id: u32,
+        path: &std::sync::Arc<Path>,
+        imports: &[String],
+    ) {
         if imports.is_empty() {
-            self.import_specs.remove(&id);
+            import_specs.remove(&id);
             return;
         }
         for import in imports {
-            for key in Self::import_keys(import) {
-                self.spec_keys.entry(key).or_default().insert(id);
-            }
+            Self::for_each_import_key(import, |key| {
+                if let Some(set) = spec_keys.get_mut(key) {
+                    set.insert(id);
+                } else {
+                    let mut set = FxHashSet::default();
+                    set.insert(id);
+                    spec_keys.insert(key.to_string(), set);
+                }
+            });
         }
-        self.import_specs
-            .insert(id, (path.clone(), imports.to_vec()));
+        import_specs.insert(id, (path.clone(), imports.to_vec()));
     }
 
     /// Clear all parked imports belonging to `id` in O(parked imports of id).
@@ -2347,15 +2459,8 @@ impl SearchEngine {
         let dep_index = &self.dependency_index;
         let resolve_one =
             |(file_id, file_path, import_paths): (u32, std::sync::Arc<Path>, Vec<String>)| {
-                let mut resolved_edges = Vec::new();
-                let mut unresolved_paths = Vec::new();
-                for import_path in import_paths {
-                    if let Some(to_id) = dep_index.resolve_import_to_id(&file_path, &import_path) {
-                        resolved_edges.push((file_id, to_id));
-                    } else {
-                        unresolved_paths.push(import_path);
-                    }
-                }
+                let (resolved_edges, unresolved_paths) =
+                    dep_index.resolve_imports_for_file(file_id, &file_path, import_paths);
                 ImportResolutionResult {
                     file_id,
                     file_path,
@@ -2468,11 +2573,50 @@ impl SearchEngine {
         }
     }
 
-    /// Lowercase path segments of an import string; a parked import is
-    /// retried when a file whose stem equals any of them is indexed.
-    fn import_keys(import: &str) -> Vec<String> {
-        import
-            .split(|c: char| {
+    /// Visit each lowercase path segment of an import string without allocating
+    /// a `Vec<String>` or temporary `String`s for keys already present in the map.
+    fn for_each_import_key(import: &str, mut f: impl FnMut(&str)) {
+        #[inline]
+        fn emit(seg: &str, f: &mut impl FnMut(&str)) {
+            if seg.is_empty() || seg == "*" || seg == "crate" || seg == "super" || seg == "self" {
+                return;
+            }
+            if !seg.bytes().any(|b| b.is_ascii_uppercase()) {
+                f(seg);
+            } else if seg.len() <= 64 {
+                let mut buf = [0u8; 64];
+                for (dst, &src) in buf.iter_mut().zip(seg.as_bytes()) {
+                    *dst = src.to_ascii_lowercase();
+                }
+                // SAFETY: `seg` is valid UTF-8 and ASCII case folding preserves UTF-8 validity.
+                let lower = unsafe { std::str::from_utf8_unchecked(&buf[..seg.len()]) };
+                f(lower);
+            } else {
+                let lower = seg.to_ascii_lowercase();
+                f(&lower);
+            }
+        }
+
+        if import.is_ascii() {
+            let bytes = import.as_bytes();
+            let mut start = 0usize;
+            for (i, &b) in bytes.iter().enumerate() {
+                if matches!(
+                    b,
+                    b':' | b'/' | b'.' | b'\\' | b'{' | b',' | b'}' | b' ' | 0x09..=0x0D
+                ) {
+                    if i > start {
+                        // SAFETY: `import` is ASCII so every byte index is a UTF-8 boundary.
+                        emit(unsafe { import.get_unchecked(start..i) }, &mut f);
+                    }
+                    start = i + 1;
+                }
+            }
+            if start < bytes.len() {
+                emit(unsafe { import.get_unchecked(start..) }, &mut f);
+            }
+        } else {
+            for seg in import.split(|c: char| {
                 c == ':'
                     || c == '/'
                     || c == '.'
@@ -2481,26 +2625,27 @@ impl SearchEngine {
                     || c == ','
                     || c == '}'
                     || c.is_whitespace()
-            })
-            .filter(|s| {
-                !s.is_empty() && *s != "*" && *s != "crate" && *s != "super" && *s != "self"
-            })
-            .map(|s| s.to_ascii_lowercase())
-            .collect()
+            }) {
+                emit(seg, &mut f);
+            }
+        }
     }
 
     /// Park an unresolved import until a file it might refer to appears.
     fn park_import(&mut self, file_id: u32, path: std::sync::Arc<Path>, import: String) {
-        let keys = Self::import_keys(&import);
         let idx = self.waiting_imports.len();
         if crate::dependencies::is_local_spec(&import) {
             self.waiting_local.push(idx);
         }
+        Self::for_each_import_key(&import, |key| {
+            if let Some(list) = self.waiting_keys.get_mut(key) {
+                list.push(idx);
+            } else {
+                self.waiting_keys.insert(key.to_string(), vec![idx]);
+            }
+        });
         self.waiting_imports.push(Some((file_id, path, import)));
         self.waiting_by_file.entry(file_id).or_default().push(idx);
-        for key in keys {
-            self.waiting_keys.entry(key).or_default().push(idx);
-        }
     }
 
     /// Parked imports whose keys match any recently added file stem
@@ -2609,7 +2754,26 @@ impl SearchEngine {
     /// This pre-computes caches for optimal query performance.
     /// Call this after indexing is complete and before serving queries.
     pub fn finalize(&mut self) {
-        self.trigram_index.finalize();
+        // Release over-allocated Vec capacity accumulated during incremental push().
+        // Vec doubles on growth; after indexing N files the backing store may be 2N slots.
+        // Shrinking here can save tens to hundreds of MB on large codebases.
+        self.pending_imports.shrink_to_fit();
+        self.symbol_cache.shrink_to_fit();
+
+        if self.defer_symbol_names {
+            self.trigram_index.finalize();
+            self.symbol_names_due = true;
+        } else {
+            let trigram_index = &mut self.trigram_index;
+            let symbol_cache = &self.symbol_cache;
+            let ((), built_names) = rayon::join(
+                || trigram_index.finalize(),
+                || symbol_names::SymbolNameIndex::build(symbol_cache),
+            );
+            self.symbol_names = built_names;
+            self.symbol_names_due = false;
+            self.note_symbol_names_replaced();
+        }
 
         // Pre-compute file metadata for fast ranking
         // This enables ranking by file-level signals without reading file content
@@ -2620,13 +2784,6 @@ impl SearchEngine {
             num_files = self.file_store.len(),
             "Computed file metadata for fast ranking"
         );
-
-        // Release over-allocated Vec capacity accumulated during incremental push().
-        // Vec doubles on growth; after indexing N files the backing store may be 2N slots.
-        // Shrinking here can save tens to hundreds of MB on large codebases.
-        self.pending_imports.shrink_to_fit();
-        self.symbol_cache.shrink_to_fit();
-        self.symbol_names_due_or_rebuild();
     }
 
     /// Store the symbols of file `id`, keeping the name dictionary honest:
@@ -3245,50 +3402,102 @@ impl SearchEngine {
     }
 
     /// Intern a reference name, returning its id.
-    fn intern_ref_name(&mut self, name: &str) -> u32 {
-        if let Some(&id) = self.ref_name_ids.get(name) {
+    #[inline]
+    fn hash_ref_name(name: &str) -> u64 {
+        use std::hash::BuildHasher;
+        rustc_hash::FxBuildHasher.hash_one(name)
+    }
+
+    #[inline]
+    fn intern_ref_name_owned(
+        ref_names: &mut Vec<String>,
+        ref_name_ids: &mut hashbrown::HashTable<u32>,
+        name: String,
+    ) -> u32 {
+        let h = Self::hash_ref_name(&name);
+        if let Some(&id) = ref_name_ids.find(h, |&id| ref_names[id as usize] == name) {
             return id;
         }
-        let id = self.ref_names.len() as u32;
-        self.ref_names.push(name.to_string());
-        self.ref_name_ids.insert(name.to_string(), id);
+        let id = ref_names.len() as u32;
+        ref_names.push(name);
+        ref_name_ids.insert_unique(h, id, |&id| Self::hash_ref_name(&ref_names[id as usize]));
         id
+    }
+
+    fn store_references_into(
+        ref_names: &mut Vec<String>,
+        ref_name_ids: &mut hashbrown::HashTable<u32>,
+        reference_cache: &mut Vec<Vec<PackedRef>>,
+        id: u32,
+        refs: Vec<SymbolRef>,
+    ) {
+        let packed: Vec<PackedRef> = refs
+            .into_iter()
+            .map(|r| {
+                let name_id = Self::intern_ref_name_owned(ref_names, ref_name_ids, r.name);
+                PackedRef::new(name_id, r.line, r.column, r.kind)
+            })
+            .collect();
+        if reference_cache.len() <= id as usize {
+            reference_cache.resize_with(id as usize + 1, Vec::new);
+        }
+        reference_cache[id as usize] = packed;
     }
 
     /// Replace the reference list of `id` with `refs` (names interned).
     pub(super) fn store_references(&mut self, id: u32, refs: Vec<SymbolRef>) {
-        let packed: Vec<PackedRef> = refs
-            .into_iter()
-            .map(|r| PackedRef::new(self.intern_ref_name(&r.name), r.line, r.column, r.kind))
-            .collect();
-        while self.reference_cache.len() <= id as usize {
-            self.reference_cache.push(Vec::new());
+        Self::store_references_into(
+            &mut self.ref_names,
+            &mut self.ref_name_ids,
+            &mut self.reference_cache,
+            id,
+            refs,
+        );
+    }
+
+    /// Build the lookup table for a persisted reference name table without
+    /// duplicating any `String` allocations.
+    pub(super) fn build_ref_name_table(names: &[String]) -> hashbrown::HashTable<u32> {
+        let mut table = hashbrown::HashTable::with_capacity(names.len());
+        for (i, n) in names.iter().enumerate() {
+            let h = Self::hash_ref_name(n);
+            table.insert_unique(h, i as u32, |&id| Self::hash_ref_name(&names[id as usize]));
         }
-        self.reference_cache[id as usize] = packed;
+        table
     }
 
     /// Install a persisted name table and per-file reference lists (fresh
     /// engine only: ids in `references` must index `names`).
     pub(super) fn install_references(&mut self, names: Vec<String>, slots: usize) {
-        self.ref_name_ids = names
-            .iter()
-            .enumerate()
-            .map(|(i, n)| (n.clone(), i as u32))
-            .collect();
+        let table = Self::build_ref_name_table(&names);
+        self.install_references_prebuilt(names, table, slots);
+    }
+
+    /// Install a persisted name table along with a prebuilt lookup table.
+    pub(super) fn install_references_prebuilt(
+        &mut self,
+        names: Vec<String>,
+        table: hashbrown::HashTable<u32>,
+        slots: usize,
+    ) {
+        self.ref_name_ids = table;
         self.ref_names = names;
         self.reference_cache = vec![Vec::new(); slots];
     }
 
     pub(super) fn set_packed_references(&mut self, id: u32, refs: Vec<PackedRef>) {
-        while self.reference_cache.len() <= id as usize {
-            self.reference_cache.push(Vec::new());
+        if self.reference_cache.len() <= id as usize {
+            self.reference_cache.resize_with(id as usize + 1, Vec::new);
         }
         self.reference_cache[id as usize] = refs;
     }
 
     /// The interned id of a reference name, if any file references it.
     pub fn reference_name_id(&self, name: &str) -> Option<u32> {
-        self.ref_name_ids.get(name).copied()
+        let h = Self::hash_ref_name(name);
+        self.ref_name_ids
+            .find(h, |&id| self.ref_names[id as usize] == name)
+            .copied()
     }
 
     /// References recorded for a file (empty for unknown / removed ids).

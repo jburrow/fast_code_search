@@ -104,7 +104,7 @@ pub fn transcode_to_utf8(bytes: &[u8]) -> Result<Option<TranscodeResult>, &'stat
 /// Check if raw bytes appear to be binary content: a NUL byte in the
 /// first 8 KB, ripgrep's own test (see [`is_binary_content`]).
 pub fn is_binary_bytes(bytes: &[u8]) -> bool {
-    bytes[..bytes.len().min(BINARY_SNIFF_BYTES)].contains(&0)
+    memchr::memchr(0, &bytes[..bytes.len().min(BINARY_SNIFF_BYTES)]).is_some()
 }
 
 /// How much of a file the binary test looks at.
@@ -175,6 +175,82 @@ pub fn content_safety_check(content: &str) -> Option<&'static str> {
     tree_sitter_safety_check(content)
 }
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn nesting_depth_exceeds_max_avx2(bytes: &[u8]) -> bool {
+    use std::arch::x86_64::*;
+    let ptr = bytes.as_ptr();
+    let len = bytes.len();
+    let v_lbrace = _mm256_set1_epi8(b'{' as i8);
+    let v_lparen = _mm256_set1_epi8(b'(' as i8);
+    let v_lbrack = _mm256_set1_epi8(b'[' as i8);
+    let v_rbrace = _mm256_set1_epi8(b'}' as i8);
+    let v_rparen = _mm256_set1_epi8(b')' as i8);
+    let v_rbrack = _mm256_set1_epi8(b']' as i8);
+
+    let mut depth = 0usize;
+    let mut i = 0usize;
+    while i + 32 <= len {
+        let v = _mm256_loadu_si256(ptr.add(i) as *const __m256i);
+        let open = _mm256_or_si256(
+            _mm256_or_si256(
+                _mm256_cmpeq_epi8(v, v_lbrace),
+                _mm256_cmpeq_epi8(v, v_lparen),
+            ),
+            _mm256_cmpeq_epi8(v, v_lbrack),
+        );
+        let close = _mm256_or_si256(
+            _mm256_or_si256(
+                _mm256_cmpeq_epi8(v, v_rbrace),
+                _mm256_cmpeq_epi8(v, v_rparen),
+            ),
+            _mm256_cmpeq_epi8(v, v_rbrack),
+        );
+        let om = _mm256_movemask_epi8(open) as u32;
+        let cm = _mm256_movemask_epi8(close) as u32;
+        let mut both = om | cm;
+        if both != 0 {
+            if cm == 0 {
+                depth += om.count_ones() as usize;
+                if depth > MAX_NESTING_DEPTH {
+                    return true;
+                }
+            } else if om == 0 {
+                depth = depth.saturating_sub(cm.count_ones() as usize);
+            } else {
+                while both != 0 {
+                    let bit = both & both.wrapping_neg();
+                    if om & bit != 0 {
+                        depth += 1;
+                        if depth > MAX_NESTING_DEPTH {
+                            return true;
+                        }
+                    } else {
+                        depth = depth.saturating_sub(1);
+                    }
+                    both &= both - 1;
+                }
+            }
+        }
+        i += 32;
+    }
+    for &b in &bytes[i..] {
+        match b {
+            b'{' | b'(' | b'[' => {
+                depth += 1;
+                if depth > MAX_NESTING_DEPTH {
+                    return true;
+                }
+            }
+            b'}' | b')' | b']' => {
+                depth = depth.saturating_sub(1);
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Structural checks that make a file unsafe (or pointless) to hand to the
 /// tree-sitter C parsers: extremely long lines and extreme bracket nesting.
 ///
@@ -206,6 +282,16 @@ pub fn tree_sitter_safety_check(content: &str) -> Option<&'static str> {
 
     // Check for extreme nesting depth (generated code, fuzzer output).
     // Deeply nested bracket structures cause unbounded recursion in C parsers.
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 checked above; all loads stay within `bytes`.
+            if unsafe { nesting_depth_exceeds_max_avx2(bytes) } {
+                return Some("extreme nesting depth (likely generated code)");
+            }
+            return None;
+        }
+    }
     let mut depth: usize = 0;
     for &b in bytes {
         match b {
@@ -221,7 +307,6 @@ pub fn tree_sitter_safety_check(content: &str) -> Option<&'static str> {
             _ => {}
         }
     }
-
     None
 }
 
@@ -688,6 +773,17 @@ fn is_clean_unix_path(bytes: &[u8]) -> bool {
     if len > 1 && bytes[len - 1] == b'/' {
         return false;
     }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if len >= 33 && std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 support checked above and `len >= 33`.
+            return unsafe { is_clean_unix_path_avx2(bytes) };
+        }
+        if len >= 17 {
+            // SAFETY: SSE2 is guaranteed on x86_64 and `len >= 17`.
+            return unsafe { is_clean_unix_path_sse2(bytes) };
+        }
+    }
     const LO: u64 = 0x0101_0101_0101_0101;
     const HI: u64 = 0x8080_8080_8080_8080;
     const SLASH: u64 = 0x2f2f_2f2f_2f2f_2f2f;
@@ -714,6 +810,70 @@ fn is_clean_unix_path(bytes: &[u8]) -> bool {
     is_clean_unix_path_scalar(bytes, i)
 }
 
+#[cfg(all(unix, target_arch = "x86_64"))]
+#[target_feature(enable = "avx2")]
+unsafe fn is_clean_unix_path_avx2(bytes: &[u8]) -> bool {
+    use std::arch::x86_64::*;
+    let ptr = bytes.as_ptr();
+    let len = bytes.len();
+    let v_slash = _mm256_set1_epi8(b'/' as i8);
+    let v_dot = _mm256_set1_epi8(b'.' as i8);
+    let mut i = 0usize;
+    while i + 33 <= len {
+        let v0 = _mm256_loadu_si256(ptr.add(i) as *const __m256i);
+        let v1 = _mm256_loadu_si256(ptr.add(i + 1) as *const __m256i);
+        let eq_s0 = _mm256_cmpeq_epi8(v0, v_slash);
+        let bad1 = _mm256_or_si256(_mm256_cmpeq_epi8(v1, v_slash), _mm256_cmpeq_epi8(v1, v_dot));
+        if _mm256_movemask_epi8(_mm256_and_si256(eq_s0, bad1)) != 0 {
+            return is_clean_unix_path_scalar(bytes, i);
+        }
+        i += 32;
+    }
+    if i < len - 1 {
+        let tail = len - 33;
+        let v0 = _mm256_loadu_si256(ptr.add(tail) as *const __m256i);
+        let v1 = _mm256_loadu_si256(ptr.add(tail + 1) as *const __m256i);
+        let eq_s0 = _mm256_cmpeq_epi8(v0, v_slash);
+        let bad1 = _mm256_or_si256(_mm256_cmpeq_epi8(v1, v_slash), _mm256_cmpeq_epi8(v1, v_dot));
+        if _mm256_movemask_epi8(_mm256_and_si256(eq_s0, bad1)) != 0 {
+            return is_clean_unix_path_scalar(bytes, tail);
+        }
+    }
+    true
+}
+
+#[cfg(all(unix, target_arch = "x86_64"))]
+#[target_feature(enable = "sse2")]
+unsafe fn is_clean_unix_path_sse2(bytes: &[u8]) -> bool {
+    use std::arch::x86_64::*;
+    let ptr = bytes.as_ptr();
+    let len = bytes.len();
+    let v_slash = _mm_set1_epi8(b'/' as i8);
+    let v_dot = _mm_set1_epi8(b'.' as i8);
+    let mut i = 0usize;
+    while i + 17 <= len {
+        let v0 = _mm_loadu_si128(ptr.add(i) as *const __m128i);
+        let v1 = _mm_loadu_si128(ptr.add(i + 1) as *const __m128i);
+        let eq_s0 = _mm_cmpeq_epi8(v0, v_slash);
+        let bad1 = _mm_or_si128(_mm_cmpeq_epi8(v1, v_slash), _mm_cmpeq_epi8(v1, v_dot));
+        if _mm_movemask_epi8(_mm_and_si128(eq_s0, bad1)) != 0 {
+            return is_clean_unix_path_scalar(bytes, i);
+        }
+        i += 16;
+    }
+    if i < len - 1 {
+        let tail = len - 17;
+        let v0 = _mm_loadu_si128(ptr.add(tail) as *const __m128i);
+        let v1 = _mm_loadu_si128(ptr.add(tail + 1) as *const __m128i);
+        let eq_s0 = _mm_cmpeq_epi8(v0, v_slash);
+        let bad1 = _mm_or_si128(_mm_cmpeq_epi8(v1, v_slash), _mm_cmpeq_epi8(v1, v_dot));
+        if _mm_movemask_epi8(_mm_and_si128(eq_s0, bad1)) != 0 {
+            return is_clean_unix_path_scalar(bytes, tail);
+        }
+    }
+    true
+}
+
 #[cfg(unix)]
 #[inline]
 fn is_clean_unix_path_scalar(bytes: &[u8], mut i: usize) -> bool {
@@ -731,6 +891,58 @@ fn is_clean_unix_path_scalar(bytes: &[u8], mut i: usize) -> bool {
         i += 1;
     }
     true
+}
+
+/// Fast `Path::parent()` on clean Unix paths using `memrchr(b'/')`, avoiding
+/// `Path::components()` (`parse_next_component_back`), with exact fallback to
+/// `Path::parent()` for non-canonical edge cases.
+#[inline]
+pub(crate) fn parent_fast(path: &std::path::Path) -> Option<&std::path::Path> {
+    #[cfg(unix)]
+    {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let bytes = path.as_os_str().as_bytes();
+        let len = bytes.len();
+        if len > 1 && bytes[len - 1] != b'/' {
+            if let Some(pos) = memchr::memrchr(b'/', bytes) {
+                if pos == 0 {
+                    if len > 2 || bytes[1] != b'.' {
+                        return Some(std::path::Path::new(OsStr::from_bytes(&bytes[..1])));
+                    }
+                } else if bytes[pos - 1] != b'/'
+                    && !(pos + 2 == len && bytes[pos + 1] == b'.')
+                    && !(bytes[pos - 1] == b'.' && (pos == 1 || bytes[pos - 2] == b'/'))
+                {
+                    return Some(std::path::Path::new(OsStr::from_bytes(&bytes[..pos])));
+                }
+            }
+        }
+    }
+    path.parent()
+}
+
+/// Fast `Path::file_name()` on clean Unix paths using `memrchr(b'/')`, with
+/// exact fallback to `Path::file_name()` for trailing slashes or `.` / `..`.
+#[inline]
+pub(crate) fn file_name_fast(path: &std::path::Path) -> Option<&std::ffi::OsStr> {
+    #[cfg(unix)]
+    {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let bytes = path.as_os_str().as_bytes();
+        let len = bytes.len();
+        if len > 0 && bytes[len - 1] != b'/' {
+            let name = match memchr::memrchr(b'/', bytes) {
+                Some(pos) => &bytes[pos + 1..],
+                None => bytes,
+            };
+            if name != b"." && name != b".." {
+                return Some(OsStr::from_bytes(name));
+            }
+        }
+    }
+    path.file_name()
 }
 
 #[cfg(unix)]
@@ -949,5 +1161,65 @@ mod fast_path_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn fast_path_helpers_match_std_across_lengths() {
+        let mut long_clean = String::from("/workspace");
+        for i in 0..12 {
+            long_clean.push_str(&format!("/segment_{i:02}"));
+            let p = Path::new(&long_clean);
+            assert_eq!(parent_fast(p), p.parent(), "parent mismatch for {p:?}");
+            assert_eq!(
+                file_name_fast(p),
+                p.file_name(),
+                "file_name mismatch for {p:?}"
+            );
+            // Hidden directory & dirty variants at every SIMD length
+            for suffix in ["/.git/config", "//dup", "/./cur", "/trail/", "/.."] {
+                let dirty = format!("{long_clean}{suffix}");
+                let dp = Path::new(&dirty);
+                assert_eq!(parent_fast(dp), dp.parent(), "parent mismatch for {dp:?}");
+                assert_eq!(
+                    file_name_fast(dp),
+                    dp.file_name(),
+                    "file_name mismatch for {dp:?}"
+                );
+                assert!(
+                    FastPath::new(dp) == FastPath::new(dp),
+                    "reflexive eq for {dp:?}"
+                );
+            }
+        }
+        // Short edge cases
+        for s in ["", "/", "//", ".", "..", "a", "/a", "a/", "/a/", "/.env"] {
+            let p = Path::new(s);
+            assert_eq!(parent_fast(p), p.parent(), "parent mismatch for {s:?}");
+            assert_eq!(
+                file_name_fast(p),
+                p.file_name(),
+                "file_name mismatch for {s:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn simd_nesting_safety_check_boundaries() {
+        // Depth 500 across >32-byte SIMD chunks -> ok (`None`)
+        let mut ok_src = "a".repeat(31);
+        ok_src.push_str(&"(".repeat(500));
+        ok_src.push_str(&")".repeat(500));
+        ok_src.push_str(&"b".repeat(40));
+        assert!(tree_sitter_safety_check(&ok_src).is_none());
+
+        // Depth 501 across >32-byte SIMD chunks -> rejected (`Some(reason)`)
+        let mut deep_src = "a".repeat(31);
+        deep_src.push_str(&"{".repeat(501));
+        deep_src.push_str(&"}".repeat(501));
+        assert!(tree_sitter_safety_check(&deep_src).is_some());
+
+        // Balanced shallow nesting with many brackets
+        let repeated = "fn f(a: [u8; 4]) { let x = (1 + 2); }\n".repeat(40);
+        assert!(tree_sitter_safety_check(&repeated).is_none());
     }
 }

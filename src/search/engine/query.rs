@@ -301,6 +301,56 @@ unsafe fn skip_newlines_avx2(bytes: &[u8], start: usize, mut skip: usize) -> Opt
     let len = bytes.len();
     let mut i = start;
 
+    if skip >= 64 && i + 256 <= len {
+        let zero = _mm256_setzero_si256();
+        while skip >= 64 && i + 256 <= len {
+            let mut acc = _mm256_setzero_si256();
+            acc = _mm256_sub_epi8(
+                acc,
+                _mm256_cmpeq_epi8(_mm256_loadu_si256(ptr.add(i) as *const __m256i), nl),
+            );
+            acc = _mm256_sub_epi8(
+                acc,
+                _mm256_cmpeq_epi8(_mm256_loadu_si256(ptr.add(i + 32) as *const __m256i), nl),
+            );
+            acc = _mm256_sub_epi8(
+                acc,
+                _mm256_cmpeq_epi8(_mm256_loadu_si256(ptr.add(i + 64) as *const __m256i), nl),
+            );
+            acc = _mm256_sub_epi8(
+                acc,
+                _mm256_cmpeq_epi8(_mm256_loadu_si256(ptr.add(i + 96) as *const __m256i), nl),
+            );
+            acc = _mm256_sub_epi8(
+                acc,
+                _mm256_cmpeq_epi8(_mm256_loadu_si256(ptr.add(i + 128) as *const __m256i), nl),
+            );
+            acc = _mm256_sub_epi8(
+                acc,
+                _mm256_cmpeq_epi8(_mm256_loadu_si256(ptr.add(i + 160) as *const __m256i), nl),
+            );
+            acc = _mm256_sub_epi8(
+                acc,
+                _mm256_cmpeq_epi8(_mm256_loadu_si256(ptr.add(i + 192) as *const __m256i), nl),
+            );
+            acc = _mm256_sub_epi8(
+                acc,
+                _mm256_cmpeq_epi8(_mm256_loadu_si256(ptr.add(i + 224) as *const __m256i), nl),
+            );
+            let sad = _mm256_sad_epu8(acc, zero);
+            let cnt = (_mm256_extract_epi64(sad, 0) as u64
+                + _mm256_extract_epi64(sad, 1) as u64
+                + _mm256_extract_epi64(sad, 2) as u64
+                + _mm256_extract_epi64(sad, 3) as u64) as usize;
+            if cnt < skip {
+                skip -= cnt;
+                i += 256;
+            } else {
+                break;
+            }
+        }
+    }
+
     while i + 128 <= len {
         let m0 = _mm256_movemask_epi8(_mm256_cmpeq_epi8(
             _mm256_loadu_si256(ptr.add(i) as *const __m256i),
@@ -518,6 +568,22 @@ impl SearchEngine {
                 1.0
             }
         };
+        let name_factor_raw = |raw: &str| -> f64 {
+            if raw.is_ascii() && query_lower.is_ascii() {
+                if raw.len() == query_lower.len() && raw.eq_ignore_ascii_case(&query_lower) {
+                    w.symbol_exact_name
+                } else if raw.len() > query_lower.len()
+                    && raw.as_bytes()[..query_lower.len()]
+                        .eq_ignore_ascii_case(query_lower.as_bytes())
+                {
+                    w.symbol_prefix_name
+                } else {
+                    1.0
+                }
+            } else {
+                name_factor(&fold_str(raw))
+            }
+        };
         let kind_factor = |kind: &SymbolType| match kind {
             SymbolType::Variable | SymbolType::Constant => w.symbol_value_kind,
             // A file whose only match is its name is still a result (phase 2
@@ -559,7 +625,7 @@ impl SearchEngine {
                 let name = syms.name(s.name);
                 if name_matches(name) {
                     let v = score(
-                        name_factor(&fold_str(name)),
+                        name_factor_raw(name),
                         kind_factor(&SymbolType::from_index(s.kind())),
                         id,
                     );
@@ -670,7 +736,7 @@ impl SearchEngine {
         if scored.len() > keep && need > 0 {
             let max_base_factors = w.exact_case * w.symbol_definition * w.line_start * w.whole_word;
             let boost = |id: u32| limits.scope.as_ref().map_or(1.0, |s| s.boost(id));
-            let mut upper_ranked: Vec<(f64, u32)> = scored
+            let mut upper_ranked: Vec<(f64, u32, Vec<u32>)> = scored
                 .iter()
                 .take(keep)
                 .map(|&(_, id)| {
@@ -685,17 +751,19 @@ impl SearchEngine {
                     let path_factor = (if is_test_path { w.test_path } else { 1.0 })
                         * (if is_src_lib { w.src_lib_dir } else { 1.0 });
                     let mut doc_upper = 0.0f64;
+                    let mut matched_indices: Vec<u32> = Vec::new();
                     if let Some(syms) = self.symbol_cache.get(id) {
-                        for s in syms.packed() {
+                        for (sym_idx, s) in syms.packed().iter().enumerate() {
                             let name = syms.name(s.name);
                             if !name_matches(name) {
                                 continue;
                             }
+                            matched_indices.push(sym_idx as u32);
                             let kind = SymbolType::from_index(s.kind());
                             let sym_upper = if kind == SymbolType::FileName {
                                 w.filename_hit * dep_boost
                             } else {
-                                let nf = name_factor(&fold_str(name));
+                                let nf = name_factor_raw(name);
                                 let kf = match kind {
                                     SymbolType::Variable | SymbolType::Constant => {
                                         w.symbol_value_kind
@@ -723,7 +791,7 @@ impl SearchEngine {
                         }
                     }
                     // Tiny safety margin for floating-point multiplication order.
-                    (doc_upper * boost(id) * (1.0 + 1e-9), id)
+                    (doc_upper * boost(id) * (1.0 + 1e-9), id, matched_indices)
                 })
                 .collect();
             upper_ranked.sort_unstable_by(|a, b| {
@@ -762,17 +830,18 @@ impl SearchEngine {
                 let end = (idx + batch_size).min(upper_ranked.len());
                 let per: Vec<(u32, Option<Vec<RawMatch>>)> = upper_ranked[idx..end]
                     .par_iter()
-                    .map(|&(_, doc_id)| {
+                    .map(|&(_, doc_id, ref matched_indices)| {
                         if doc_run.exhausted() {
                             return (doc_id, None);
                         }
                         (
                             doc_id,
-                            self.search_symbols_in_document_opts(
+                            self.search_symbols_in_document_with_indices(
                                 doc_id,
                                 query,
                                 &query_lower,
                                 opts,
+                                Some(matched_indices.as_slice()),
                                 &doc_run,
                             ),
                         )
@@ -1606,13 +1675,14 @@ impl SearchEngine {
             matches
         };
         let expected_size = self.expected_size_hint(doc_id);
-        let use_partial = wanted_lines.last().copied().unwrap_or(usize::MAX) < 120;
-        let matches = if use_partial {
+        let last_line = wanted_lines.last().copied().unwrap_or(usize::MAX);
+        let matches = if last_line < 300 {
+            let prefix_bytes = ((last_line + 1) * 96).clamp(4096, 32768);
             self.file_store
                 .with_partial_bytes_hint(
                     doc_id,
                     expected_size,
-                    8192,
+                    prefix_bytes,
                     |raw, is_complete| {
                         SymbolLines::from_sorted_bytes_utf8_prefix(raw, &wanted_lines, is_complete)
                             .map(|lines| build_matches(&lines))
@@ -1650,40 +1720,78 @@ impl SearchEngine {
         opts: SearchOptions,
         run: &QueryRun,
     ) -> Option<Vec<RawMatch>> {
+        self.search_symbols_in_document_with_indices(
+            doc_id,
+            original_query,
+            query_lower,
+            opts,
+            None,
+            run,
+        )
+    }
+
+    /// [`Self::search_symbols_in_document_opts`], optionally reusing the matching
+    /// symbol indices already collected during Phase 1 upper-bound scoring so
+    /// `symbols.packed()` is not scanned twice.
+    fn search_symbols_in_document_with_indices(
+        &self,
+        doc_id: u32,
+        original_query: &str,
+        query_lower: &str,
+        opts: SearchOptions,
+        pre_matched: Option<&[u32]>,
+        run: &QueryRun,
+    ) -> Option<Vec<RawMatch>> {
         // Consult the symbol cache BEFORE touching file content: most
         // candidates have no matching symbol and must cost no I/O.
         let symbols = self.symbol_cache.get(doc_id)?;
-        let ql_bytes = query_lower.as_bytes();
-        let oq_bytes = original_query.as_bytes();
-        let query_is_ascii = query_lower.is_ascii() && !ql_bytes.is_empty();
-        let query_has_sk = query_is_ascii && (ql_bytes.contains(&b's') || ql_bytes.contains(&b'k'));
-        let ascii_needle = AsciiCiNeedle::new(ql_bytes);
-        let name_matches = |name: &str| -> bool {
-            match (opts.case_sensitive, opts.whole_word) {
-                (true, true) => name == original_query,
-                (true, false) => contains_bytes_fast(name.as_bytes(), oq_bytes),
-                (false, true) => {
-                    name.eq_ignore_ascii_case(original_query) || *fold_str(name) == *query_lower
-                }
-                (false, false) => {
-                    if query_is_ascii && (!query_has_sk || name.is_ascii()) {
-                        ascii_needle.contains_bytes(name.as_bytes())
-                    } else {
-                        contains_case_insensitive(name, query_lower)
-                    }
-                }
-            }
-        };
+        let packed = symbols.packed();
         let mut matching_symbols: Vec<(&str, SymbolType, usize)> = Vec::new();
         let mut wanted_lines: Vec<usize> = Vec::new();
-        for s in symbols.packed() {
-            let name = symbols.name(s.name);
-            if name_matches(name) {
+        if let Some(indices) = pre_matched {
+            matching_symbols.reserve(indices.len());
+            for &sym_idx in indices {
+                let s = &packed[sym_idx as usize];
+                let name = symbols.name(s.name);
                 let kind = SymbolType::from_index(s.kind());
                 let line = s.line as usize;
                 matching_symbols.push((name, kind, line));
                 if kind != SymbolType::FileName && wanted_lines.last() != Some(&line) {
                     wanted_lines.push(line);
+                }
+            }
+        } else {
+            let ql_bytes = query_lower.as_bytes();
+            let oq_bytes = original_query.as_bytes();
+            let query_is_ascii = query_lower.is_ascii() && !ql_bytes.is_empty();
+            let query_has_sk =
+                query_is_ascii && (ql_bytes.contains(&b's') || ql_bytes.contains(&b'k'));
+            let ascii_needle = AsciiCiNeedle::new(ql_bytes);
+            let name_matches = |name: &str| -> bool {
+                match (opts.case_sensitive, opts.whole_word) {
+                    (true, true) => name == original_query,
+                    (true, false) => contains_bytes_fast(name.as_bytes(), oq_bytes),
+                    (false, true) => {
+                        name.eq_ignore_ascii_case(original_query) || *fold_str(name) == *query_lower
+                    }
+                    (false, false) => {
+                        if query_is_ascii && (!query_has_sk || name.is_ascii()) {
+                            ascii_needle.contains_bytes(name.as_bytes())
+                        } else {
+                            contains_case_insensitive(name, query_lower)
+                        }
+                    }
+                }
+            };
+            for s in packed {
+                let name = symbols.name(s.name);
+                if name_matches(name) {
+                    let kind = SymbolType::from_index(s.kind());
+                    let line = s.line as usize;
+                    matching_symbols.push((name, kind, line));
+                    if kind != SymbolType::FileName && wanted_lines.last() != Some(&line) {
+                        wanted_lines.push(line);
+                    }
                 }
             }
         }
@@ -1704,6 +1812,7 @@ impl SearchEngine {
         let dependency_boost = RankingWeights::DEFAULT.dependency_boost(dependency_count);
 
         let (is_src_lib, is_test_path) = self.path_signals_for(doc_id, &file.path);
+        let query_ascii = query_lower.is_ascii();
 
         let build_matches = |lines: &SymbolLines<'_>| -> Vec<RawMatch> {
             let mut matches: Vec<RawMatch> = Vec::with_capacity(matching_symbols.len());
@@ -1750,13 +1859,15 @@ impl SearchEngine {
                     continue;
                 }
 
-                let name_lower = fold_str(sym_name);
                 // Find where the symbol name appears in the line
                 let (match_start, match_end) =
                     match find_match_position_case_insensitive(line, query_lower) {
                         Some(pos) => pos,
-                        None => find_match_position_case_insensitive(line, &name_lower)
-                            .unwrap_or((0, 0)),
+                        None => {
+                            let name_lower = fold_str(sym_name);
+                            find_match_position_case_insensitive(line, &name_lower)
+                                .unwrap_or((0, 0))
+                        }
                     };
 
                 // Calculate score - symbols always get the symbol definition boost
@@ -1774,12 +1885,28 @@ impl SearchEngine {
                 // exact > prefix > substring, and definitions of types/functions
                 // slightly above variables/constants with the same match quality.
                 let w = &RankingWeights::DEFAULT;
-                let name_factor = if name_lower.as_ref() == query_lower {
-                    w.symbol_exact_name
-                } else if name_lower.starts_with(query_lower) {
-                    w.symbol_prefix_name
+                let name_factor = if query_ascii && sym_name.is_ascii() {
+                    if sym_name.len() == query_lower.len()
+                        && sym_name.eq_ignore_ascii_case(query_lower)
+                    {
+                        w.symbol_exact_name
+                    } else if sym_name.len() > query_lower.len()
+                        && sym_name.as_bytes()[..query_lower.len()]
+                            .eq_ignore_ascii_case(query_lower.as_bytes())
+                    {
+                        w.symbol_prefix_name
+                    } else {
+                        1.0
+                    }
                 } else {
-                    1.0
+                    let name_lower = fold_str(sym_name);
+                    if name_lower.as_ref() == query_lower {
+                        w.symbol_exact_name
+                    } else if name_lower.starts_with(query_lower) {
+                        w.symbol_prefix_name
+                    } else {
+                        1.0
+                    }
                 };
                 let kind_factor = match sym_type {
                     SymbolType::Variable | SymbolType::Constant => w.symbol_value_kind,
@@ -1837,13 +1964,14 @@ impl SearchEngine {
             build_matches(&SymbolLines { lines: Vec::new() })
         } else {
             let expected_size = self.expected_size_hint(doc_id);
-            let use_partial = wanted_lines.last().copied().unwrap_or(usize::MAX) < 120;
-            if use_partial {
+            let last_line = wanted_lines.last().copied().unwrap_or(usize::MAX);
+            if last_line < 300 {
+                let prefix_bytes = ((last_line + 1) * 96).clamp(4096, 32768);
                 self.file_store
                     .with_partial_bytes_hint(
                         doc_id,
                         expected_size,
-                        8192,
+                        prefix_bytes,
                         |raw, is_complete| {
                             SymbolLines::from_sorted_bytes_utf8_prefix(
                                 raw,
@@ -1908,6 +2036,30 @@ impl SearchEngine {
         let dependency_boost = RankingWeights::DEFAULT.dependency_boost(dependency_count);
         let expected_size = self.expected_size_hint(doc_id);
 
+        // Pre-compute hoisted ASCII case-insensitive matcher once per document for ExactAsciiCi.
+        let exact_ci_matcher = match &analysis.fast_path {
+            Some(FastRegexPath::ExactAsciiCi { lower }) if !lower.is_empty() => {
+                let lb = lower.as_bytes();
+                Some((
+                    AsciiCiNeedle::new(lb),
+                    lb.contains(&b's') || lb.contains(&b'k'),
+                    lower.as_str(),
+                ))
+            }
+            _ => None,
+        };
+        let exact_ci_matches = |name: &str| -> bool {
+            if let Some((needle, has_sk, lower)) = &exact_ci_matcher {
+                if !*has_sk || name.is_ascii() {
+                    needle.contains_bytes(name.as_bytes())
+                } else {
+                    contains_case_insensitive(name, lower)
+                }
+            } else {
+                false
+            }
+        };
+
         let filename_fallback = |matches: &mut Vec<RawMatch>| {
             if !matches.is_empty() {
                 return;
@@ -1919,9 +2071,7 @@ impl SearchEngine {
                 }
                 let name = symbols.name(s.name);
                 match &analysis.fast_path {
-                    Some(FastRegexPath::ExactAsciiCi { lower }) => {
-                        contains_case_insensitive(name, lower)
-                    }
+                    Some(FastRegexPath::ExactAsciiCi { .. }) => exact_ci_matches(name),
                     Some(fp) => fp.is_match_str(name, regex),
                     None => regex.is_match(name),
                 }
@@ -2150,10 +2300,9 @@ impl SearchEngine {
                                     return true;
                                 }
                                 let is_symbol = match fast_path {
-                                    FastRegexPath::ExactAsciiCi { lower } => maps
-                                        .any_name_in_slice(sym_slice, |name| {
-                                            contains_case_insensitive(name, lower)
-                                        }),
+                                    FastRegexPath::ExactAsciiCi { .. } => {
+                                        maps.any_name_in_slice(sym_slice, exact_ci_matches)
+                                    }
                                     fp => maps.any_name_in_slice(sym_slice, |name| {
                                         fp.is_match_str(name, regex)
                                     }),
@@ -2222,14 +2371,37 @@ impl SearchEngine {
                                     .required_byte
                                     .is_none_or(|b| memchr::memchr(b, raw).is_some())
                                 {
-                                    let mut line_num = 0usize;
-                                    let mut counted_upto = 0usize;
-                                    let mut from = 0usize;
-                                    let anchor_len = chain.anchor_len;
-                                    let min_other = chain.min_other_len;
-                                    let adj_table = &chain.adj_table;
-                                    let raw_len = raw.len();
-                                    let mut emit_hit =
+                                    #[cfg(target_arch = "x86_64")]
+                                    let ran_avx2 = if chain.anchor_len == 2
+                                        && !chain.anchor_self_overlaps
+                                        && raw.len() >= 64
+                                        && std::arch::is_x86_feature_detected!("avx2")
+                                    {
+                                        // SAFETY: AVX2 checked above; `anchor_len == 2` and non-overlapping.
+                                        unsafe {
+                                            super::text::for_each_prefix_chain_2byte_avx2(
+                                                raw,
+                                                chain,
+                                                |hit| {
+                                                    emit(hit.line_num, hit.line, hit.start, hit.end)
+                                                },
+                                            )?;
+                                        }
+                                        true
+                                    } else {
+                                        false
+                                    };
+                                    #[cfg(not(target_arch = "x86_64"))]
+                                    let ran_avx2 = false;
+                                    if !ran_avx2 {
+                                        let mut line_num = 0usize;
+                                        let mut counted_upto = 0usize;
+                                        let mut from = 0usize;
+                                        let anchor_len = chain.anchor_len;
+                                        let min_other = chain.min_other_len;
+                                        let adj_table = &chain.adj_table;
+                                        let raw_len = raw.len();
+                                        let mut emit_hit =
                                         |m_start: usize,
                                          m_end: usize,
                                          cur_from: usize|
@@ -2269,106 +2441,107 @@ impl SearchEngine {
                                                 Some(None)
                                             }
                                         };
-                                    if anchor_len == 1 {
-                                        for p in memchr::memchr_iter(chain.anchor_byte, raw) {
-                                            if p < from {
-                                                continue;
+                                        if anchor_len == 1 {
+                                            for p in memchr::memchr_iter(chain.anchor_byte, raw) {
+                                                if p < from {
+                                                    continue;
+                                                }
+                                                let tail = p + 1;
+                                                if tail + min_other > raw_len {
+                                                    break;
+                                                }
+                                                let adj = adj_table
+                                                    [unsafe { *raw.get_unchecked(tail) } as usize];
+                                                if adj == 0 {
+                                                    continue;
+                                                }
+                                                if adj == 2 {
+                                                    return None;
+                                                }
+                                                let m_end = match chain
+                                                    .match_forward_tail_after_adj(raw, tail)
+                                                {
+                                                    ChainMatch::Matched(end) => end,
+                                                    ChainMatch::NoMatch => continue,
+                                                    ChainMatch::NonAscii => return None,
+                                                };
+                                                match emit_hit(p, m_end, from)? {
+                                                    Some(next) => from = next,
+                                                    None => break,
+                                                }
                                             }
-                                            let tail = p + 1;
-                                            if tail + min_other > raw_len {
-                                                break;
+                                        } else if !chain.anchor_self_overlaps {
+                                            for p in chain.anchor_finder.find_iter(raw) {
+                                                if p < from {
+                                                    continue;
+                                                }
+                                                let tail = p + anchor_len;
+                                                if tail + min_other > raw_len {
+                                                    break;
+                                                }
+                                                let adj = adj_table
+                                                    [unsafe { *raw.get_unchecked(tail) } as usize];
+                                                if adj == 0 {
+                                                    continue;
+                                                }
+                                                if adj == 2 {
+                                                    return None;
+                                                }
+                                                let m_end = match chain
+                                                    .match_forward_tail_after_adj(raw, tail)
+                                                {
+                                                    ChainMatch::Matched(end) => end,
+                                                    ChainMatch::NoMatch => continue,
+                                                    ChainMatch::NonAscii => return None,
+                                                };
+                                                match emit_hit(p, m_end, from)? {
+                                                    Some(next) => from = next,
+                                                    None => break,
+                                                }
                                             }
-                                            let adj = adj_table
-                                                [unsafe { *raw.get_unchecked(tail) } as usize];
-                                            if adj == 0 {
-                                                continue;
-                                            }
-                                            if adj == 2 {
-                                                return None;
-                                            }
-                                            let m_end = match chain
-                                                .match_forward_tail_after_adj(raw, tail)
-                                            {
-                                                ChainMatch::Matched(end) => end,
-                                                ChainMatch::NoMatch => continue,
-                                                ChainMatch::NonAscii => return None,
-                                            };
-                                            match emit_hit(p, m_end, from)? {
-                                                Some(next) => from = next,
-                                                None => break,
-                                            }
-                                        }
-                                    } else if !chain.anchor_self_overlaps {
-                                        for p in chain.anchor_finder.find_iter(raw) {
-                                            if p < from {
-                                                continue;
-                                            }
-                                            let tail = p + anchor_len;
-                                            if tail + min_other > raw_len {
-                                                break;
-                                            }
-                                            let adj = adj_table
-                                                [unsafe { *raw.get_unchecked(tail) } as usize];
-                                            if adj == 0 {
-                                                continue;
-                                            }
-                                            if adj == 2 {
-                                                return None;
-                                            }
-                                            let m_end = match chain
-                                                .match_forward_tail_after_adj(raw, tail)
-                                            {
-                                                ChainMatch::Matched(end) => end,
-                                                ChainMatch::NoMatch => continue,
-                                                ChainMatch::NonAscii => return None,
-                                            };
-                                            match emit_hit(p, m_end, from)? {
-                                                Some(next) => from = next,
-                                                None => break,
-                                            }
-                                        }
-                                    } else {
-                                        let mut search_from = 0usize;
-                                        while search_from < raw_len {
-                                            let Some(rel) =
-                                                chain.anchor_finder.find(&raw[search_from..])
-                                            else {
-                                                break;
-                                            };
-                                            let p = search_from + rel;
-                                            if p < from {
-                                                search_from = from;
-                                                continue;
-                                            }
-                                            let tail = p + anchor_len;
-                                            if tail + min_other > raw_len {
-                                                break;
-                                            }
-                                            let adj = adj_table
-                                                [unsafe { *raw.get_unchecked(tail) } as usize];
-                                            if adj == 0 {
-                                                search_from = p + 1;
-                                                continue;
-                                            }
-                                            if adj == 2 {
-                                                return None;
-                                            }
-                                            let m_end = match chain
-                                                .match_forward_tail_after_adj(raw, tail)
-                                            {
-                                                ChainMatch::Matched(end) => end,
-                                                ChainMatch::NoMatch => {
+                                        } else {
+                                            let mut search_from = 0usize;
+                                            while search_from < raw_len {
+                                                let Some(rel) =
+                                                    chain.anchor_finder.find(&raw[search_from..])
+                                                else {
+                                                    break;
+                                                };
+                                                let p = search_from + rel;
+                                                if p < from {
+                                                    search_from = from;
+                                                    continue;
+                                                }
+                                                let tail = p + anchor_len;
+                                                if tail + min_other > raw_len {
+                                                    break;
+                                                }
+                                                let adj = adj_table
+                                                    [unsafe { *raw.get_unchecked(tail) } as usize];
+                                                if adj == 0 {
                                                     search_from = p + 1;
                                                     continue;
                                                 }
-                                                ChainMatch::NonAscii => return None,
-                                            };
-                                            match emit_hit(p, m_end, from)? {
-                                                Some(next) => {
-                                                    from = next;
-                                                    search_from = next;
+                                                if adj == 2 {
+                                                    return None;
                                                 }
-                                                None => break,
+                                                let m_end = match chain
+                                                    .match_forward_tail_after_adj(raw, tail)
+                                                {
+                                                    ChainMatch::Matched(end) => end,
+                                                    ChainMatch::NoMatch => {
+                                                        search_from = p + 1;
+                                                        continue;
+                                                    }
+                                                    ChainMatch::NonAscii => return None,
+                                                };
+                                                match emit_hit(p, m_end, from)? {
+                                                    Some(next) => {
+                                                        from = next;
+                                                        search_from = next;
+                                                    }
+                                                    None => break,
+                                                }
                                             }
                                         }
                                     }
@@ -2379,14 +2552,48 @@ impl SearchEngine {
                                     .required_byte
                                     .is_none_or(|b| memchr::memchr(b, raw).is_some())
                                 {
-                                    let mut line_num = 0usize;
-                                    let mut counted_upto = 0usize;
-                                    let mut from = 0usize;
-                                    let anchor_len = chain.anchor_len;
-                                    let min_other = chain.min_other_len;
-                                    let adj_table = &chain.adj_table;
-                                    let raw_len = raw.len();
-                                    let mut emit_hit =
+                                    #[cfg(target_arch = "x86_64")]
+                                    let ran_avx2 = if let Some((lo, span)) = chain.adj_range {
+                                        if chain.anchor_len == 1
+                                            && chain.min_other_len >= 1
+                                            && raw.len() >= 64
+                                            && std::arch::is_x86_feature_detected!("avx2")
+                                        {
+                                            // SAFETY: AVX2 checked above; `anchor_len == 1`, `span <= 126`, `min_other_len >= 1`.
+                                            unsafe {
+                                                super::text::for_each_suffix_chain_range_avx2(
+                                                    raw,
+                                                    chain,
+                                                    lo,
+                                                    span,
+                                                    |hit| {
+                                                        emit(
+                                                            hit.line_num,
+                                                            hit.line,
+                                                            hit.start,
+                                                            hit.end,
+                                                        )
+                                                    },
+                                                )?;
+                                            }
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    } else {
+                                        false
+                                    };
+                                    #[cfg(not(target_arch = "x86_64"))]
+                                    let ran_avx2 = false;
+                                    if !ran_avx2 {
+                                        let mut line_num = 0usize;
+                                        let mut counted_upto = 0usize;
+                                        let mut from = 0usize;
+                                        let anchor_len = chain.anchor_len;
+                                        let min_other = chain.min_other_len;
+                                        let adj_table = &chain.adj_table;
+                                        let raw_len = raw.len();
+                                        let mut emit_hit =
                                         |m_start: usize,
                                          m_end: usize,
                                          cur_from: usize|
@@ -2426,95 +2633,96 @@ impl SearchEngine {
                                                 Some(None)
                                             }
                                         };
-                                    if anchor_len == 1 {
-                                        for p in memchr::memchr_iter(chain.anchor_byte, raw) {
-                                            if p < from + min_other {
-                                                continue;
+                                        if anchor_len == 1 {
+                                            for p in memchr::memchr_iter(chain.anchor_byte, raw) {
+                                                if p < from + min_other {
+                                                    continue;
+                                                }
+                                                // SAFETY: `p` is within `raw` and `p >= from + min_other >= 1`.
+                                                let adj = adj_table
+                                                    [unsafe { *raw.get_unchecked(p - 1) } as usize];
+                                                if adj == 0 {
+                                                    continue;
+                                                }
+                                                if adj == 2 {
+                                                    return None;
+                                                }
+                                                let m_start = match chain
+                                                    .match_backward_head_after_adj(raw, from, p)
+                                                {
+                                                    ChainMatch::Matched(start) => start,
+                                                    ChainMatch::NoMatch => continue,
+                                                    ChainMatch::NonAscii => return None,
+                                                };
+                                                match emit_hit(m_start, p + 1, from)? {
+                                                    Some(next) => from = next,
+                                                    None => break,
+                                                }
                                             }
-                                            // SAFETY: `p` is within `raw` and `p >= from + min_other >= 1`.
-                                            let adj = adj_table
-                                                [unsafe { *raw.get_unchecked(p - 1) } as usize];
-                                            if adj == 0 {
-                                                continue;
+                                        } else if !chain.anchor_self_overlaps {
+                                            for p in chain.anchor_finder.find_iter(raw) {
+                                                if p < from + min_other {
+                                                    continue;
+                                                }
+                                                let adj = adj_table
+                                                    [unsafe { *raw.get_unchecked(p - 1) } as usize];
+                                                if adj == 0 {
+                                                    continue;
+                                                }
+                                                if adj == 2 {
+                                                    return None;
+                                                }
+                                                let m_start = match chain
+                                                    .match_backward_head_after_adj(raw, from, p)
+                                                {
+                                                    ChainMatch::Matched(start) => start,
+                                                    ChainMatch::NoMatch => continue,
+                                                    ChainMatch::NonAscii => return None,
+                                                };
+                                                match emit_hit(m_start, p + anchor_len, from)? {
+                                                    Some(next) => from = next,
+                                                    None => break,
+                                                }
                                             }
-                                            if adj == 2 {
-                                                return None;
-                                            }
-                                            let m_start = match chain
-                                                .match_backward_head_after_adj(raw, from, p)
-                                            {
-                                                ChainMatch::Matched(start) => start,
-                                                ChainMatch::NoMatch => continue,
-                                                ChainMatch::NonAscii => return None,
-                                            };
-                                            match emit_hit(m_start, p + 1, from)? {
-                                                Some(next) => from = next,
-                                                None => break,
-                                            }
-                                        }
-                                    } else if !chain.anchor_self_overlaps {
-                                        for p in chain.anchor_finder.find_iter(raw) {
-                                            if p < from + min_other {
-                                                continue;
-                                            }
-                                            let adj = adj_table
-                                                [unsafe { *raw.get_unchecked(p - 1) } as usize];
-                                            if adj == 0 {
-                                                continue;
-                                            }
-                                            if adj == 2 {
-                                                return None;
-                                            }
-                                            let m_start = match chain
-                                                .match_backward_head_after_adj(raw, from, p)
-                                            {
-                                                ChainMatch::Matched(start) => start,
-                                                ChainMatch::NoMatch => continue,
-                                                ChainMatch::NonAscii => return None,
-                                            };
-                                            match emit_hit(m_start, p + anchor_len, from)? {
-                                                Some(next) => from = next,
-                                                None => break,
-                                            }
-                                        }
-                                    } else {
-                                        let mut search_from = 0usize;
-                                        while search_from < raw_len {
-                                            let Some(rel) =
-                                                chain.anchor_finder.find(&raw[search_from..])
-                                            else {
-                                                break;
-                                            };
-                                            let p = search_from + rel;
-                                            if p < from + min_other {
-                                                search_from = (from + min_other).max(p + 1);
-                                                continue;
-                                            }
-                                            let adj = adj_table
-                                                [unsafe { *raw.get_unchecked(p - 1) } as usize];
-                                            if adj == 0 {
-                                                search_from = p + 1;
-                                                continue;
-                                            }
-                                            if adj == 2 {
-                                                return None;
-                                            }
-                                            let m_start = match chain
-                                                .match_backward_head_after_adj(raw, from, p)
-                                            {
-                                                ChainMatch::Matched(start) => start,
-                                                ChainMatch::NoMatch => {
+                                        } else {
+                                            let mut search_from = 0usize;
+                                            while search_from < raw_len {
+                                                let Some(rel) =
+                                                    chain.anchor_finder.find(&raw[search_from..])
+                                                else {
+                                                    break;
+                                                };
+                                                let p = search_from + rel;
+                                                if p < from + min_other {
+                                                    search_from = (from + min_other).max(p + 1);
+                                                    continue;
+                                                }
+                                                let adj = adj_table
+                                                    [unsafe { *raw.get_unchecked(p - 1) } as usize];
+                                                if adj == 0 {
                                                     search_from = p + 1;
                                                     continue;
                                                 }
-                                                ChainMatch::NonAscii => return None,
-                                            };
-                                            match emit_hit(m_start, p + anchor_len, from)? {
-                                                Some(next) => {
-                                                    from = next;
-                                                    search_from = next;
+                                                if adj == 2 {
+                                                    return None;
                                                 }
-                                                None => break,
+                                                let m_start = match chain
+                                                    .match_backward_head_after_adj(raw, from, p)
+                                                {
+                                                    ChainMatch::Matched(start) => start,
+                                                    ChainMatch::NoMatch => {
+                                                        search_from = p + 1;
+                                                        continue;
+                                                    }
+                                                    ChainMatch::NonAscii => return None,
+                                                };
+                                                match emit_hit(m_start, p + anchor_len, from)? {
+                                                    Some(next) => {
+                                                        from = next;
+                                                        search_from = next;
+                                                    }
+                                                    None => break,
+                                                }
                                             }
                                         }
                                     }
@@ -2620,6 +2828,27 @@ impl SearchEngine {
             }
         };
 
+        // Pre-compute hoisted ASCII case-insensitive matcher once per document so
+        // checking symbols on matching lines avoids re-running `select_rare_pair`.
+        let ql_bytes = query_lower.as_bytes();
+        let sym_ci = (query_lower.is_ascii() && !ql_bytes.is_empty()).then(|| {
+            (
+                AsciiCiNeedle::new(ql_bytes),
+                ql_bytes.contains(&b's') || ql_bytes.contains(&b'k'),
+            )
+        });
+        let sym_name_matches = |n: &str| -> bool {
+            if let Some((needle, has_sk)) = &sym_ci {
+                if !*has_sk || n.is_ascii() {
+                    needle.contains_bytes(n.as_bytes())
+                } else {
+                    contains_case_insensitive(n, query_lower)
+                }
+            } else {
+                contains_case_insensitive(n, query_lower)
+            }
+        };
+
         let run_str = |content: &str| -> Vec<RawMatch> {
             // The file's best hits up to its cap (not its first ones).
             let mut top = TopHits::new(run.per_doc_cap());
@@ -2658,8 +2887,7 @@ impl SearchEngine {
                 if !top.admits(score) {
                     return true;
                 }
-                let is_symbol = maps
-                    .any_name_in_slice(sym_slice, |n| contains_case_insensitive(n, query_lower));
+                let is_symbol = maps.any_name_in_slice(sym_slice, sym_name_matches);
 
                 top.push(PendingHit {
                     line_number: line_num + 1, // 1-based line numbers
@@ -2728,9 +2956,7 @@ impl SearchEngine {
                             if !top.admits(score) {
                                 return true;
                             }
-                            let is_symbol = maps.any_name_in_slice(sym_slice, |n| {
-                                contains_case_insensitive(n, query_lower)
-                            });
+                            let is_symbol = maps.any_name_in_slice(sym_slice, sym_name_matches);
                             top.push(PendingHit {
                                 line_number: line_num + 1,
                                 line,

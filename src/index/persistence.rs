@@ -280,6 +280,17 @@ impl PersistedTrigramIndex {
             .unwrap_or_else(|| self.decode(e).contains(doc_id))
     }
 
+    /// Whether the posting list of `e` is disjoint from the `(high, sorted lows)`
+    /// groups, checked directly on the mapped bytes without allocating or
+    /// decoding a `RoaringBitmap`. Returns `None` if the bytes are malformed.
+    pub(crate) fn list_is_disjoint_grouped(
+        &self,
+        e: &DirEntry,
+        groups: &[(u16, Vec<u16>)],
+    ) -> Option<bool> {
+        serialized_is_disjoint_grouped(self.bitmap_bytes(e), groups)
+    }
+
     /// Bytes of posting lists in the mapping (what the page cache may
     /// hold of them).
     pub fn mapped_bytes(&self) -> u64 {
@@ -407,6 +418,167 @@ pub(crate) fn serialized_contains(bytes: &[u8], value: u32) -> Option<bool> {
         }
         lo < n && word(lo) == low
     })
+}
+
+/// Whether a serialized Roaring bitmap is disjoint from `groups` — pairs of
+/// `(high_16_bits, sorted_non_empty_low_16_bits)` sorted ascending by `high`.
+///
+/// Inspects only the matching containers directly in the mapped bytes without
+/// decoding or allocating a `RoaringBitmap`. Returns `None` if `bytes` is not
+/// a well-formed Roaring bitmap.
+pub(crate) fn serialized_is_disjoint_grouped(
+    bytes: &[u8],
+    groups: &[(u16, Vec<u16>)],
+) -> Option<bool> {
+    if groups.is_empty() {
+        return Some(true);
+    }
+    const COOKIE_NO_RUN: u32 = 12346;
+    const COOKIE_RUN: u32 = 12347;
+    let u16_at = |at: usize| -> Option<u16> {
+        Some(u16::from_le_bytes(bytes.get(at..at + 2)?.try_into().ok()?))
+    };
+    let u32_at = |at: usize| -> Option<u32> {
+        Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
+    };
+    let cookie = u32_at(0)?;
+    let (size, run_flags, header_end, has_offsets) = if cookie == COOKIE_NO_RUN {
+        (u32_at(4)? as usize, None, 8, true)
+    } else if cookie & 0xFFFF == COOKIE_RUN {
+        let size = (cookie >> 16) as usize + 1;
+        let flags = bytes.get(4..4 + size.div_ceil(8))?;
+        (size, Some(flags), 4 + size.div_ceil(8), size >= 4)
+    } else {
+        return None;
+    };
+    if size == 0 {
+        return Some(true);
+    }
+    let descriptions = header_end;
+    let key_of = |i: usize| u16_at(descriptions + 4 * i);
+    let card_of = |i: usize| u16_at(descriptions + 4 * i + 2).map(|c| c as usize + 1);
+    let is_run = |i: usize| run_flags.is_some_and(|f| f[i / 8] & (1 << (i % 8)) != 0);
+    let offsets = descriptions + 4 * size;
+    let container_len = |i: usize, at: usize| -> Option<usize> {
+        Some(if is_run(i) {
+            2 + 4 * u16_at(at)? as usize
+        } else if card_of(i)? > 4096 {
+            8 * 1024
+        } else {
+            2 * card_of(i)?
+        })
+    };
+
+    let mut search_lo = 0usize;
+    for (high, lows) in groups {
+        if lows.is_empty() {
+            continue;
+        }
+        let (mut lo, mut hi) = (search_lo, size);
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            if key_of(mid)? < *high {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        search_lo = lo;
+        if lo == size || key_of(lo)? != *high {
+            continue;
+        }
+        let i = lo;
+        search_lo = i + 1;
+
+        let start = if has_offsets {
+            u32_at(offsets + 4 * i)? as usize
+        } else {
+            let mut at = offsets;
+            for j in 0..i {
+                at += container_len(j, at)?;
+            }
+            at
+        };
+        let len = container_len(i, start)?;
+        let body = bytes.get(start..start + len)?;
+        let word = |k: usize| u16::from_le_bytes([body[2 * k], body[2 * k + 1]]);
+
+        if is_run(i) {
+            let runs = word(0) as usize;
+            let mut r = 0usize;
+            for &low in lows {
+                let low32 = low as u32;
+                while r < runs {
+                    let first = word(1 + 2 * r) as u32;
+                    let end = first + word(2 + 2 * r) as u32;
+                    if end < low32 {
+                        r += 1;
+                    } else {
+                        if first <= low32 {
+                            return Some(false);
+                        }
+                        break;
+                    }
+                }
+                if r == runs {
+                    break;
+                }
+            }
+        } else if card_of(i)? > 4096 {
+            for &low in lows {
+                let byte_idx = (low >> 3) as usize;
+                if body[byte_idx] & (1u8 << (low & 7)) != 0 {
+                    return Some(false);
+                }
+            }
+        } else {
+            let n = body.len() / 2;
+            if n == 0 {
+                continue;
+            }
+            let first = word(0);
+            let last = word(n - 1);
+            if lows[lows.len() - 1] < first || lows[0] > last {
+                continue;
+            }
+            if lows.len() * 8 < n {
+                let mut alo = 0usize;
+                for &low in lows {
+                    if low > last {
+                        break;
+                    }
+                    let (mut l, mut r) = (alo, n);
+                    while l < r {
+                        let mid = (l + r) / 2;
+                        if word(mid) < low {
+                            l = mid + 1;
+                        } else {
+                            r = mid;
+                        }
+                    }
+                    if l < n && word(l) == low {
+                        return Some(false);
+                    }
+                    alo = l;
+                }
+            } else {
+                let mut a = 0usize;
+                let mut b = 0usize;
+                while a < n && b < lows.len() {
+                    let va = word(a);
+                    let vb = lows[b];
+                    if va < vb {
+                        a += 1;
+                    } else if va > vb {
+                        b += 1;
+                    } else {
+                        return Some(false);
+                    }
+                }
+            }
+        }
+    }
+    Some(true)
 }
 
 // ---------------------------------------------------------------- CRC32
@@ -741,8 +913,12 @@ impl PersistedIndex {
             })?;
 
             // Directory: sorted, with each bitmap's offset in the region.
+            use rayon::slice::ParallelSliceMut;
             let mut entries: Vec<(Trigram, Posting<'a>)> = trigrams.collect();
-            entries.sort_unstable_by_key(|(t, _)| t.as_bytes());
+            entries.par_sort_unstable_by_key(|(t, _)| {
+                let b = t.as_bytes();
+                u32::from_be_bytes([0, b[0], b[1], b[2]])
+            });
             let mut dir = Vec::with_capacity(entries.len());
             let mut offset = 0u64;
             for (t, bm) in &entries {
@@ -768,19 +944,20 @@ impl PersistedIndex {
             // over whole buffers: bincode writes a few bytes at a time, and
             // per write the CRC's set-up cost more than its work (7% of a
             // save's instructions, from B6's slicing-by-8 CRC).
-            let mut body = std::io::BufWriter::with_capacity(64 * 1024, CrcWriter::new(&file));
+            let mut body = std::io::BufWriter::with_capacity(256 * 1024, CrcWriter::new(&file));
             bincode_opts()
                 .serialize_into(&mut body, self)
                 .with_context(|| err("metadata"))?;
             let meta_len = body.get_ref().written + body.buffer().len() as u64;
             for e in &dir {
-                body.write_all(&e.trigram.as_bytes())
-                    .with_context(|| err("directory"))?;
-                body.write_all(&[0u8]).with_context(|| err("directory"))?;
-                body.write_all(&e.offset.to_le_bytes())
-                    .with_context(|| err("directory"))?;
-                body.write_all(&e.len.to_le_bytes())
-                    .with_context(|| err("directory"))?;
+                let tb = e.trigram.as_bytes();
+                let ob = e.offset.to_le_bytes();
+                let lb = e.len.to_le_bytes();
+                let rec = [
+                    tb[0], tb[1], tb[2], 0, ob[0], ob[1], ob[2], ob[3], ob[4], ob[5], ob[6], ob[7],
+                    lb[0], lb[1], lb[2], lb[3],
+                ];
+                body.write_all(&rec).with_context(|| err("directory"))?;
             }
             for (_, posting) in &entries {
                 posting
@@ -1888,5 +2065,67 @@ mod stat_error_tests {
         std::fs::read_to_string("/proc/self/status")
             .map(|s| s.lines().any(|l| l.starts_with("Uid:\t0\t")))
             .unwrap_or(false)
+    }
+
+    #[test]
+    fn test_serialized_is_disjoint_grouped_matches_roaring() {
+        use roaring::RoaringBitmap;
+
+        let mut bitmaps: Vec<RoaringBitmap> = Vec::new();
+        // Empty
+        bitmaps.push(RoaringBitmap::new());
+        // Single element
+        let mut b = RoaringBitmap::new();
+        b.insert(42);
+        bitmaps.push(b);
+        // Array container across multiple high keys
+        let mut b = RoaringBitmap::new();
+        for x in [0u32, 7, 1000, 65_536, 65_540, 131_072 + 5] {
+            b.insert(x);
+        }
+        bitmaps.push(b);
+        // Dense bitmap container (> 4096 even numbers -> stays bitmap, not run)
+        let mut b = RoaringBitmap::new();
+        for i in 0..6000u32 {
+            b.insert(i * 2);
+        }
+        b.optimize();
+        bitmaps.push(b);
+        // Run container (contiguous ranges)
+        let mut b = RoaringBitmap::new();
+        b.insert_range(100..500);
+        b.insert_range(70_000..75_000);
+        b.optimize();
+        bitmaps.push(b);
+
+        let probes: &[&[(u16, &[u16])]] = &[
+            &[],
+            &[(0, &[1, 3, 5])],
+            &[(0, &[42])],
+            &[(0, &[200])],
+            &[(0, &[12_000])],
+            &[(1, &[0, 4])],
+            &[(1, &[5000])],
+            &[(2, &[5])],
+            &[(0, &[1, 99]), (1, &[4464])],
+        ];
+
+        for bm in &bitmaps {
+            let mut bytes = Vec::new();
+            bm.serialize_into(&mut bytes).unwrap();
+            for &groups in probes {
+                let mut probe_bm = RoaringBitmap::new();
+                for &(hi, los) in groups {
+                    for &lo in los {
+                        probe_bm.insert(((hi as u32) << 16) | (lo as u32));
+                    }
+                }
+                let grouped: Vec<(u16, Vec<u16>)> =
+                    groups.iter().map(|&(hi, los)| (hi, los.to_vec())).collect();
+                let expected = bm.is_disjoint(&probe_bm);
+                let got = super::serialized_is_disjoint_grouped(&bytes, &grouped).unwrap();
+                assert_eq!(got, expected, "mismatch for groups={groups:?}");
+            }
+        }
     }
 }

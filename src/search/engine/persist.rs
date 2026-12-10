@@ -171,14 +171,22 @@ impl SearchEngine {
         // The symbols and the import graph's path tables are independent and
         // each about a fifth of a load at 302,000 files: build them at once.
         let symbols = std::mem::take(&mut persisted.symbols);
+        let ref_names = std::mem::take(&mut persisted.reference_names);
         let file_store = &self.file_store;
         let branches = self.branches.as_ref();
         let dependency_index = &mut self.dependency_index;
-        let (symbol_cache, ()) = rayon::join(
+        let ((symbol_cache, ref_name_ids), ()) = rayon::join(
             || {
-                crate::symbols::SymbolStore::from_persisted(symbols, total_new_files, |pos| {
-                    place.get(pos).copied().flatten()
-                })
+                rayon::join(
+                    || {
+                        crate::symbols::SymbolStore::from_persisted(
+                            symbols,
+                            total_new_files,
+                            |pos| place.get(pos).copied().flatten(),
+                        )
+                    },
+                    || Self::build_ref_name_table(&ref_names),
+                )
             },
             || {
                 dependency_index.register_canonical_files(
@@ -191,10 +199,7 @@ impl SearchEngine {
         self.symbol_cache = symbol_cache;
         self.symbol_names = Default::default();
         self.note_symbol_names_replaced();
-        self.install_references(
-            std::mem::take(&mut persisted.reference_names),
-            total_new_files,
-        );
+        self.install_references_prebuilt(ref_names, ref_name_ids, total_new_files);
         for (&orig_idx, &new_id) in orig_to_new {
             if (new_id as usize) >= total_new_files {
                 continue;
@@ -210,20 +215,24 @@ impl SearchEngine {
             .dependency_edges
             .iter()
             .filter_map(|&(from_orig, to_orig)| {
-                let new_from = orig_to_new.get(&from_orig)?;
-                let new_to = orig_to_new.get(&to_orig)?;
-                Some((*new_from, *new_to))
+                let new_from = place.get(from_orig as usize).copied().flatten()?;
+                let new_to = place.get(to_orig as usize).copied().flatten()?;
+                Some((new_from, new_to))
             })
             .collect();
         self.dependency_index.add_imports_batch(remapped_edges);
 
         // Re-park imports that were still unresolved at save time (files that
         // were not restored are stale and will be re-extracted anyway).
-        for (orig_idx, path, imports) in &persisted.pending_imports {
-            if let Some(&new_id) = orig_to_new.get(orig_idx) {
-                let path = self.interned_path(new_id, path);
+        let pending_imports = std::mem::take(&mut persisted.pending_imports);
+        let total_pending: usize = pending_imports.iter().map(|(_, _, imps)| imps.len()).sum();
+        self.waiting_imports.reserve(total_pending);
+        self.waiting_by_file.reserve(pending_imports.len());
+        for (orig_idx, path, imports) in pending_imports {
+            if let Some(new_id) = place.get(orig_idx as usize).copied().flatten() {
+                let path = self.interned_path(new_id, &path);
                 for import in imports {
-                    self.park_import(new_id, path.clone(), import.clone());
+                    self.park_import(new_id, path.clone(), import);
                 }
             }
         }

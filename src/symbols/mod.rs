@@ -1,5 +1,6 @@
 pub mod extractor;
 mod fast_walk;
+mod js_fast;
 mod py_fast;
 mod python_locals;
 mod rs_fast;

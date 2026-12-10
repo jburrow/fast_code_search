@@ -119,16 +119,18 @@ impl SymbolNameIndex {
     /// dictionary.
     pub(super) fn build(cache: &SymbolStore) -> Self {
         const NONE: u32 = u32::MAX;
+        let name_count = cache.name_count();
         // Names by their 64-bit hash; the rare name whose hash another name
         // already holds goes to `collisions`.
-        let mut ids: FxHashMap<u64, u32> = FxHashMap::default();
+        let mut ids: FxHashMap<u64, u32> =
+            FxHashMap::with_capacity_and_hasher(name_count, Default::default());
         let mut collisions: FxHashMap<String, u32> = FxHashMap::default();
-        let mut text = String::new();
-        let mut starts: Vec<u32> = Vec::new();
+        let mut text = String::with_capacity(name_count.saturating_mul(14));
+        let mut starts: Vec<u32> = Vec::with_capacity(name_count);
         // The dictionary id of each of the store's names, folded once
         // however many symbols share it (UNSEEN: not folded yet).
         const UNSEEN: u32 = u32::MAX - 1;
-        let mut folded_id = vec![UNSEEN; cache.name_count()];
+        let mut folded_id = vec![UNSEEN; name_count];
         let mut stale = RoaringBitmap::new();
         let mut buf = String::new();
         for (file, symbol) in cache.symbols() {

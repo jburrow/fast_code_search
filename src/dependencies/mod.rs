@@ -7,15 +7,16 @@
 pub mod graph;
 pub mod scope;
 
-use crate::utils::{FastArcPath, FastPath, FastPathBuf};
+use crate::utils::{file_name_fast, parent_fast, FastArcPath, FastPath, FastPathBuf};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Whether two paths are in the same folder, compared as bytes (paths are
 /// canonical, so equal folders are spelled alike).
+#[inline]
 fn same_parent(a: &Path, b: &Path) -> bool {
-    a.parent().map(Path::as_os_str) == b.parent().map(Path::as_os_str)
+    parent_fast(a).map(Path::as_os_str) == parent_fast(b).map(Path::as_os_str)
 }
 
 /// Tracks import/dependency relationships between files in the index.
@@ -95,6 +96,115 @@ struct JsConfigCache {
     /// Directory of an importing file -> its repository root (the nearest
     /// ancestor holding `.git`).
     repo_root: FxHashMap<PathBuf, Option<PathBuf>>,
+}
+
+/// Precomputed candidate roots for resolving all absolute imports of one
+/// Python file, avoiding repeated ancestor/package walks and `js_configs`
+/// lock acquisitions across every import in the file.
+struct PythonFileContext<'a> {
+    ancestors: Vec<(&'a Path, bool)>,
+    primary_roots: Vec<(PathBuf, bool)>,
+    has_any_pkg: bool,
+    fallback_roots: Option<Vec<&'a Path>>,
+}
+
+impl<'a> PythonFileContext<'a> {
+    fn fallback_roots(&mut self, index: &DependencyIndex, dir: &Path) -> &[&'a Path] {
+        if self.fallback_roots.is_none() {
+            let mut roots = Vec::new();
+            let mut repo_root: Option<Option<PathBuf>> = None;
+            let n = self.ancestors.len();
+            for i in 0..n {
+                let (b, is_pkg) = self.ancestors[i];
+                let parent_is_pkg = i + 1 < n && self.ancestors[i + 1].1;
+                if !is_pkg || parent_is_pkg {
+                    continue;
+                }
+                let rr = repo_root.get_or_insert_with(|| index.js_repo_root(dir));
+                let nothing_above = self.ancestors[i + 1..]
+                    .iter()
+                    .all(|&(a, _)| !index.files_per_dir.contains_key(FastPath::new(a)));
+                if rr.as_deref() == Some(b) || nothing_above {
+                    roots.push(b);
+                }
+            }
+            self.fallback_roots = Some(roots);
+        }
+        self.fallback_roots.as_deref().unwrap_or(&[])
+    }
+}
+
+/// Per-file cached JS/TS resolution context, hoisting `js_config(dir)`,
+/// `js_repo_root(dir)`, and the `package.json` presence check once per file
+/// instead of repeating lock acquisitions and map lookups per import.
+struct JsFileContext<'a> {
+    dir: &'a Path,
+    has_package_json: bool,
+    config: Option<Option<std::sync::Arc<JsConfig>>>,
+    repo_root: Option<Option<PathBuf>>,
+}
+
+impl<'a> JsFileContext<'a> {
+    fn new(index: &DependencyIndex, dir: &'a Path) -> Self {
+        Self {
+            dir,
+            has_package_json: index.filename_to_paths.contains_key("package.json"),
+            config: None,
+            repo_root: None,
+        }
+    }
+
+    fn config(&mut self, index: &DependencyIndex) -> Option<&std::sync::Arc<JsConfig>> {
+        self.config
+            .get_or_insert_with(|| index.js_config(self.dir))
+            .as_ref()
+    }
+
+    fn repo_root(&mut self, index: &DependencyIndex) -> Option<&Path> {
+        self.repo_root
+            .get_or_insert_with(|| index.js_repo_root(self.dir))
+            .as_deref()
+    }
+}
+
+/// Per-file cached Rust resolution context, hoisting `rust_module_dir`,
+/// `rust_crate_src`, and `rust_library_name` once per file instead of
+/// repeating ancestor walks, `RwLock` reads, and `PathBuf`/`String` clones
+/// on every `use` statement.
+struct RustFileContext<'a> {
+    from_file: &'a Path,
+    module_dir: Option<Option<PathBuf>>,
+    crate_src: Option<PathBuf>,
+    library_name: Option<Option<String>>,
+}
+
+impl<'a> RustFileContext<'a> {
+    fn new(from_file: &'a Path) -> Self {
+        Self {
+            from_file,
+            module_dir: None,
+            crate_src: None,
+            library_name: None,
+        }
+    }
+
+    fn module_dir(&mut self) -> Option<&Path> {
+        self.module_dir
+            .get_or_insert_with(|| DependencyIndex::rust_module_dir(self.from_file))
+            .as_deref()
+    }
+
+    fn crate_src(&mut self, index: &DependencyIndex) -> &Path {
+        self.crate_src
+            .get_or_insert_with(|| index.rust_crate_src(self.from_file))
+            .as_path()
+    }
+
+    fn library_name(&mut self, index: &DependencyIndex, buf: &mut PathBuf) -> Option<&str> {
+        self.library_name
+            .get_or_insert_with(|| index.rust_library_name(self.from_file, buf))
+            .as_deref()
+    }
 }
 
 /// Whether an import is written as a path into the project rather than a
@@ -359,7 +469,9 @@ impl DependencyIndex {
         let mut run: Option<(Arc<Path>, u32)> = None;
         let mut flush = |this: &mut Self, run: Option<(Arc<Path>, u32)>| {
             let Some((path, n)) = run else { return };
-            let Some(dir) = path.parent() else { return };
+            let Some(dir) = parent_fast(&path) else {
+                return;
+            };
             for counts in [&mut this.files_per_dir, &mut per_dir] {
                 match counts.get_mut(FastPath::new(dir)) {
                     Some(count) => *count += n,
@@ -383,13 +495,15 @@ impl DependencyIndex {
         }
         flush(self, run.take());
         for (dir, n) in per_dir {
-            for above in dir.ancestors() {
+            let mut cur: Option<&Path> = Some(&dir);
+            while let Some(above) = cur {
                 match self.files_below.get_mut(FastPath::new(above)) {
                     Some(count) => *count += n,
                     None => {
                         self.files_below.insert(FastPathBuf(above.to_path_buf()), n);
                     }
                 }
+                cur = parent_fast(above);
             }
         }
     }
@@ -415,8 +529,8 @@ impl DependencyIndex {
             self.unregister_path_lookups(file_id);
         }
 
-        // Parsing the name walks the path's components: once, not per check.
-        let name = stored_path.file_name().and_then(|s| s.to_str());
+        // Parsing the name via memrchr on clean Unix paths: once, not per check.
+        let name = file_name_fast(&stored_path).and_then(|s| s.to_str());
 
         // Add to filename inverted index for fast non-relative lookups
         if let Some(filename) = name {
@@ -430,7 +544,7 @@ impl DependencyIndex {
         }
 
         if name == Some("Cargo.toml") {
-            if let Some(root) = stored_path.parent() {
+            if let Some(root) = parent_fast(&stored_path) {
                 self.rust_crate_names
                     .write()
                     .unwrap_or_else(|e| e.into_inner())
@@ -449,7 +563,7 @@ impl DependencyIndex {
         if name == Some("package.json") {
             *self.js_packages.write().unwrap_or_else(|e| e.into_inner()) = None;
         }
-        if let Some(dir) = stored_path.parent().filter(|_| count_dir) {
+        if let Some(dir) = count_dir.then(|| parent_fast(&stored_path)).flatten() {
             match self.files_per_dir.get_mut(FastPath::new(dir)) {
                 Some(n) => *n += 1,
                 None => {
@@ -464,13 +578,15 @@ impl DependencyIndex {
                     }
                 },
                 None => {
-                    for above in dir.ancestors() {
+                    let mut cur: Option<&Path> = Some(dir);
+                    while let Some(above) = cur {
                         match self.files_below.get_mut(FastPath::new(above)) {
                             Some(n) => *n += 1,
                             None => {
                                 self.files_below.insert(FastPathBuf(above.to_path_buf()), 1);
                             }
                         }
+                        cur = parent_fast(above);
                     }
                 }
             }
@@ -487,20 +603,22 @@ impl DependencyIndex {
             return;
         };
         self.path_to_id.remove(FastPath::new(&path));
-        if let Some(dir) = path.parent() {
+        if let Some(dir) = parent_fast(&path) {
             if let Some(n) = self.files_per_dir.get_mut(FastPath::new(dir)) {
                 *n -= 1;
                 if *n == 0 {
                     self.files_per_dir.remove(FastPath::new(dir));
                 }
             }
-            for above in dir.ancestors() {
+            let mut cur: Option<&Path> = Some(dir);
+            while let Some(above) = cur {
                 if let Some(n) = self.files_below.get_mut(FastPath::new(above)) {
                     *n -= 1;
                     if *n == 0 {
                         self.files_below.remove(FastPath::new(above));
                     }
                 }
+                cur = parent_fast(above);
             }
         }
         if let Some(filename) = path.file_name().and_then(|s| s.to_str()) {
@@ -601,9 +719,9 @@ impl DependencyIndex {
         match ext {
             "rs" => self.resolve_rust_id(from_file, import_path),
             "py" | "pyi" | "pyw" => self.resolve_python_id(from_file, import_path),
-            "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts" => self
-                .resolve_js(from_file, import_path)
-                .and_then(|p| self.path_to_id.get(FastPath::new(p.as_path())).copied()),
+            "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts" => {
+                self.resolve_js_id(from_file, import_path)
+            }
             _ => {
                 if ext.eq_ignore_ascii_case("rs") {
                     self.resolve_rust_id(from_file, import_path)
@@ -621,13 +739,146 @@ impl DependencyIndex {
                     || ext.eq_ignore_ascii_case("mts")
                     || ext.eq_ignore_ascii_case("cts")
                 {
-                    self.resolve_js(from_file, import_path)
-                        .and_then(|p| self.path_to_id.get(FastPath::new(p.as_path())).copied())
+                    self.resolve_js_id(from_file, import_path)
                 } else {
                     None
                 }
             }
         }
+    }
+
+    /// Resolve all imports of one file at once, hoisting per-file work
+    /// (canonical verification, extension dispatch, Python ancestor/package
+    /// root discovery, and JS config/repo-root lookups) once per file instead
+    /// of repeating it per import.
+    pub fn resolve_imports_for_file(
+        &self,
+        file_id: u32,
+        from_file: &Path,
+        import_paths: Vec<String>,
+    ) -> (Vec<(u32, u32)>, Vec<String>) {
+        if import_paths.is_empty() {
+            return (Vec::new(), Vec::new());
+        }
+        let canonical;
+        let from_file = if self.path_to_id.contains_key(FastPath::new(from_file)) {
+            from_file
+        } else {
+            match from_file.canonicalize() {
+                Ok(c) => {
+                    canonical = c;
+                    &canonical
+                }
+                Err(_) => from_file,
+            }
+        };
+        let ext = file_name_fast(from_file)
+            .and_then(|s| s.to_str())
+            .and_then(|name| name.rsplit_once('.').map(|(_, e)| e))
+            .unwrap_or("");
+        enum Lang {
+            Rust,
+            Python,
+            Js,
+            Other,
+        }
+        let lang = match ext {
+            "rs" => Lang::Rust,
+            "py" | "pyi" | "pyw" => Lang::Python,
+            "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts" => Lang::Js,
+            _ if ext.eq_ignore_ascii_case("rs") => Lang::Rust,
+            _ if ext.eq_ignore_ascii_case("py")
+                || ext.eq_ignore_ascii_case("pyi")
+                || ext.eq_ignore_ascii_case("pyw") =>
+            {
+                Lang::Python
+            }
+            _ if ext.eq_ignore_ascii_case("js")
+                || ext.eq_ignore_ascii_case("jsx")
+                || ext.eq_ignore_ascii_case("mjs")
+                || ext.eq_ignore_ascii_case("cjs")
+                || ext.eq_ignore_ascii_case("ts")
+                || ext.eq_ignore_ascii_case("tsx")
+                || ext.eq_ignore_ascii_case("mts")
+                || ext.eq_ignore_ascii_case("cts") =>
+            {
+                Lang::Js
+            }
+            _ => Lang::Other,
+        };
+
+        let mut resolved = Vec::new();
+        let mut unresolved = Vec::new();
+        match lang {
+            Lang::Python => {
+                let mut py_ctx: Option<PythonFileContext<'_>> = None;
+                let mut buf = PathBuf::with_capacity(from_file.as_os_str().len() + 64);
+                for import_path in import_paths {
+                    let hit = if Path::new(&import_path).is_absolute() {
+                        self.indexed_id(Path::new(&import_path))
+                    } else {
+                        self.resolve_python_id_with_ctx(
+                            from_file,
+                            &import_path,
+                            &mut py_ctx,
+                            &mut buf,
+                        )
+                    };
+                    if let Some(to_id) = hit {
+                        resolved.push((file_id, to_id));
+                    } else {
+                        unresolved.push(import_path);
+                    }
+                }
+            }
+            Lang::Rust => {
+                let mut rs_ctx = RustFileContext::new(from_file);
+                let mut buf = PathBuf::with_capacity(from_file.as_os_str().len() + 64);
+                for import_path in import_paths {
+                    let hit = if Path::new(&import_path).is_absolute() {
+                        self.indexed_id(Path::new(&import_path))
+                    } else {
+                        self.resolve_rust_id_with_ctx(&mut rs_ctx, &import_path, &mut buf)
+                    };
+                    if let Some(to_id) = hit {
+                        resolved.push((file_id, to_id));
+                    } else {
+                        unresolved.push(import_path);
+                    }
+                }
+            }
+            Lang::Js => {
+                let mut js_ctx = parent_fast(from_file).map(|dir| JsFileContext::new(self, dir));
+                let mut buf = PathBuf::with_capacity(from_file.as_os_str().len() + 64);
+                for import_path in import_paths {
+                    let hit = if Path::new(&import_path).is_absolute() {
+                        self.indexed_id(Path::new(&import_path))
+                    } else if let Some(ctx) = js_ctx.as_mut() {
+                        self.resolve_js_id_with_ctx(ctx, &import_path, &mut buf)
+                    } else {
+                        None
+                    };
+                    if let Some(to_id) = hit {
+                        resolved.push((file_id, to_id));
+                    } else {
+                        unresolved.push(import_path);
+                    }
+                }
+            }
+            Lang::Other => {
+                for import_path in import_paths {
+                    let literal = Path::new(&import_path);
+                    if literal.is_absolute() {
+                        if let Some(to_id) = self.indexed_id(literal) {
+                            resolved.push((file_id, to_id));
+                            continue;
+                        }
+                    }
+                    unresolved.push(import_path);
+                }
+            }
+        }
+        (resolved, unresolved)
     }
 
     /// Resolve an import path to an indexed file, using the *importing* file's
@@ -683,20 +934,6 @@ impl DependencyIndex {
     #[inline]
     fn indexed_clean_id(&self, candidate: &Path) -> Option<u32> {
         self.path_to_id.get(FastPath::new(candidate)).copied()
-    }
-
-    /// Is `candidate` an indexed file?
-    ///
-    /// Candidates are built by joining import segments onto a registered
-    /// (canonical) path, so the only thing standing between them and the
-    /// map key is `.` / `..` components. Those are resolved lexically; the
-    /// file system is never consulted. Resolving on disk here used to cost a
-    /// `realpath` walk (one `readlink` per component) for every probe, and
-    /// Python's ancestor search alone probes dozens of paths per import:
-    /// a 6k-file corpus made 17 million `readlink` calls during its build.
-    fn indexed(&self, candidate: &Path) -> Option<PathBuf> {
-        let id = self.indexed_id(candidate)?;
-        self.id_to_path.get(&id).map(|p| p.to_path_buf())
     }
 
     // ---------------------------------------------------------------- Rust
@@ -788,6 +1025,17 @@ impl DependencyIndex {
     }
 
     fn resolve_rust_id(&self, from_file: &Path, import_path: &str) -> Option<u32> {
+        let mut ctx = RustFileContext::new(from_file);
+        let mut buf = PathBuf::with_capacity(from_file.as_os_str().len() + 64);
+        self.resolve_rust_id_with_ctx(&mut ctx, import_path, &mut buf)
+    }
+
+    fn resolve_rust_id_with_ctx(
+        &self,
+        ctx: &mut RustFileContext<'_>,
+        import_path: &str,
+        buf: &mut PathBuf,
+    ) -> Option<u32> {
         // `use a::b::{c, d};` / `use a::*;` -> drop the group / glob tail.
         let cleaned = import_path
             .split('{')
@@ -799,58 +1047,71 @@ impl DependencyIndex {
             .trim_end_matches("::");
         // `use x as y` -> x
         let cleaned = cleaned.split_whitespace().next().unwrap_or("");
-        let mut segments: Vec<&str> = cleaned
-            .split("::")
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .collect();
+        let mut stack_segs = [""; 8];
+        let mut overflow_segs: Vec<&str> = Vec::new();
+        let mut seg_len = 0usize;
+        for seg in cleaned.split("::").map(str::trim).filter(|s| !s.is_empty()) {
+            if overflow_segs.is_empty() && seg_len < stack_segs.len() {
+                stack_segs[seg_len] = seg;
+                seg_len += 1;
+            } else {
+                if overflow_segs.is_empty() {
+                    overflow_segs.extend_from_slice(&stack_segs[..seg_len]);
+                }
+                overflow_segs.push(seg);
+            }
+        }
+        let segments: &[&str] = if overflow_segs.is_empty() {
+            &stack_segs[..seg_len]
+        } else {
+            &overflow_segs
+        };
         if segments.is_empty() {
             return None;
         }
 
-        let mut buf = PathBuf::with_capacity(from_file.as_os_str().len() + 64);
         // Base directory the remaining segments are resolved against.
-        let base = match segments[0] {
+        match segments[0] {
             "crate" => {
-                segments.remove(0);
-                self.rust_crate_src(from_file)
+                let src = ctx.crate_src(self);
+                self.resolve_rust_segments_id(src, &segments[1..], buf)
             }
             "self" => {
-                segments.remove(0);
-                Self::rust_module_dir(from_file)?
+                let dir = ctx.module_dir()?;
+                self.resolve_rust_segments_id(dir, &segments[1..], buf)
             }
             "super" => {
-                let mut dir = Self::rust_module_dir(from_file)?;
-                while segments.first() == Some(&"super") {
-                    segments.remove(0);
-                    dir = dir.parent()?.to_path_buf();
+                let mut dir = ctx.module_dir()?;
+                let mut idx = 0;
+                while segments.get(idx) == Some(&"super") {
+                    idx += 1;
+                    dir = parent_fast(dir)?;
                 }
-                dir
+                self.resolve_rust_segments_id(dir, &segments[idx..], buf)
             }
             // `mod foo;` or `use foo::bar` naming a sibling module, the
             // crate's own library by name (`use my_crate::x` from `main.rs`,
             // a bin or `tests/`), or an external crate, which resolves to
             // nothing.
-            _ => {
-                let dir = Self::rust_module_dir(from_file)?;
-                if let Some(found) = self.resolve_rust_segments_id(&dir, &segments, &mut buf) {
+            first => {
+                let dir = ctx.module_dir()?;
+                if let Some(found) = self.resolve_rust_segments_id(dir, segments, buf) {
                     return Some(found);
                 }
-                if self.rust_library_name(from_file, &mut buf).as_deref() != Some(segments[0]) {
+                if ctx.library_name(self, buf) != Some(first) {
                     return None;
                 }
-                segments.remove(0);
-                let src = self.rust_crate_src(from_file);
-                if segments.is_empty() {
+                let rest = &segments[1..];
+                let src = ctx.crate_src(self);
+                if rest.is_empty() {
                     buf.clear();
-                    buf.push(&src);
+                    buf.push(src);
                     buf.push("lib.rs");
-                    return self.indexed_id(&buf);
+                    return self.indexed_id(buf);
                 }
-                src
+                self.resolve_rust_segments_id(src, rest, buf)
             }
-        };
-        self.resolve_rust_segments_id(&base, &segments, &mut buf)
+        }
     }
 
     /// Module path `segments` under the module directory `base`.
@@ -876,6 +1137,20 @@ impl DependencyIndex {
         // Try the longest module prefix first: `crate::a::b::Item` is the
         // file `a/b.rs` (or `a/b/mod.rs`); `Item` is a symbol, not a file.
         let clean = segments.iter().all(|s| *s != "." && *s != "..");
+        if clean {
+            buf.clear();
+            buf.push(base);
+            buf.push(segments[0]);
+            if !self.files_below.contains_key(FastPath::new(buf.as_path())) {
+                // Neither `base/seg0/mod.rs` nor any nested file under
+                // `base/seg0/` exists; only `base/seg0.rs` can exist.
+                if !self.files_per_dir.contains_key(FastPath::new(base)) {
+                    return None;
+                }
+                buf.as_mut_os_string().push(".rs");
+                return self.indexed_clean_id(buf);
+            }
+        }
         for k in (1..=segments.len()).rev() {
             buf.clear();
             buf.push(base);
@@ -912,58 +1187,86 @@ impl DependencyIndex {
     // -------------------------------------------------------------- Python
 
     fn resolve_python_id(&self, from_file: &Path, import_path: &str) -> Option<u32> {
+        let mut py_ctx: Option<PythonFileContext<'_>> = None;
+        let mut buf = PathBuf::with_capacity(from_file.as_os_str().len() + 64);
+        self.resolve_python_id_with_ctx(from_file, import_path, &mut py_ctx, &mut buf)
+    }
+
+    fn resolve_python_id_with_ctx<'a>(
+        &self,
+        from_file: &'a Path,
+        import_path: &str,
+        py_ctx: &mut Option<PythonFileContext<'a>>,
+        buf: &mut PathBuf,
+    ) -> Option<u32> {
         let dots = import_path.bytes().take_while(|&b| b == b'.').count();
         let rest = &import_path[dots..];
-        let segments: Vec<&str> = rest.split('.').filter(|s| !s.is_empty()).collect();
-        let dir = from_file.parent()?;
-        let mut buf = PathBuf::with_capacity(from_file.as_os_str().len() + 64);
+        let mut stack_segs = [""; 8];
+        let mut n_segs = 0usize;
+        let mut overflow_segs: Vec<&str> = Vec::new();
+        for seg in rest.split('.') {
+            if seg.is_empty() {
+                continue;
+            }
+            if n_segs < stack_segs.len() {
+                stack_segs[n_segs] = seg;
+                n_segs += 1;
+            } else {
+                if overflow_segs.is_empty() {
+                    overflow_segs.extend_from_slice(&stack_segs);
+                }
+                overflow_segs.push(seg);
+            }
+        }
+        let segments: &[&str] = if overflow_segs.is_empty() {
+            &stack_segs[..n_segs]
+        } else {
+            &overflow_segs
+        };
+        let dir = parent_fast(from_file)?;
 
         if dots > 0 {
             // `.foo` = sibling package/module, `..foo` = parent package, ...
             let mut base = dir;
             for _ in 1..dots {
-                base = base.parent()?;
+                base = parent_fast(base)?;
             }
             // `from .a import name` is the module `a.name` or `name` from
             // `a`; nothing shorter (Python fails the import). `from . import
             // name` where `name` is not a module imports it from the
             // package itself.
-            return match self.python_candidates_id(base, &segments, &mut buf) {
+            let base_has_files = self.files_per_dir.contains_key(FastPath::new(base));
+            return match self.python_candidates_id_fast(base, base_has_files, segments, buf) {
                 Some((k, id)) if k + 1 >= segments.len() => Some(id),
                 Some(_) => None,
                 None if segments.len() <= 1 => {
                     buf.clear();
                     buf.push(base);
                     buf.push("__init__.py");
-                    self.indexed_clean_id(&buf)
+                    self.indexed_clean_id(buf)
                 }
                 None => None,
             };
         }
 
-        // Absolute import. Python 3 looks only on sys.path, never next to
-        // the importing module, so a directory that is itself a package
-        // (has `__init__.py`) is not a root: `import json` inside
-        // `fields/` is the standard library, not `fields/json.py`. The
-        // other ancestors, and their `src/` (a src layout), are possible
-        // roots; the one where the most of the dotted name exists wins,
-        // the nearest on a tie. Every ancestor is tried, however deep the
-        // importing file sits. Stdlib and site-packages names find nothing
-        // and resolve to None.
+        // Absolute import. Compute the importing directory's candidate roots
+        // once per file and reuse across every import in that file.
+        let ctx = py_ctx.get_or_insert_with(|| self.build_python_file_context(dir, buf));
         let mut best: Option<(usize, u32)> = None;
-        let is_package = |d: &Path, buf: &mut PathBuf| -> bool {
-            if !self.files_per_dir.contains_key(FastPath::new(d)) {
-                return false;
+        for &(ref root, has_files) in &ctx.primary_roots {
+            if let Some((k, id)) = self.python_candidates_id_fast(root, has_files, segments, buf) {
+                if k == segments.len() {
+                    return Some(id);
+                }
+                if k + 1 >= segments.len() && best.is_none_or(|(bk, _)| k > bk) {
+                    best = Some((k, id));
+                }
             }
-            buf.clear();
-            buf.push(d);
-            buf.push("__init__.py");
-            self.path_to_id.contains_key(FastPath::new(buf.as_path()))
-        };
-        let mut src_buf = PathBuf::with_capacity(from_file.as_os_str().len() + 8);
-        for b in dir.ancestors() {
-            if !is_package(b, &mut buf) {
-                if let Some((k, id)) = self.python_candidates_id(b, &segments, &mut buf) {
+        }
+        if best.is_none() && ctx.has_any_pkg {
+            let fallback_roots = ctx.fallback_roots(self, dir);
+            for &root in fallback_roots {
+                if let Some((k, id)) = self.python_candidates_id_fast(root, true, segments, buf) {
                     if k == segments.len() {
                         return Some(id);
                     }
@@ -971,73 +1274,69 @@ impl DependencyIndex {
                         best = Some((k, id));
                     }
                 }
-                src_buf.clear();
-                src_buf.push(b);
-                src_buf.push("src");
-                if self.files_below.contains_key(FastPath::new(&src_buf)) {
-                    if let Some((k, id)) = self.python_candidates_id(&src_buf, &segments, &mut buf)
-                    {
-                        if k == segments.len() {
-                            return Some(id);
-                        }
-                        if k + 1 >= segments.len() && best.is_none_or(|(bk, _)| k > bk) {
-                            best = Some((k, id));
-                        }
-                    }
-                }
-            }
-        }
-        if best.is_none() {
-            // A repository whose root folder has an `__init__.py` but is
-            // run with that folder on sys.path (`import app.models` from
-            // `repo/app/views.py`, with `repo/__init__.py`): the outermost
-            // package folder is a root too, when nothing above it is part
-            // of the project: it is the repository root (holds `.git`), or
-            // no folder above it holds an indexed file.
-            // Only then: in Django, `django/` is the outermost package but
-            // the repository holds it, so `from http import HTTPStatus`
-            // must stay the standard library, not `django/http/`. And
-            // only the outermost: `import json` inside `repo/app/fields/`
-            // must not find `repo/app/fields/json.py`.
-            let mut repo_root: Option<Option<PathBuf>> = None;
-            let nothing_above = |b: &Path| {
-                b.ancestors()
-                    .skip(1)
-                    .all(|a| !self.files_per_dir.contains_key(FastPath::new(a)))
-            };
-            for b in dir.ancestors() {
-                let top = is_package(b, &mut buf)
-                    && b.parent()
-                        .is_none_or(|parent| !is_package(parent, &mut buf));
-                if !top {
-                    continue;
-                }
-                let repo_root = repo_root.get_or_insert_with(|| self.js_repo_root(dir));
-                if repo_root.as_deref() == Some(b) || nothing_above(b) {
-                    if let Some((k, id)) = self.python_candidates_id(b, &segments, &mut buf) {
-                        if k == segments.len() {
-                            return Some(id);
-                        }
-                        if k + 1 >= segments.len() && best.is_none_or(|(bk, _)| k > bk) {
-                            best = Some((k, id));
-                        }
-                    }
-                }
             }
         }
         best.map(|(_, id)| id)
     }
 
+    fn build_python_file_context<'a>(
+        &self,
+        dir: &'a Path,
+        buf: &mut PathBuf,
+    ) -> PythonFileContext<'a> {
+        let mut ancestors: Vec<(&'a Path, bool)> = Vec::with_capacity(8);
+        let mut primary_roots: Vec<(PathBuf, bool)> = Vec::with_capacity(8);
+        let mut src_buf = PathBuf::with_capacity(dir.as_os_str().len() + 8);
+        let mut has_any_pkg = false;
+
+        let mut cur = Some(dir);
+        while let Some(b) = cur {
+            let has_files = self.files_per_dir.contains_key(FastPath::new(b));
+            let is_pkg = if has_files {
+                buf.clear();
+                buf.push(b);
+                buf.push("__init__.py");
+                self.path_to_id.contains_key(FastPath::new(buf.as_path()))
+            } else {
+                false
+            };
+            if is_pkg {
+                has_any_pkg = true;
+            } else {
+                primary_roots.push((b.to_path_buf(), has_files));
+                src_buf.clear();
+                src_buf.push(b);
+                src_buf.push("src");
+                if self.files_below.contains_key(FastPath::new(&src_buf)) {
+                    let src_has_files = self.files_per_dir.contains_key(FastPath::new(&src_buf));
+                    primary_roots.push((src_buf.clone(), src_has_files));
+                }
+            }
+            ancestors.push((b, is_pkg));
+            cur = parent_fast(b);
+        }
+        PythonFileContext {
+            ancestors,
+            primary_roots,
+            has_any_pkg,
+            fallback_roots: None,
+        }
+    }
+
     /// `a.b.c` under `base` -> `a/b/c.py`, `a/b/c/__init__.py`, and for
     /// `from a.b import name` where `name` is a symbol, `a/b.py` /
     /// `a/b/__init__.py`. Returns how many segments matched, with the file ID.
-    fn python_candidates_id(
+    fn python_candidates_id_fast(
         &self,
         base: &Path,
+        base_has_files: bool,
         segments: &[&str],
         buf: &mut PathBuf,
     ) -> Option<(usize, u32)> {
         if segments.is_empty() {
+            if !base_has_files {
+                return None;
+            }
             buf.clear();
             buf.push(base);
             buf.push("__init__.py");
@@ -1051,7 +1350,7 @@ impl DependencyIndex {
         buf.push(segments[0]);
         let has_subdir = self.files_below.contains_key(FastPath::new(buf.as_path()));
         if !has_subdir {
-            if !self.files_per_dir.contains_key(FastPath::new(base)) {
+            if !base_has_files {
                 return None;
             }
             buf.as_mut_os_string().push(".py");
@@ -1060,15 +1359,16 @@ impl DependencyIndex {
         for k in (1..=segments.len()).rev() {
             buf.clear();
             buf.push(base);
-            for seg in &segments[..k - 1] {
+            for seg in &segments[..k] {
                 buf.push(seg);
             }
-            let last = segments[k - 1];
-            buf.push(last);
             buf.as_mut_os_string().push(".py");
             if let Some(id) = self.indexed_clean_id(buf) {
                 return Some((k, id));
             }
+            // Strip `.py` by clearing and re-using `base` + segments + `__init__.py`
+            // only if we couldn't pop; stripping 3 ASCII bytes from `OsString` via
+            // rebuilding keeps Windows/Unix portability clean.
             buf.clear();
             buf.push(base);
             for seg in &segments[..k] {
@@ -1088,22 +1388,38 @@ impl DependencyIndex {
         "ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts", "d.ts", "json",
     ];
 
-    fn resolve_js(&self, from_file: &Path, import_path: &str) -> Option<PathBuf> {
-        let dir = from_file.parent()?;
+    fn resolve_js_id(&self, from_file: &Path, import_path: &str) -> Option<u32> {
+        let dir = parent_fast(from_file)?;
+        let mut ctx = JsFileContext::new(self, dir);
+        let mut buf = PathBuf::with_capacity(from_file.as_os_str().len() + 64);
+        self.resolve_js_id_with_ctx(&mut ctx, import_path, &mut buf)
+    }
+
+    fn resolve_js_id_with_ctx(
+        &self,
+        ctx: &mut JsFileContext<'_>,
+        import_path: &str,
+        buf: &mut PathBuf,
+    ) -> Option<u32> {
+        let dir = ctx.dir;
         let spec = import_path.trim();
         if spec.starts_with("./") || spec.starts_with("../") || spec == "." || spec == ".." {
-            return self.js_candidates(&dir.join(spec));
+            return self.js_candidates_id(&dir.join(spec), buf);
         }
         // tsconfig/jsconfig `paths`, then `baseUrl`, as tsc resolves them.
-        let config = self.js_config(dir);
-        if let Some(config) = &config {
-            if let Some(found) = self.resolve_js_config(config, spec) {
+        let has_config_rules = if let Some(config) = ctx.config(self).cloned() {
+            if let Some(found) = self.resolve_js_config_id(&config, spec, buf) {
                 return Some(found);
             }
-        }
+            config.base_url.is_some() || !config.paths.is_empty()
+        } else {
+            false
+        };
         // Workspace packages: an indexed package.json carries that name.
-        if let Some(found) = self.resolve_js_workspace(spec) {
-            return Some(found);
+        if ctx.has_package_json {
+            if let Some(found) = self.resolve_js_workspace_id(spec, buf) {
+                return Some(found);
+            }
         }
         // Source-root aliases (`@/x`, `~/x`) with no `paths` entry (bundler
         // aliases): nearest ancestor with a package.json or tsconfig.json,
@@ -1113,19 +1429,19 @@ impl DependencyIndex {
                 .ancestors()
                 .find(|d| d.join("package.json").is_file() || d.join("tsconfig.json").is_file())
                 .map(Path::to_path_buf)
-                .or_else(|| self.js_repo_root(dir))?;
+                .or_else(|| ctx.repo_root(self).map(Path::to_path_buf))?;
             return self
-                .js_candidates(&root.join("src").join(rest))
-                .or_else(|| self.js_candidates(&root.join(rest)));
+                .js_candidates_id(&root.join("src").join(rest), buf)
+                .or_else(|| self.js_candidates_id(&root.join(rest), buf));
         }
         // No tsconfig, or one without `baseUrl`/`paths`: treat the
         // repository root as `baseUrl`, so `components/Button` or
         // `src/lib/x` resolve when that file exists. Anything else
         // (`react`, `lodash/merge`) is an external package.
-        if config.is_none_or(|c| c.base_url.is_none() && c.paths.is_empty()) {
-            return self
-                .js_repo_root(dir)
-                .and_then(|root| self.js_candidates(&root.join(spec)));
+        if !has_config_rules {
+            if let Some(root) = ctx.repo_root(self) {
+                return self.js_candidates_id(&root.join(spec), buf);
+            }
         }
         None
     }
@@ -1157,7 +1473,7 @@ impl DependencyIndex {
     /// `@acme/shared` or `@acme/shared/sub` where some indexed package.json
     /// is named `@acme/shared`: its declared entry points, then `src/index`
     /// and `index` (a subpath: `src/sub`, then `sub`).
-    fn resolve_js_workspace(&self, spec: &str) -> Option<PathBuf> {
+    fn resolve_js_workspace_id(&self, spec: &str, buf: &mut PathBuf) -> Option<u32> {
         // The name is `@scope/pkg` or `pkg`; anything after it is a subpath.
         let skip = usize::from(spec.starts_with('@'));
         let name_len = spec
@@ -1165,22 +1481,27 @@ impl DependencyIndex {
             .nth(skip)
             .map_or(spec.len(), |(i, _)| i);
         let sub = spec.get(name_len + 1..).filter(|s| !s.is_empty());
-        self.resolve_js_package(&spec[..name_len], sub)
+        self.resolve_js_package_id(&spec[..name_len], sub, buf)
     }
 
-    fn resolve_js_package(&self, name: &str, sub: Option<&str>) -> Option<PathBuf> {
+    fn resolve_js_package_id(
+        &self,
+        name: &str,
+        sub: Option<&str>,
+        buf: &mut PathBuf,
+    ) -> Option<u32> {
         let packages = self.js_packages();
         let package = packages.get(name)?;
         match sub {
             Some(sub) => self
-                .js_candidates(&package.dir.join("src").join(sub))
-                .or_else(|| self.js_candidates(&package.dir.join(sub))),
+                .js_candidates_id(&package.dir.join("src").join(sub), buf)
+                .or_else(|| self.js_candidates_id(&package.dir.join(sub), buf)),
             None => package
                 .entries
                 .iter()
-                .find_map(|entry| self.js_candidates(&package.dir.join(entry)))
-                .or_else(|| self.js_candidates(&package.dir.join("src").join("index")))
-                .or_else(|| self.js_candidates(&package.dir.join("index"))),
+                .find_map(|entry| self.js_candidates_id(&package.dir.join(entry), buf))
+                .or_else(|| self.js_candidates_id(&package.dir.join("src").join("index"), buf))
+                .or_else(|| self.js_candidates_id(&package.dir.join("index"), buf)),
         }
     }
 
@@ -1249,7 +1570,12 @@ impl DependencyIndex {
     /// Resolve a non-relative specifier through `paths` (exact pattern
     /// first, then the wildcard pattern with the longest prefix; each of
     /// its targets in order), then under `baseUrl`.
-    fn resolve_js_config(&self, config: &JsConfig, spec: &str) -> Option<PathBuf> {
+    fn resolve_js_config_id(
+        &self,
+        config: &JsConfig,
+        spec: &str,
+        buf: &mut PathBuf,
+    ) -> Option<u32> {
         let exact = config.paths.iter().find(|(pattern, _)| pattern == spec);
         let matched = exact.map(|(_, targets)| (targets, "")).or_else(|| {
             config
@@ -1266,7 +1592,7 @@ impl DependencyIndex {
         if let Some((targets, star)) = matched {
             for target in targets {
                 let target = target.replacen('*', star, 1);
-                if let Some(found) = self.js_candidates(&config.paths_base.join(target)) {
+                if let Some(found) = self.js_candidates_id(&config.paths_base.join(target), buf) {
                     return Some(found);
                 }
             }
@@ -1274,7 +1600,7 @@ impl DependencyIndex {
         config
             .base_url
             .as_ref()
-            .and_then(|base| self.js_candidates(&base.join(spec)))
+            .and_then(|base| self.js_candidates_id(&base.join(spec), buf))
     }
 
     /// Settings of the tsconfig.json (or jsconfig.json) nearest to `dir`.
@@ -1315,39 +1641,78 @@ impl DependencyIndex {
     }
 
     /// Probe `p`, `p.<ext>`, `p` with `.js` swapped for `.ts`/`.tsx`, and
-    /// `p/index.<ext>`.
-    fn js_candidates(&self, p: &Path) -> Option<PathBuf> {
-        if p.extension().is_some() {
-            if let Some(found) = self.indexed(p) {
-                return Some(found);
-            }
-            // TS convention: `import './foo.js'` refers to `foo.ts` on disk
-            // (`.mjs` to `.mts`, `.cjs` to `.cts`).
-            let s = p.to_str().unwrap_or("");
-            for (written, on_disk) in [
-                (".js", &["ts", "tsx"][..]),
-                (".jsx", &["tsx", "ts"][..]),
-                (".mjs", &["mts"][..]),
-                (".cjs", &["cts"][..]),
-            ] {
-                if let Some(stem) = s.strip_suffix(written) {
-                    for ext in on_disk {
-                        if let Some(found) = self.indexed(Path::new(&format!("{stem}.{ext}"))) {
-                            return Some(found);
+    /// `p/index.<ext>`, returning the indexed file ID directly.
+    /// Short-circuits in O(1) via `files_per_dir` when neither `parent(p)`
+    /// nor `p` contains any indexed files, and reuses `buf` to avoid
+    /// per-extension heap allocations.
+    fn js_candidates_id(&self, p: &Path, buf: &mut PathBuf) -> Option<u32> {
+        let bytes = p.as_os_str().as_encoded_bytes();
+        let needs_norm = bytes.ends_with(b"/")
+            || bytes.starts_with(b".")
+            || bytes.contains(&b'\\')
+            || bytes.windows(2).any(|w| w == b"/." || w == b"//");
+        let normalized;
+        let clean: &Path = if needs_norm {
+            normalized = normalize_lexically(p);
+            &normalized
+        } else {
+            p
+        };
+        let has_parent =
+            parent_fast(clean).is_some_and(|d| self.files_per_dir.contains_key(FastPath::new(d)));
+        let has_dir = self.files_per_dir.contains_key(FastPath::new(clean));
+        if !has_parent && !has_dir {
+            return None;
+        }
+        if has_parent {
+            if clean.extension().is_some() {
+                if let Some(id) = self.indexed_clean_id(clean) {
+                    return Some(id);
+                }
+                // TS convention: `import './foo.js'` refers to `foo.ts` on disk
+                // (`.mjs` to `.mts`, `.cjs` to `.cts`).
+                let s = clean.to_str().unwrap_or("");
+                for (written, on_disk) in [
+                    (".js", &["ts", "tsx"][..]),
+                    (".jsx", &["tsx", "ts"][..]),
+                    (".mjs", &["mts"][..]),
+                    (".cjs", &["cts"][..]),
+                ] {
+                    if let Some(stem) = s.strip_suffix(written) {
+                        for ext in on_disk {
+                            buf.clear();
+                            buf.as_mut_os_string().push(stem);
+                            buf.as_mut_os_string().push(".");
+                            buf.as_mut_os_string().push(ext);
+                            if let Some(id) = self.indexed_clean_id(buf) {
+                                return Some(id);
+                            }
                         }
                     }
                 }
             }
-        }
-        let base = p.to_str()?;
-        for ext in Self::JS_EXTENSIONS {
-            if let Some(found) = self.indexed(Path::new(&format!("{base}.{ext}"))) {
-                return Some(found);
+            if let Some(base) = clean.to_str() {
+                for ext in Self::JS_EXTENSIONS {
+                    buf.clear();
+                    buf.as_mut_os_string().push(base);
+                    buf.as_mut_os_string().push(".");
+                    buf.as_mut_os_string().push(ext);
+                    if let Some(id) = self.indexed_clean_id(buf) {
+                        return Some(id);
+                    }
+                }
             }
         }
-        for ext in Self::JS_EXTENSIONS {
-            if let Some(found) = self.indexed(&p.join(format!("index.{ext}"))) {
-                return Some(found);
+        if has_dir {
+            for ext in Self::JS_EXTENSIONS {
+                buf.clear();
+                buf.push(clean);
+                buf.push("index");
+                buf.as_mut_os_string().push(".");
+                buf.as_mut_os_string().push(ext);
+                if let Some(id) = self.indexed_clean_id(buf) {
+                    return Some(id);
+                }
             }
         }
         None
