@@ -902,6 +902,60 @@ fn lex_js(source: &str, out: &mut Vec<Tok>, close_of: &mut Vec<u32>) -> Option<(
     Some(())
 }
 
+/// Reserved words are ordinary names after `.` / `?.` (`map.delete(k)`,
+/// `p.catch(f)`, `key.export()`) and as method names (`delete(key) { .. }`,
+/// `get class() { .. }`, `async import(..) { .. }`). Lexed as keywords there,
+/// those methods and the calls to them were lost. A keyword is a method name
+/// when it follows `{`, `}`, `;`, `,`, `*` or a member modifier and is
+/// followed by `( .. )` and then `{`.
+fn demote_keyword_names(toks: &mut [Tok], close_of: &[u32]) {
+    for i in 0..toks.len() {
+        let TokKind::Kw(kw) = toks[i].kind else {
+            continue;
+        };
+        let prev = i.checked_sub(1).map(|p| toks[p].kind);
+        let name = if matches!(prev, Some(TokKind::Dot | TokKind::QDot)) {
+            true
+        } else {
+            let after_modifier = matches!(
+                prev,
+                Some(
+                    TokKind::Star | TokKind::Kw(JsKw::Get | JsKw::Set | JsKw::Static | JsKw::Async)
+                )
+            );
+            let statement_kw = matches!(
+                kw,
+                JsKw::If
+                    | JsKw::Else
+                    | JsKw::For
+                    | JsKw::While
+                    | JsKw::Do
+                    | JsKw::Switch
+                    | JsKw::Catch
+                    | JsKw::With
+                    | JsKw::Case
+                    | JsKw::New
+            );
+            let method_start = after_modifier
+                || matches!(
+                    prev,
+                    None | Some(TokKind::LBrace | TokKind::RBrace | TokKind::Semi | TokKind::Comma)
+                );
+            method_start
+                && !matches!(kw, JsKw::Function)
+                && (after_modifier || !statement_kw)
+                && toks.get(i + 1).is_some_and(|t| t.kind == TokKind::LParen)
+                && close_of
+                    .get(i + 1)
+                    .and_then(|&c| toks.get(c as usize + 1))
+                    .is_some_and(|t| t.kind == TokKind::LBrace)
+        };
+        if name {
+            toks[i].kind = TokKind::Ident;
+        }
+    }
+}
+
 #[inline]
 fn is_prop_name(kind: TokKind) -> bool {
     matches!(kind, TokKind::Ident | TokKind::Kw(_))
@@ -1062,6 +1116,7 @@ pub(super) fn extract_js_source(
             let mut toks = toks_cell.borrow_mut();
             let mut close_of = close_cell.borrow_mut();
             lex_js(source, &mut toks, &mut close_of)?;
+            demote_keyword_names(&mut toks, &close_of);
             let n = toks.len().saturating_sub(1); // exclude Eof
 
             let mut symbols: Vec<Symbol> = Vec::new();
@@ -1478,6 +1533,23 @@ pub(super) fn extract_js_source(
                 i += 1;
             }
 
+            // Tagged templates (`dedent`...``, `String.raw`...``) are calls.
+            for k in 0..n.saturating_sub(1) {
+                let tok = toks[k];
+                if tok.kind == TokKind::Ident
+                    && matches!(toks[k + 1].kind, TokKind::TplPlain | TokKind::TplHead)
+                {
+                    record_ref!(
+                        tok.start,
+                        tok.end,
+                        tok.line,
+                        tok.col,
+                        tok.text(source),
+                        RefKind::Call
+                    );
+                }
+            }
+
             // Drop references that coincide with a definition's name byte range.
             if !def_ranges.is_empty() && !refs.is_empty() {
                 let mut write = 0usize;
@@ -1605,5 +1677,62 @@ export async function run(runner) {\n\
         assert!(extract_js_source("const s = 'unterminated\n", true).is_none());
         assert!(extract_js_source("/* unclosed comment", true).is_none());
         assert!(extract_js_source("const t = `unclosed ${x}", true).is_none());
+    }
+
+    fn has_def(v: &[Symbol], name: &str, line: usize) -> bool {
+        v.iter().any(|s| s.name == name && s.line == line)
+    }
+
+    fn has_call(v: &[SymbolRef], name: &str, line: u32) -> bool {
+        v.iter()
+            .any(|r| r.name == name && r.line == line && r.kind == RefKind::Call)
+    }
+
+    /// Reserved words are method names and member names: they were lexed as
+    /// keywords and the methods and calls disappeared.
+    #[test]
+    fn test_js_fast_reserved_word_method_names() {
+        let src = r#"class Store {
+  delete(key) { return this.map.delete(key); }
+  get class() { return 1; }
+  async import(spec) { return spec; }
+  return() { return { done: true }; }
+}
+const api = { export(fmt) { return fmt; }, delete() {} };
+p.catch(onError).finally(done);
+key.export();
+cb?.();
+const s = dedent`text`;
+try { run(); } catch (e) { report(e); }
+"#;
+        let (syms, _, refs) = extract_js_source(src, true).expect("fast path");
+        for (name, line) in [
+            ("delete", 1),
+            ("class", 2),
+            ("import", 3),
+            ("return", 4),
+            ("export", 6),
+            ("delete", 6),
+        ] {
+            assert!(
+                has_def(&syms, name, line),
+                "{name}:{line} missing: {syms:?}"
+            );
+        }
+        assert!(!syms.iter().any(|s| s.name == "catch"), "{syms:?}");
+        for (name, line) in [
+            ("delete", 1),
+            ("catch", 7),
+            ("finally", 7),
+            ("export", 8),
+            ("dedent", 10),
+            ("run", 11),
+            ("report", 11),
+        ] {
+            assert!(
+                has_call(&refs, name, line),
+                "call {name}:{line} missing: {refs:?}"
+            );
+        }
     }
 }
