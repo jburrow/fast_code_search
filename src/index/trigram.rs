@@ -302,6 +302,40 @@ unsafe fn scan_ascii_trigrams_fold_avx2_bmi2(
     }
 }
 
+/// Whether `pext` (BMI2) is fast on this CPU. AMD processors before Zen 3
+/// (family 0x19) report BMI2 but run `pext` in microcode, taking up to a few
+/// hundred cycles where Intel and Zen 3 take one to three; the AVX2 + BMI2
+/// trigram scanner calls it once per byte of text, so on those CPUs the
+/// scalar scanner is the fast one.
+#[cfg(target_arch = "x86_64")]
+// `__cpuid` is a safe function on newer toolchains; the MSRV needs `unsafe`.
+#[allow(unused_unsafe)]
+fn fast_pext() -> bool {
+    static FAST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FAST.get_or_init(|| {
+        if !std::arch::is_x86_feature_detected!("bmi2") {
+            return false;
+        }
+        // SAFETY: `cpuid` is available on every x86_64 CPU.
+        let vendor = unsafe { std::arch::x86_64::__cpuid(0) };
+        let is_amd = vendor.ebx == u32::from_le_bytes(*b"Auth")
+            && vendor.edx == u32::from_le_bytes(*b"enti")
+            && vendor.ecx == u32::from_le_bytes(*b"cAMD");
+        if !is_amd {
+            return true;
+        }
+        // SAFETY: as above; leaf 1 exists on every x86_64 CPU.
+        let eax = unsafe { std::arch::x86_64::__cpuid(1) }.eax;
+        let base = (eax >> 8) & 0xF;
+        let family = if base == 0xF {
+            base + ((eax >> 20) & 0xFF)
+        } else {
+            base
+        };
+        family >= 0x19
+    })
+}
+
 #[inline(never)]
 fn scan_ascii_trigrams_fold(
     bytes: &[u8],
@@ -314,10 +348,7 @@ fn scan_ascii_trigrams_fold(
     }
     #[cfg(target_arch = "x86_64")]
     {
-        if bytes.len() >= 64
-            && std::arch::is_x86_feature_detected!("avx2")
-            && std::arch::is_x86_feature_detected!("bmi2")
-        {
+        if bytes.len() >= 64 && std::arch::is_x86_feature_detected!("avx2") && fast_pext() {
             // SAFETY: AVX2 + BMI2 verified above.
             unsafe { scan_ascii_trigrams_fold_avx2_bmi2(bytes, bits, buf, unique) };
             return;
