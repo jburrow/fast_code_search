@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "searchindex-70a66020.js";
+            window.path_to_searchindex_js = "searchindex-baea9202.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-cd9d5929.js"></script>
@@ -7450,6 +7450,25 @@ and <code>to_string_lossy</code> helpers for index reload &amp; gitignore probes
 SWAR <code>u64</code> ASCII-CI verification and specialized 3-segment AVX2 suffix
 chain regex scanning, bitmask 2/3-byte <code>AsciiCiNeedle</code>, and O(1)
 Phase-1 symbol upper-bound pruning with exponential batch growth.</li>
+<li>Performance (round 5): cut incremental file update instructions by
+<strong>-39.1%</strong>, no-literal regex instructions by <strong>-17.9%</strong> (-7% wall-clock),
+index save instructions by <strong>-10.7%</strong>, index load by <strong>-10%</strong> wall-clock
+(<strong>-9.5%</strong> instructions), symbol prefix instructions by <strong>-7.0%</strong>, full
+index build instructions by <strong>-5.8%</strong>, case-insensitive regex
+instructions by <strong>-4.1%</strong>, and post-build RSS / posting heap memory by
+<strong>-10%</strong> / <strong>-16%</strong> (<code>113 MB</code> → <code>101 MB</code> RSS, <code>26 MB</code> → <code>22 MB</code> postings)
+on <code>tokio</code> + <code>Django</code> via inline 16-byte <code>PostingEntry</code> small-posting
+storage (0..=3 sorted doc IDs inline with direct Roaring <code>Posting::Inline</code>
+wire serialization and zero heap allocations), AVX2-lowercased + BMI2
+<code>_pext_u32</code> ASCII and unaligned-<code>u32</code> 24-bit trigram scanners, O(1)
+<code>RootSet</code> first-segment-to-roots Python batch import hints with
+raw-<code>OsStr</code> per-worker caching, hardware <code>popcnt</code> upper-bound bracket
+nesting checks, branchless 32-byte AVX2 bitmask 3-segment suffix chain
+regex verification with SIMD <code>prev1</code> prefiltering, LUT + floor-bounded
+inline text/regex scoring with lazy <code>TopHits</code> allocation, lazy SIMD
+symbol name-pool bitset filtering, and zero-allocation <code>memrchr2</code> path
+signals, <code>extension_fast</code>, <code>FileMetadata::compute</code>, ASCII save root
+matching, and identity <code>SymbolNameIndex</code> persistence remaps.</li>
 <li>Rust references now include the type in <code>Type::new()</code>, <code>Item::default()</code>
 and <code>Item::A</code>, and no longer include generic parameters (<code>T</code>) or <code>Self</code>;
 functions in a <code>mod tests</code> block are functions, not methods. These come
