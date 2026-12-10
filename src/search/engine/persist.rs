@@ -438,7 +438,7 @@ impl SearchEngine {
         // forward slashes, lowercased), computed once: a root written as a
         // symlinked or non-verbatim path (`/var/...` on macOS, `C:\...` on
         // Windows) must still claim its files.
-        let root_keys: Vec<(String, String)> = config
+        let root_keys: Vec<(String, String, String, bool)> = config
             .paths
             .iter()
             .map(|base| {
@@ -449,15 +449,20 @@ impl SearchEngine {
                     .to_lowercase()
                     .trim_end_matches('/')
                     .to_string();
-                (base.clone(), key)
+                let key_slash = format!("{key}/");
+                let ascii = key.is_ascii();
+                (base.clone(), key, key_slash, ascii)
             })
             .collect();
 
+        let all_roots_ascii = root_keys.iter().all(|(_, _, _, ascii)| *ascii);
+
         let total_ids = self.file_store.len() as u32;
-        let mut files = Vec::new();
-        let mut live_ids: Vec<u32> = Vec::new();
+        let mut files = Vec::with_capacity(total_ids as usize);
+        let mut live_ids: Vec<u32> = Vec::with_capacity(total_ids as usize);
         let mut dead_slots: Vec<u32> = Vec::new();
-        let mut id_to_pos: FxHashMap<u32, u32> = FxHashMap::default();
+        let mut id_to_pos: FxHashMap<u32, u32> =
+            FxHashMap::with_capacity_and_hasher(total_ids as usize, Default::default());
         for id in 0..total_ids {
             let Some(mapped_file) = self.file_store.get(id) else {
                 if keep_ids {
@@ -493,18 +498,39 @@ impl SearchEngine {
                 // boundary: `/x/proj` must not claim `/x/proj2/b.rs`, or
                 // dropping `proj` from the config would report every
                 // `proj2` file removed.
-                let file_normalized = mapped_file
-                    .path
-                    .to_string_lossy()
-                    .replace('\\', "/")
-                    .to_lowercase();
-                let source_base = root_keys
-                    .iter()
-                    .filter(|(_, key)| {
-                        file_normalized == *key || file_normalized.starts_with(&format!("{key}/"))
-                    })
-                    .max_by_key(|(_, key)| key.len())
-                    .map(|(base, _)| base.clone());
+                let source_base = if root_keys.is_empty() {
+                    None
+                } else {
+                    let raw_lossy = crate::utils::path_to_str_lossy_fast(&mapped_file.path);
+                    let raw_bytes = raw_lossy.as_bytes();
+                    let fast_ascii = all_roots_ascii
+                        && raw_lossy.is_ascii()
+                        && memchr::memchr(b'\\', raw_bytes).is_none();
+                    if fast_ascii {
+                        let mut best: Option<(&str, usize)> = None;
+                        for (base, key, key_slash, _) in &root_keys {
+                            let matched = (raw_bytes.len() == key.len()
+                                && raw_bytes.eq_ignore_ascii_case(key.as_bytes()))
+                                || (raw_bytes.len() >= key_slash.len()
+                                    && raw_bytes[..key_slash.len()]
+                                        .eq_ignore_ascii_case(key_slash.as_bytes()));
+                            if matched && best.is_none_or(|(_, blen)| key.len() > blen) {
+                                best = Some((base.as_str(), key.len()));
+                            }
+                        }
+                        best.map(|(b, _)| b.to_string())
+                    } else {
+                        let file_normalized = raw_lossy.replace('\\', "/").to_lowercase();
+                        root_keys
+                            .iter()
+                            .filter(|(_, key, key_slash, _)| {
+                                file_normalized == *key
+                                    || file_normalized.starts_with(key_slash.as_str())
+                            })
+                            .max_by_key(|(_, key, _, _)| key.len())
+                            .map(|(base, _, _, _)| base.clone())
+                    }
+                };
 
                 let size = match recorded {
                     Some((_, sz)) => sz as usize,

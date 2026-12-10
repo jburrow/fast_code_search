@@ -276,6 +276,82 @@ impl SymbolStore {
         self.names.starts.len()
     }
 
+    /// Build a bitset indexed by [`PackedSymbol::name`] of every interned symbol
+    /// name matching `original_query` / `query_lower` under `(case_sensitive,
+    /// whole_word)` in a single SIMD pass over the contiguous `Names::text` pool.
+    ///
+    /// Returns `None` when the query is empty or requires non-ASCII Unicode case
+    /// folding, signalling the caller to fall back to per-symbol matching.
+    pub(crate) fn matching_name_bits(
+        &self,
+        original_query: &str,
+        query_lower: &str,
+        case_sensitive: bool,
+        whole_word: bool,
+    ) -> Option<Vec<u64>> {
+        let starts = &self.names.starts;
+        if query_lower.is_empty() || starts.is_empty() {
+            return None;
+        }
+        let text = &self.names.text;
+        let bytes = text.as_bytes();
+        let n_names = starts.len();
+        if !case_sensitive && !crate::search::fold::ascii_fold_suffices(text, query_lower) {
+            return None;
+        }
+        let mut bits = vec![0u64; n_names.div_ceil(64)];
+        if case_sensitive {
+            let needle = original_query.as_bytes();
+            let nlen = needle.len();
+            if nlen == 0 {
+                return None;
+            }
+            let finder = memchr::memmem::Finder::new(needle);
+            let mut pos = 0usize;
+            let mut lo = 0usize;
+            while pos + nlen <= bytes.len() {
+                let Some(rel) = finder.find(&bytes[pos..]) else {
+                    break;
+                };
+                let m_pos = pos + rel;
+                let id = lo + starts[lo..].partition_point(|&s| s as usize <= m_pos) - 1;
+                let name_start = starts[id] as usize;
+                let name_end = starts.get(id + 1).map_or(bytes.len(), |&s| s as usize);
+                lo = id;
+                if m_pos + nlen <= name_end
+                    && (!whole_word || (m_pos == name_start && m_pos + nlen == name_end))
+                {
+                    bits[id >> 6] |= 1u64 << (id & 63);
+                }
+                pos = name_end;
+            }
+        } else {
+            let needle = query_lower.as_bytes();
+            let nlen = needle.len();
+            let pair = (nlen >= 2).then(|| crate::search::engine::select_rare_pair(needle));
+            let mut pos = 0usize;
+            let mut lo = 0usize;
+            while pos + nlen <= bytes.len() {
+                let Some(m_pos) =
+                    crate::search::engine::find_ascii_ci_from(bytes, pos, needle, pair)
+                else {
+                    break;
+                };
+                let id = lo + starts[lo..].partition_point(|&s| s as usize <= m_pos) - 1;
+                let name_start = starts[id] as usize;
+                let name_end = starts.get(id + 1).map_or(bytes.len(), |&s| s as usize);
+                lo = id;
+                if m_pos + nlen <= name_end
+                    && (!whole_word || (m_pos == name_start && m_pos + nlen == name_end))
+                {
+                    bits[id >> 6] |= 1u64 << (id & 63);
+                }
+                pos = name_end;
+            }
+        }
+        Some(bits)
+    }
+
     /// An empty store with `files` empty slots.
     pub fn with_slots(files: usize) -> Self {
         Self {
@@ -651,5 +727,56 @@ mod tests {
         let mut bad = good;
         bad.symbols[0] = PackedSymbol::new(0, 0, PackedSymbol::NO_CONTAINER, 0, 15, true);
         assert!(!bad.validate());
+    }
+
+    #[test]
+    fn matching_name_bits_matches_naive_scan() {
+        let mut store = SymbolStore::default();
+        // Adjacent names "foo" and "bar" in the pool must never match cross-boundary "ooba".
+        store.set(
+            0,
+            vec![
+                sym("foo", 1),
+                sym("bar", 2),
+                sym("Error", 3),
+                sym("IoError", 4),
+                sym("error_code", 5),
+                sym("RequestHandler", 6),
+                sym("req", 7),
+            ],
+        );
+        for (orig, lower, cs, ww) in [
+            ("Error", "error", false, false),
+            ("Error", "error", true, false),
+            ("Error", "error", false, true),
+            ("Error", "error", true, true),
+            ("Req", "req", false, false),
+            ("Req", "req", false, true),
+            ("ooba", "ooba", false, false),
+            ("ooba", "ooba", true, false),
+        ] {
+            let bits = store
+                .matching_name_bits(orig, lower, cs, ww)
+                .expect("ASCII pool should produce bitset");
+            for s in store.of(0).packed() {
+                let name = store.name(s.name);
+                let expected = match (cs, ww) {
+                    (true, true) => name == orig,
+                    (true, false) => name.contains(orig),
+                    (false, true) => name.eq_ignore_ascii_case(orig),
+                    (false, false) => name.to_ascii_lowercase().contains(lower),
+                };
+                let got = (bits[s.name as usize >> 6] >> (s.name as usize & 63)) & 1 != 0;
+                assert_eq!(
+                    got, expected,
+                    "mismatch for name={name:?} query={orig:?} cs={cs} ww={ww}"
+                );
+            }
+        }
+        // Non-ASCII pool with `s`/`k` query must fall back (`None`) for case-insensitive search.
+        store.set(1, vec![sym("ſignal", 1)]);
+        assert!(store
+            .matching_name_bits("sig", "sig", false, false)
+            .is_none());
     }
 }

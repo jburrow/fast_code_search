@@ -29,7 +29,7 @@ pub use symbol_find::{FoundSymbol, FoundSymbols, SymbolQuery};
 mod symbol_find;
 mod symbol_names;
 mod text;
-pub(crate) use text::count_newlines_fast;
+pub(crate) use text::{count_newlines_fast, find_ascii_ci_from, select_rare_pair};
 
 pub use branches::{Branch, BranchLayout, BranchSelection, BranchTable};
 pub use freshness::{
@@ -726,9 +726,15 @@ impl<'a> TopHits<'a> {
     pub(super) fn new(cap: usize) -> Self {
         Self {
             cap: cap.max(1),
-            items: Vec::with_capacity(8),
+            items: Vec::new(),
             floor: None,
         }
+    }
+
+    /// Current score floor once compacted (0.0 while still filling).
+    #[inline]
+    pub(super) fn floor(&self) -> f64 {
+        self.floor.unwrap_or(0.0)
     }
 
     /// Whether a hit scoring `score` would be kept (so is worth building).
@@ -739,6 +745,9 @@ impl<'a> TopHits<'a> {
 
     #[inline]
     pub(super) fn push(&mut self, m: PendingHit<'a>) {
+        if self.items.is_empty() {
+            self.items.reserve(self.cap.min(8));
+        }
         self.items.push(m);
         if self.items.len() >= self.cap.saturating_mul(2) {
             self.compact();
@@ -1373,8 +1382,22 @@ impl FileMetadata {
             base_score += w.src_lib_dir;
         }
 
+        // Extract extension and stem in a single `file_name_fast` call without
+        // walking `Path::components()`.
+        let fname_str = crate::utils::file_name_fast(path).and_then(|s| s.to_str());
+        let (stem_str, ext_str) = match fname_str {
+            Some(fname) => {
+                let fb = fname.as_bytes();
+                match memchr::memrchr(b'.', fb) {
+                    Some(dot) if dot > 0 => (&fname[..dot], Some(&fname[dot + 1..])),
+                    _ => (fname, None),
+                }
+            }
+            None => ("", None),
+        };
+
         // Boost for high-value extensions
-        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        if let Some(ext) = ext_str {
             if ext.len() <= 4 && ext.is_ascii() {
                 let mut buf = [0u8; 4];
                 for (dst, &b) in buf.iter_mut().zip(ext.as_bytes()) {
@@ -1426,18 +1449,21 @@ impl FileMetadata {
             }
         };
         // Pre-compute lowercase stem for efficient filename matching during search
-        let lowercase_stem = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .map(|s| s.to_lowercase())
-            .unwrap_or_default();
         let mut stem = [0u8; STEM_INLINE];
-        let mut stem_len = 0;
-        if lowercase_stem.len() <= STEM_INLINE {
-            stem[..lowercase_stem.len()].copy_from_slice(lowercase_stem.as_bytes());
-            stem_len = lowercase_stem.len() as u8;
+        let mut stem_len = 0u8;
+        if stem_str.len() <= STEM_INLINE && stem_str.is_ascii() {
+            for (dst, &b) in stem.iter_mut().zip(stem_str.as_bytes()) {
+                *dst = b.to_ascii_lowercase();
+            }
+            stem_len = stem_str.len() as u8;
         } else {
-            spelled.lowercase_stem = Some(lowercase_stem.into_boxed_str());
+            let lowercase_stem = stem_str.to_lowercase();
+            if lowercase_stem.len() <= STEM_INLINE {
+                stem[..lowercase_stem.len()].copy_from_slice(lowercase_stem.as_bytes());
+                stem_len = lowercase_stem.len() as u8;
+            } else {
+                spelled.lowercase_stem = Some(lowercase_stem.into_boxed_str());
+            }
         }
         let spelled = (spelled.qualified.is_some() || spelled.lowercase_stem.is_some())
             .then(|| Box::new(spelled));
@@ -2458,21 +2484,60 @@ impl SearchEngine {
         }
         let pending = std::mem::take(&mut self.pending_imports);
         let dep_index = &self.dependency_index;
-        let resolve_one =
-            |(file_id, file_path, import_paths): (u32, std::sync::Arc<Path>, Vec<String>)| {
-                let (resolved_edges, unresolved_paths) =
-                    dep_index.resolve_imports_for_file(file_id, &file_path, import_paths);
-                ImportResolutionResult {
-                    file_id,
-                    file_path,
-                    unresolved_paths,
-                    resolved_edges,
-                }
-            };
+        let has_python = pending.len() > 4
+            && pending.iter().any(|(_, p, _)| {
+                crate::utils::extension_fast(p)
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| {
+                        e == "py"
+                            || e == "pyi"
+                            || e == "pyw"
+                            || e.eq_ignore_ascii_case("py")
+                            || e.eq_ignore_ascii_case("pyi")
+                            || e.eq_ignore_ascii_case("pyw")
+                    })
+            });
+        let py_hints = has_python
+            .then(|| dep_index.py_resolve_batch_hints())
+            .flatten();
+        let py_hints_ref = py_hints.as_ref();
         let results: Vec<ImportResolutionResult> = if pending.len() <= 4 {
-            pending.into_iter().map(resolve_one).collect()
+            pending
+                .into_iter()
+                .map(|(file_id, file_path, import_paths)| {
+                    let (resolved_edges, unresolved_paths) =
+                        dep_index.resolve_imports_for_file(file_id, &file_path, import_paths);
+                    ImportResolutionResult {
+                        file_id,
+                        file_path,
+                        unresolved_paths,
+                        resolved_edges,
+                    }
+                })
+                .collect()
         } else {
-            pending.into_par_iter().map(resolve_one).collect()
+            pending
+                .into_par_iter()
+                .map_init(
+                    crate::dependencies::PyResolveWorkerCache::default,
+                    |py_cache, (file_id, file_path, import_paths)| {
+                        let (resolved_edges, unresolved_paths) = dep_index
+                            .resolve_imports_for_file_cached(
+                                file_id,
+                                &file_path,
+                                import_paths,
+                                py_hints_ref,
+                                has_python.then_some(py_cache),
+                            );
+                        ImportResolutionResult {
+                            file_id,
+                            file_path,
+                            unresolved_paths,
+                            resolved_edges,
+                        }
+                    },
+                )
+                .collect()
         };
 
         let mut all_edges = Vec::new();
@@ -2543,12 +2608,14 @@ impl SearchEngine {
     /// Record that a file with this path was (re)indexed, so imports waiting
     /// on its name are retried by the next incremental resolution.
     fn note_added_file(&mut self, path: &Path) {
-        if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+        if let Some(name) = crate::utils::file_name_fast(path).and_then(|s| s.to_str()) {
+            let stem = match name.rfind('.') {
+                Some(dot) if dot > 0 => &name[..dot],
+                _ => name,
+            };
             self.recently_added_stems.push(stem.to_ascii_lowercase());
-        }
-        // `foo/mod.rs`, `pkg/__init__.py`, `dir/index.ts` are addressed by
-        // their directory name.
-        if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
+            // `foo/mod.rs`, `pkg/__init__.py`, `dir/index.ts` are addressed by
+            // their directory name.
             if matches!(
                 name,
                 "mod.rs"
@@ -2563,9 +2630,8 @@ impl SearchEngine {
                     | "index.cts"
                     | "index.d.ts"
             ) {
-                if let Some(dir) = path
-                    .parent()
-                    .and_then(|d| d.file_name())
+                if let Some(dir) = crate::utils::parent_fast(path)
+                    .and_then(crate::utils::file_name_fast)
                     .and_then(|s| s.to_str())
                 {
                     self.recently_added_stems.push(dir.to_ascii_lowercase());
@@ -2682,17 +2748,51 @@ impl SearchEngine {
             })
             .collect();
         let dep_index = &self.dependency_index;
-        let resolve_one =
-            |(i, from_id, path, import): &(usize, u32, std::sync::Arc<Path>, String)| {
-                let edge = dep_index
-                    .resolve_import_to_id(path, import)
-                    .map(|to| (*from_id, to));
-                (*i, edge)
-            };
+        let has_python = attempts.len() >= 32
+            && attempts.iter().any(|(_, _, p, _)| {
+                crate::utils::extension_fast(p)
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| {
+                        e == "py"
+                            || e == "pyi"
+                            || e == "pyw"
+                            || e.eq_ignore_ascii_case("py")
+                            || e.eq_ignore_ascii_case("pyi")
+                            || e.eq_ignore_ascii_case("pyw")
+                    })
+            });
+        let py_hints = has_python
+            .then(|| dep_index.py_resolve_batch_hints())
+            .flatten();
+        let py_hints_ref = py_hints.as_ref();
         let results: Vec<(usize, Option<(u32, u32)>)> = if attempts.len() <= 4 {
-            attempts.iter().map(resolve_one).collect()
+            attempts
+                .iter()
+                .map(|(i, from_id, path, import)| {
+                    let edge = dep_index
+                        .resolve_import_to_id(path, import)
+                        .map(|to| (*from_id, to));
+                    (*i, edge)
+                })
+                .collect()
         } else {
-            attempts.par_iter().map(resolve_one).collect()
+            attempts
+                .par_iter()
+                .map_init(
+                    crate::dependencies::PyResolveWorkerCache::default,
+                    |py_cache, (i, from_id, path, import)| {
+                        let edge = dep_index
+                            .resolve_import_to_id_cached(
+                                path,
+                                import,
+                                py_hints_ref,
+                                has_python.then_some(py_cache),
+                            )
+                            .map(|to| (*from_id, to));
+                        (*i, edge)
+                    },
+                )
+                .collect()
         };
         let mut edges = Vec::new();
         for (i, edge) in results {

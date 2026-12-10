@@ -4,6 +4,11 @@
 //! the line-level scorers and the file-level fast-ranking metadata agree,
 //! and so tuning is a one-file change.
 
+#[inline]
+fn starts_with_ci(s: &[u8], prefix_lower: &[u8]) -> bool {
+    s.len() >= prefix_lower.len() && s[..prefix_lower.len()].eq_ignore_ascii_case(prefix_lower)
+}
+
 /// Is this a test, example or mock path? Such files are demoted both in
 /// fast-mode file ordering and in every line-level score: a reader asking
 /// for `Field` wants the model field, not `FieldOverridePost` in a test.
@@ -14,46 +19,71 @@
 /// counts, and so does every test file the import graph recognises
 /// (`x_test.go`, `x.test.ts`, `x.spec.js`, `test_x.py`, `__tests__/`, ...).
 pub fn is_test_or_example_path(path: &str) -> bool {
-    let lower = path.replace('\\', "/").to_ascii_lowercase();
-    let dirs = lower.rsplit('/').skip(1);
-    let dir_hit = dirs.into_iter().any(|d| {
-        ["test", "example", "mock", "fixture"]
-            .iter()
-            .any(|p| d.starts_with(p))
-    });
-    dir_hit || crate::dependencies::graph::is_test_path(&lower)
+    path_signals(path).1
 }
 
 /// Is the file under a `src/` or `lib/` folder (relative to its root)?
 pub fn is_src_or_lib_path(path: &str) -> bool {
-    let lower = path.replace('\\', "/").to_ascii_lowercase();
-    lower.rsplit('/').skip(1).any(|d| d == "src" || d == "lib")
+    let bytes = path.as_bytes();
+    let Some(mut end) = memchr::memrchr2(b'/', b'\\', bytes) else {
+        return false;
+    };
+    loop {
+        let prev_sep = memchr::memrchr2(b'/', b'\\', &bytes[..end]);
+        let start = prev_sep.map_or(0, |p| p + 1);
+        let d = &bytes[start..end];
+        if d.eq_ignore_ascii_case(b"src") || d.eq_ignore_ascii_case(b"lib") {
+            return true;
+        }
+        match prev_sep {
+            Some(p) => end = p,
+            None => return false,
+        }
+    }
 }
 
 /// The path-based ranking signals of a root-relative path:
 /// `(under src/ or lib/, test or example)`.
 pub fn path_signals(path: &str) -> (bool, bool) {
-    let lower = if path.contains('\\') {
-        path.replace('\\', "/").to_ascii_lowercase()
-    } else {
-        path.to_ascii_lowercase()
+    let bytes = path.as_bytes();
+    let last_sep = memchr::memrchr2(b'/', b'\\', bytes);
+    let file = match last_sep {
+        Some(pos) => &bytes[pos + 1..],
+        None => bytes,
     };
     let mut is_src_lib = false;
-    let mut dir_test = false;
-    for d in lower.rsplit('/').skip(1) {
-        if d == "src" || d == "lib" {
-            is_src_lib = true;
-        }
-        if !dir_test
-            && (d.starts_with("test")
-                || d.starts_with("example")
-                || d.starts_with("mock")
-                || d.starts_with("fixture"))
-        {
-            dir_test = true;
+    let mut is_test = false;
+    if let Some(mut end) = last_sep {
+        loop {
+            let prev_sep = memchr::memrchr2(b'/', b'\\', &bytes[..end]);
+            let start = prev_sep.map_or(0, |p| p + 1);
+            let d = &bytes[start..end];
+            if !is_src_lib && (d.eq_ignore_ascii_case(b"src") || d.eq_ignore_ascii_case(b"lib")) {
+                is_src_lib = true;
+            }
+            if !is_test
+                && (starts_with_ci(d, b"test")
+                    || starts_with_ci(d, b"example")
+                    || starts_with_ci(d, b"mock")
+                    || starts_with_ci(d, b"fixture")
+                    || d.eq_ignore_ascii_case(b"__tests__")
+                    || d.eq_ignore_ascii_case(b"spec")
+                    || d.eq_ignore_ascii_case(b"specs"))
+            {
+                is_test = true;
+            }
+            if is_src_lib && is_test {
+                return (true, true);
+            }
+            match prev_sep {
+                Some(p) => end = p,
+                None => break,
+            }
         }
     }
-    let is_test = dir_test || crate::dependencies::graph::is_test_path(&lower);
+    if !is_test {
+        is_test = crate::dependencies::graph::is_test_filename_bytes(file);
+    }
     (is_src_lib, is_test)
 }
 
@@ -184,5 +214,43 @@ impl FileScoreWeights {
 impl Default for FileScoreWeights {
     fn default() -> Self {
         Self::DEFAULT
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn path_signals_handle_slashes_case_and_test_markers() {
+        let cases = [
+            ("/repo/src/engine/query.rs", (true, false)),
+            ("/repo/lib/utils.py", (true, false)),
+            ("C:\\Repo\\SRC\\App\\Button.tsx", (true, false)),
+            ("/repo/src/tests/query.rs", (true, true)),
+            ("/repo/tests/test_models.py", (false, true)),
+            ("/repo/src/button.spec.ts", (true, true)),
+            ("/repo/src/button.test.tsx", (true, true)),
+            ("/repo/pkg/foo_test.go", (false, true)),
+            ("/repo/pkg/test_helper.py", (false, true)),
+            ("/repo/examples/demo.rs", (false, true)),
+            ("/repo/fixtures/sample.json", (false, true)),
+            ("/repo/mocks/client.ts", (false, true)),
+            ("/repo/src/testing_utils.rs", (true, false)),
+            ("/repo/docs/guide.md", (false, false)),
+        ];
+        for (p, expected) in cases {
+            assert_eq!(path_signals(p), expected, "path_signals({p:?})");
+            assert_eq!(
+                is_src_or_lib_path(p),
+                expected.0,
+                "is_src_or_lib_path({p:?})"
+            );
+            assert_eq!(
+                is_test_or_example_path(p),
+                expected.1,
+                "is_test_or_example_path({p:?})"
+            );
+        }
     }
 }

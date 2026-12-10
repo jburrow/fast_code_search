@@ -349,20 +349,41 @@ impl SymbolNameIndex {
         if !self.built {
             return None;
         }
-        let pos = |id: u32| {
-            position
-                .get(id as usize)
-                .copied()
-                .filter(|&p| p != u32::MAX)
+        let is_identity = position.len() >= self.built_files as usize
+            && position.iter().enumerate().all(|(i, &p)| p == i as u32);
+        let (file_ranges, files, kinds) = if is_identity {
+            (
+                self.file_ranges.clone(),
+                self.files.clone(),
+                self.kinds.clone(),
+            )
+        } else {
+            let pos = |id: u32| {
+                position
+                    .get(id as usize)
+                    .copied()
+                    .filter(|&p| p != u32::MAX)
+            };
+            self.remap(pos)
         };
-        let (file_ranges, files, kinds) = self.remap(pos);
+        let stale = if is_identity {
+            self.unindexed(num_files).iter().collect()
+        } else {
+            let pos = |id: u32| {
+                position
+                    .get(id as usize)
+                    .copied()
+                    .filter(|&p| p != u32::MAX)
+            };
+            self.unindexed(num_files).iter().filter_map(pos).collect()
+        };
         Some(PersistedSymbolNames {
             text: self.text.clone(),
             starts: self.starts.clone(),
             file_ranges,
             files,
             kinds,
-            stale: self.unindexed(num_files).iter().filter_map(pos).collect(),
+            stale,
         })
     }
 
@@ -373,6 +394,26 @@ impl SymbolNameIndex {
         id: &[u32],
         num_files: usize,
     ) -> Self {
+        let is_identity = id.iter().enumerate().all(|(i, &mapped)| mapped == i as u32)
+            && saved.files.iter().all(|&f| (f as usize) < id.len());
+        if is_identity {
+            let stale = saved
+                .stale
+                .into_iter()
+                .filter(|&p| (p as usize) < id.len())
+                .collect();
+            return Self {
+                text: saved.text,
+                starts: saved.starts,
+                file_ranges: saved.file_ranges,
+                files: saved.files,
+                kinds: saved.kinds,
+                built_files: num_files as u32,
+                stale,
+                files_seen: 0,
+                built: true,
+            };
+        }
         let map = |p: u32| id.get(p as usize).copied().filter(|&i| i != u32::MAX);
         let mut index = Self {
             text: saved.text,

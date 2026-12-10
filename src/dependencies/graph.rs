@@ -192,24 +192,82 @@ pub fn strongly_connected_components(adjacency: &[Vec<usize>]) -> Vec<usize> {
     component
 }
 
+#[inline]
+fn starts_with_ascii_ci(s: &[u8], prefix_lower: &[u8]) -> bool {
+    s.len() >= prefix_lower.len() && s[..prefix_lower.len()].eq_ignore_ascii_case(prefix_lower)
+}
+
+#[inline]
+fn ends_with_ascii_ci(s: &[u8], suffix_lower: &[u8]) -> bool {
+    s.len() >= suffix_lower.len()
+        && s[s.len() - suffix_lower.len()..].eq_ignore_ascii_case(suffix_lower)
+}
+
+#[inline]
+fn contains_ascii_ci_dot_tag(s: &[u8], tag_lower: &[u8; 6]) -> bool {
+    if s.len() < 6 {
+        return false;
+    }
+    let mut off = 0usize;
+    let limit = s.len() - 6;
+    while let Some(rel) = memchr::memchr(b'.', &s[off..=limit]) {
+        let pos = off + rel;
+        if s[pos..pos + 6].eq_ignore_ascii_case(tag_lower) {
+            return true;
+        }
+        off = pos + 1;
+    }
+    false
+}
+
+/// Whether `file` (the final path segment, no separators) has a test filename.
+#[inline]
+pub(crate) fn is_test_filename_bytes(file: &[u8]) -> bool {
+    let dot = memchr::memchr(b'.', file);
+    let stem = match dot {
+        Some(pos) => &file[..pos],
+        None => file,
+    };
+    stem.eq_ignore_ascii_case(b"tests")
+        || stem.eq_ignore_ascii_case(b"test")
+        || starts_with_ascii_ci(stem, b"test_")
+        || ends_with_ascii_ci(stem, b"_test")
+        || ends_with_ascii_ci(stem, b"_tests")
+        || (dot.is_some()
+            && (contains_ascii_ci_dot_tag(file, b".test.")
+                || contains_ascii_ci_dot_tag(file, b".spec.")))
+}
+
 /// Is `path` a test file? Directory names (`tests/`, `test/`, `__tests__/`,
 /// `spec/`) and file names (`test_x.py`, `x_test.go`, `x.test.ts`,
 /// `x.spec.js`, Rust's `tests.rs`) both count.
 pub fn is_test_path(path: &str) -> bool {
-    let lower = path.replace('\\', "/").to_ascii_lowercase();
-    let mut parts = lower.rsplit('/');
-    let file = parts.next().unwrap_or_default();
-    if parts.any(|dir| matches!(dir, "test" | "tests" | "__tests__" | "spec" | "specs")) {
-        return true;
+    let bytes = path.as_bytes();
+    let last_sep = memchr::memrchr2(b'/', b'\\', bytes);
+    let file = match last_sep {
+        Some(pos) => &bytes[pos + 1..],
+        None => bytes,
+    };
+    if let Some(mut end) = last_sep {
+        loop {
+            let prev_sep = memchr::memrchr2(b'/', b'\\', &bytes[..end]);
+            let start = prev_sep.map_or(0, |p| p + 1);
+            let dir = &bytes[start..end];
+            if dir.eq_ignore_ascii_case(b"test")
+                || dir.eq_ignore_ascii_case(b"tests")
+                || dir.eq_ignore_ascii_case(b"__tests__")
+                || dir.eq_ignore_ascii_case(b"spec")
+                || dir.eq_ignore_ascii_case(b"specs")
+            {
+                return true;
+            }
+            match prev_sep {
+                Some(p) => end = p,
+                None => break,
+            }
+        }
     }
-    let stem = file.split('.').next().unwrap_or_default();
-    stem == "tests"
-        || stem == "test"
-        || stem.starts_with("test_")
-        || stem.ends_with("_test")
-        || stem.ends_with("_tests")
-        || file.contains(".test.")
-        || file.contains(".spec.")
+    is_test_filename_bytes(file)
 }
 
 #[cfg(test)]

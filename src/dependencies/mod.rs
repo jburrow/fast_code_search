@@ -19,6 +19,73 @@ fn same_parent(a: &Path, b: &Path) -> bool {
     parent_fast(a).map(Path::as_os_str) == parent_fast(b).map(Path::as_os_str)
 }
 
+/// Compact set of parent directories containing a given Python first segment.
+/// Most names live under a single directory (`One`: zero heap allocation);
+/// common names like `models`, `tests`, or `__init__` promote to an O(1) hash set.
+enum RootSet<'a> {
+    One(&'a Path),
+    Small(Vec<&'a Path>),
+    Large(FxHashSet<&'a std::ffi::OsStr>),
+}
+
+impl<'a> RootSet<'a> {
+    #[inline]
+    fn insert(&mut self, parent: &'a Path) {
+        let key = parent.as_os_str();
+        match self {
+            RootSet::One(existing) => {
+                if existing.as_os_str() != key {
+                    let first = *existing;
+                    *self = RootSet::Small(vec![first, parent]);
+                }
+            }
+            RootSet::Small(vec) => {
+                if vec.iter().any(|p| p.as_os_str() == key) {
+                    return;
+                }
+                if vec.len() < 8 {
+                    vec.push(parent);
+                } else {
+                    let mut set = FxHashSet::with_capacity_and_hasher(16, Default::default());
+                    for p in vec.iter() {
+                        set.insert(p.as_os_str());
+                    }
+                    set.insert(key);
+                    *self = RootSet::Large(set);
+                }
+            }
+            RootSet::Large(set) => {
+                set.insert(key);
+            }
+        }
+    }
+
+    #[inline]
+    fn contains(&self, root: &Path) -> bool {
+        let key = root.as_os_str();
+        match self {
+            RootSet::One(p) => p.as_os_str() == key,
+            RootSet::Small(vec) => vec.iter().any(|p| p.as_os_str() == key),
+            RootSet::Large(set) => set.contains(key),
+        }
+    }
+}
+
+/// Read-only snapshot mapping each indexed Python first segment (directory name
+/// in `files_below` or `.py` file stem in `filename_to_paths`) to the exact
+/// parent directories that contain it. Enables O(1) rejection of stdlib/external
+/// imports and skips probing unrelated ancestor roots during batch resolution.
+pub struct PyResolveBatchHints<'a> {
+    roots_for_first: FxHashMap<&'a str, RootSet<'a>>,
+}
+
+/// Per-worker cache of `(root_dir_osstr, import_rest) -> Option<(matched_segs, doc_id)>`
+/// valid for the duration of one immutable batch resolution pass.
+#[derive(Default)]
+pub struct PyResolveWorkerCache {
+    candidates: FxHashMap<std::ffi::OsString, FxHashMap<String, Option<(usize, u32)>>>,
+}
+
 /// Tracks import/dependency relationships between files in the index.
 ///
 /// Maintains bidirectional mappings:
@@ -699,6 +766,18 @@ impl DependencyIndex {
     /// Resolve an import path directly to the target file's indexed ID,
     /// avoiding a `PathBuf` allocation and a second `path_to_id` lookup.
     pub fn resolve_import_to_id(&self, from_file: &Path, import_path: &str) -> Option<u32> {
+        self.resolve_import_to_id_cached(from_file, import_path, None, None)
+    }
+
+    /// Batch variant of [`Self::resolve_import_to_id`] that reuses shared Python
+    /// batch hints and a per-worker resolution cache.
+    pub fn resolve_import_to_id_cached(
+        &self,
+        from_file: &Path,
+        import_path: &str,
+        py_hints: Option<&PyResolveBatchHints<'_>>,
+        py_cache: Option<&mut PyResolveWorkerCache>,
+    ) -> Option<u32> {
         let literal = Path::new(import_path);
         if literal.is_absolute() {
             return self.indexed_id(literal);
@@ -715,10 +794,23 @@ impl DependencyIndex {
                 Err(_) => from_file,
             }
         };
-        let ext = from_file.extension().and_then(|e| e.to_str()).unwrap_or("");
+        let ext = crate::utils::extension_fast(from_file)
+            .and_then(|e| e.to_str())
+            .unwrap_or("");
         match ext {
             "rs" => self.resolve_rust_id(from_file, import_path),
-            "py" | "pyi" | "pyw" => self.resolve_python_id(from_file, import_path),
+            "py" | "pyi" | "pyw" => {
+                let mut py_ctx: Option<PythonFileContext<'_>> = None;
+                let mut buf = PathBuf::with_capacity(from_file.as_os_str().len() + 64);
+                self.resolve_python_id_with_ctx(
+                    from_file,
+                    import_path,
+                    &mut py_ctx,
+                    &mut buf,
+                    py_hints,
+                    py_cache,
+                )
+            }
             "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts" => {
                 self.resolve_js_id(from_file, import_path)
             }
@@ -729,7 +821,16 @@ impl DependencyIndex {
                     || ext.eq_ignore_ascii_case("pyi")
                     || ext.eq_ignore_ascii_case("pyw")
                 {
-                    self.resolve_python_id(from_file, import_path)
+                    let mut py_ctx: Option<PythonFileContext<'_>> = None;
+                    let mut buf = PathBuf::with_capacity(from_file.as_os_str().len() + 64);
+                    self.resolve_python_id_with_ctx(
+                        from_file,
+                        import_path,
+                        &mut py_ctx,
+                        &mut buf,
+                        py_hints,
+                        py_cache,
+                    )
                 } else if ext.eq_ignore_ascii_case("js")
                     || ext.eq_ignore_ascii_case("jsx")
                     || ext.eq_ignore_ascii_case("mjs")
@@ -747,6 +848,57 @@ impl DependencyIndex {
         }
     }
 
+    /// Build read-only hints for batch Python import resolution: maps each
+    /// indexed directory name and `.py` stem to the exact parent directories
+    /// containing it. Returns `None` if any indexed path is non-clean (forcing
+    /// the normal `FastPath` lookup fallback).
+    pub fn py_resolve_batch_hints(&self) -> Option<PyResolveBatchHints<'_>> {
+        #[cfg(not(unix))]
+        {
+            return None;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let mut roots_for_first: FxHashMap<&str, RootSet<'_>> =
+                FxHashMap::with_capacity_and_hasher(
+                    self.files_below.len() + self.filename_to_paths.len() / 2,
+                    Default::default(),
+                );
+            for dir in self.files_below.keys() {
+                if !crate::utils::is_clean_unix_path(dir.as_os_str().as_bytes()) {
+                    return None;
+                }
+                if let (Some(name), Some(parent)) = (
+                    file_name_fast(dir).and_then(|s| s.to_str()),
+                    parent_fast(dir),
+                ) {
+                    roots_for_first
+                        .entry(name)
+                        .and_modify(|s| s.insert(parent))
+                        .or_insert(RootSet::One(parent));
+                }
+            }
+            for (filename, paths) in &self.filename_to_paths {
+                let Some(stem) = filename.strip_suffix(".py") else {
+                    continue;
+                };
+                for path in paths {
+                    if !crate::utils::is_clean_unix_path(path.as_os_str().as_bytes()) {
+                        return None;
+                    }
+                    if let Some(parent) = parent_fast(path) {
+                        roots_for_first
+                            .entry(stem)
+                            .and_modify(|s| s.insert(parent))
+                            .or_insert(RootSet::One(parent));
+                    }
+                }
+            }
+            Some(PyResolveBatchHints { roots_for_first })
+        }
+    }
+
     /// Resolve all imports of one file at once, hoisting per-file work
     /// (canonical verification, extension dispatch, Python ancestor/package
     /// root discovery, and JS config/repo-root lookups) once per file instead
@@ -756,6 +908,19 @@ impl DependencyIndex {
         file_id: u32,
         from_file: &Path,
         import_paths: Vec<String>,
+    ) -> (Vec<(u32, u32)>, Vec<String>) {
+        self.resolve_imports_for_file_cached(file_id, from_file, import_paths, None, None)
+    }
+
+    /// Batch variant of [`Self::resolve_imports_for_file`] that reuses shared
+    /// Python known-name hints and a per-worker resolution cache across files.
+    pub fn resolve_imports_for_file_cached(
+        &self,
+        file_id: u32,
+        from_file: &Path,
+        import_paths: Vec<String>,
+        py_hints: Option<&PyResolveBatchHints<'_>>,
+        mut py_cache: Option<&mut PyResolveWorkerCache>,
     ) -> (Vec<(u32, u32)>, Vec<String>) {
         if import_paths.is_empty() {
             return (Vec::new(), Vec::new());
@@ -822,6 +987,8 @@ impl DependencyIndex {
                             &import_path,
                             &mut py_ctx,
                             &mut buf,
+                            py_hints,
+                            py_cache.as_deref_mut(),
                         )
                     };
                     if let Some(to_id) = hit {
@@ -1186,18 +1353,14 @@ impl DependencyIndex {
 
     // -------------------------------------------------------------- Python
 
-    fn resolve_python_id(&self, from_file: &Path, import_path: &str) -> Option<u32> {
-        let mut py_ctx: Option<PythonFileContext<'_>> = None;
-        let mut buf = PathBuf::with_capacity(from_file.as_os_str().len() + 64);
-        self.resolve_python_id_with_ctx(from_file, import_path, &mut py_ctx, &mut buf)
-    }
-
     fn resolve_python_id_with_ctx<'a>(
         &self,
         from_file: &'a Path,
         import_path: &str,
         py_ctx: &mut Option<PythonFileContext<'a>>,
         buf: &mut PathBuf,
+        py_hints: Option<&PyResolveBatchHints<'_>>,
+        mut py_cache: Option<&mut PyResolveWorkerCache>,
     ) -> Option<u32> {
         let dots = import_path.bytes().take_while(|&b| b == b'.').count();
         let rest = &import_path[dots..];
@@ -1249,12 +1412,74 @@ impl DependencyIndex {
             };
         }
 
+        // Fast O(1) rejection for stdlib / third-party absolute imports and exact
+        // root filtering: `python_candidates_id_fast` can only succeed on a root
+        // that contains `segments[0]/` (in `files_below`) or `segments[0].py`
+        // (in `filename_to_paths`).
+        let valid_roots: Option<&RootSet<'_>> = if let Some(hints) = py_hints {
+            if let Some(&first) = segments.first() {
+                if !first.contains(['/', '\\']) {
+                    match hints.roots_for_first.get(first) {
+                        Some(roots) => {
+                            #[cfg(unix)]
+                            {
+                                use std::os::unix::ffi::OsStrExt;
+                                if crate::utils::is_clean_unix_path(dir.as_os_str().as_bytes()) {
+                                    Some(roots)
+                                } else {
+                                    None
+                                }
+                            }
+                            #[cfg(not(unix))]
+                            {
+                                let _ = roots;
+                                None
+                            }
+                        }
+                        None => return None,
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
         // Absolute import. Compute the importing directory's candidate roots
         // once per file and reuse across every import in that file.
         let ctx = py_ctx.get_or_insert_with(|| self.build_python_file_context(dir, buf));
         let mut best: Option<(usize, u32)> = None;
+        let probe = |root: &Path,
+                     has_files: bool,
+                     buf: &mut PathBuf,
+                     cache: &mut Option<&mut PyResolveWorkerCache>|
+         -> Option<(usize, u32)> {
+            if let Some(c) = cache.as_deref_mut() {
+                if let Some(inner) = c.candidates.get(root.as_os_str()) {
+                    if let Some(&hit) = inner.get(rest) {
+                        return hit;
+                    }
+                }
+                let res = self.python_candidates_id_fast(root, has_files, segments, buf);
+                c.candidates
+                    .entry(root.as_os_str().to_os_string())
+                    .or_default()
+                    .insert(rest.to_string(), res);
+                res
+            } else {
+                self.python_candidates_id_fast(root, has_files, segments, buf)
+            }
+        };
         for &(ref root, has_files) in &ctx.primary_roots {
-            if let Some((k, id)) = self.python_candidates_id_fast(root, has_files, segments, buf) {
+            if let Some(vroots) = valid_roots {
+                if !vroots.contains(root) {
+                    continue;
+                }
+            }
+            if let Some((k, id)) = probe(root, has_files, buf, &mut py_cache) {
                 if k == segments.len() {
                     return Some(id);
                 }
@@ -1264,14 +1489,28 @@ impl DependencyIndex {
             }
         }
         if best.is_none() && ctx.has_any_pkg {
-            let fallback_roots = ctx.fallback_roots(self, dir);
-            for &root in fallback_roots {
-                if let Some((k, id)) = self.python_candidates_id_fast(root, true, segments, buf) {
-                    if k == segments.len() {
-                        return Some(id);
+            let may_hit_fallback = match valid_roots {
+                None => true,
+                Some(vroots) => ctx
+                    .ancestors
+                    .iter()
+                    .any(|&(a, is_pkg)| is_pkg && vroots.contains(a)),
+            };
+            if may_hit_fallback {
+                let fallback_roots = ctx.fallback_roots(self, dir);
+                for &root in fallback_roots {
+                    if let Some(vroots) = valid_roots {
+                        if !vroots.contains(root) {
+                            continue;
+                        }
                     }
-                    if k + 1 >= segments.len() && best.is_none_or(|(bk, _)| k > bk) {
-                        best = Some((k, id));
+                    if let Some((k, id)) = probe(root, true, buf, &mut py_cache) {
+                        if k == segments.len() {
+                            return Some(id);
+                        }
+                        if k + 1 >= segments.len() && best.is_none_or(|(bk, _)| k > bk) {
+                            best = Some((k, id));
+                        }
                     }
                 }
             }
