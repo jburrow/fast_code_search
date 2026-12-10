@@ -543,6 +543,17 @@ impl SearchEngine {
         exclude_patterns: &str,
         limits: SearchLimits,
     ) -> Result<(Vec<SearchMatch>, SearchRankingInfo)> {
+        self.search_symbols_parsed_inner(parsed, include_patterns, exclude_patterns, limits, true)
+    }
+
+    fn search_symbols_parsed_inner(
+        &self,
+        parsed: &ParsedQuery,
+        include_patterns: &str,
+        exclude_patterns: &str,
+        limits: SearchLimits,
+        exact_total: bool,
+    ) -> Result<(Vec<SearchMatch>, SearchRankingInfo)> {
         let query = parsed.primary();
         if query.trim().is_empty() {
             return Ok((Vec::new(), SearchRankingInfo::empty(RankMode::Full)));
@@ -618,25 +629,32 @@ impl SearchEngine {
         };
         // Symbol by symbol: files the name dictionary does not describe, and
         // every case-sensitive search (the dictionary holds folded names).
-        let score_file = |id: u32| -> Option<(f32, u32)> {
+        // Returns `(phase1_score, file_id, max_non_fn_name_x_kind, has_filename_hit)`.
+        let score_file = |id: u32| -> Option<(f32, u32, f32, bool)> {
             let syms = self.symbol_cache.get(id)?;
             let mut best: Option<f32> = None;
+            let mut max_non_fn_nk = 0.0f32;
+            let mut has_fn = false;
             for s in syms.packed() {
                 let name = syms.name(s.name);
                 if name_matches(name) {
-                    let v = score(
-                        name_factor_raw(name),
-                        kind_factor(&SymbolType::from_index(s.kind())),
-                        id,
-                    );
+                    let kind = SymbolType::from_index(s.kind());
+                    let nf = name_factor_raw(name);
+                    let kf = kind_factor(&kind);
+                    if kind == SymbolType::FileName {
+                        has_fn = true;
+                    } else {
+                        max_non_fn_nk = max_non_fn_nk.max((nf * kf) as f32);
+                    }
+                    let v = score(nf, kf, id);
                     best = Some(best.map_or(v, |a| a.max(v)));
                 }
             }
-            best.map(|b| (b, id))
+            best.map(|b| (b, id, max_non_fn_nk, has_fn))
         };
         let num_files = self.symbol_cache.len();
         let hits = self.symbol_names.matching_names(&query_lower);
-        let mut scored: Vec<(f32, u32)> = match hits {
+        let mut scored: Vec<(f32, u32, f32, bool)> = match hits {
             // Case-insensitive: the name dictionary already indexes every
             // folded symbol name, so we skip the trigram index completely and
             // only check liveness, scope and path filter on matching files.
@@ -649,7 +667,8 @@ impl SearchEngine {
                         && limits.scope.as_ref().is_none_or(|s| s.allows(id))
                         && (!has_filter || self.matches_path_filter(id, &path_filter))
                 };
-                let mut best: FxHashMap<u32, f32> = FxHashMap::default();
+                // `(phase1_score, max_non_fn_name_x_kind, has_filename_hit)`
+                let mut best: FxHashMap<u32, (f32, f32, bool)> = FxHashMap::default();
                 for hit in hits {
                     if opts.whole_word && hit.name != query_lower {
                         continue;
@@ -659,11 +678,34 @@ impl SearchEngine {
                         if (has_unindexed && unindexed.contains(id)) || !is_eligible(id) {
                             continue;
                         }
-                        let v = score(factor, symbol_names::kind_factor(kinds, kind_factor), id);
-                        best.entry(id).and_modify(|b| *b = b.max(v)).or_insert(v);
+                        let non_fn_kf = if kinds & symbol_names::KIND_OTHER != 0 {
+                            1.0
+                        } else if kinds & symbol_names::KIND_VALUE != 0 {
+                            w.symbol_value_kind
+                        } else {
+                            0.0
+                        };
+                        let has_fn = (kinds & symbol_names::KIND_FILE_NAME) != 0;
+                        let phase1_kf = if non_fn_kf > 0.0 {
+                            non_fn_kf
+                        } else {
+                            Self::FILENAME_ONLY_PREFILTER
+                        };
+                        let nk = (factor * non_fn_kf) as f32;
+                        let v = score(factor, phase1_kf, id);
+                        best.entry(id)
+                            .and_modify(|e| {
+                                e.0 = e.0.max(v);
+                                e.1 = e.1.max(nk);
+                                e.2 |= has_fn;
+                            })
+                            .or_insert((v, nk, has_fn));
                     }
                 }
-                let mut scored: Vec<(f32, u32)> = best.into_iter().map(|(id, v)| (v, id)).collect();
+                let mut scored: Vec<(f32, u32, f32, bool)> = best
+                    .into_iter()
+                    .map(|(id, (v, nk, has_fn))| (v, id, nk, has_fn))
+                    .collect();
                 if has_unindexed {
                     scored.extend(
                         unindexed
@@ -699,18 +741,6 @@ impl SearchEngine {
                 candidates.iter().filter_map(score_file).collect()
             }
         };
-        // Ties by path, as results are: file ids follow discovery order,
-        // which differs between machines.
-        scored.sort_unstable_by(|a, b| {
-            b.0.partial_cmp(&a.0)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| {
-                    self.get_file_metadata(a.1)
-                        .qualified_bytes()
-                        .cmp(self.get_file_metadata(b.1).qualified_bytes())
-                })
-                .then_with(|| a.1.cmp(&b.1))
-        });
         // The best files by default; an explicit file limit (the web UI's
         // SEARCH ALL FILES, MCP's `max_files`) widens it, and full ranking
         // reads them all.
@@ -725,21 +755,48 @@ impl SearchEngine {
         // What could have been read: the files holding a matching symbol.
         let total_candidates = scored.len();
         let need = limits.offset.saturating_add(limits.max_results);
+        let file_capped = scored.len() > keep;
 
-        // When FileCap already truncated the candidate set (`scored.len() > keep`),
-        // `total_matches` is unknown (`None`). We can sort the `keep` selected
-        // files by an exact Phase-2 score upper bound (computed from the symbol
-        // cache + file metadata, zero I/O) and stop opening lower-bound files as
-        // soon as `>= need` hits are strictly above every unopened file's upper
-        // bound — producing bit-for-bit identical top results while opening far
-        // fewer files.
-        if scored.len() > keep && need > 0 {
-            let max_base_factors = w.exact_case * w.symbol_definition * w.line_start * w.whole_word;
+        // Only sort/partition `scored` when FileCap needs to select the top `keep`
+        // files (ties break by path so selection is deterministic across machines).
+        if file_capped {
+            scored.select_nth_unstable_by(keep - 1, |a, b| {
+                b.0.partial_cmp(&a.0)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| {
+                        self.get_file_metadata(a.1)
+                            .qualified_bytes()
+                            .cmp(self.get_file_metadata(b.1).qualified_bytes())
+                    })
+                    .then_with(|| a.1.cmp(&b.1))
+            });
+        }
+
+        // When exact `total_matches` is not needed (either FileCap already
+        // truncated the candidate set, or the caller discards `SearchRankingInfo`),
+        // sort the selected files by an exact O(1) Phase-2 score upper bound
+        // computed directly from Phase-1 name/kind factors + file metadata (no
+        // I/O and no per-file `symbols.packed()` scan) and stop opening lower-bound
+        // files as soon as `>= need` hits are strictly above every unopened file's
+        // upper bound — producing bit-for-bit identical top results while opening
+        // far fewer files.
+        if (file_capped || !exact_total) && need > 0 {
+            let pub_min_len = if query_lower.len() > 7
+                || (!"public ".contains(&query_lower) && !"export ".contains(&query_lower))
+            {
+                query_lower.len() + 4
+            } else {
+                query_lower.len().max(4)
+            };
+            let max_len_and_pub = (w.public_definition * w.line_length_factor(pub_min_len))
+                .max(w.line_length_factor(query_lower.len()));
+            let max_non_fn_base =
+                w.exact_case * w.symbol_definition * w.line_start * w.whole_word * max_len_and_pub;
             let boost = |id: u32| limits.scope.as_ref().map_or(1.0, |s| s.boost(id));
-            let mut upper_ranked: Vec<(f64, u32, Vec<u32>)> = scored
+            let selected_count = scored.len().min(keep);
+            let mut upper_ranked: Vec<(f64, u32)> = scored[..selected_count]
                 .iter()
-                .take(keep)
-                .map(|&(_, id)| {
+                .map(|&(_, id, max_non_fn_nk, has_fn)| {
                     let dep_boost = w.dependency_boost(self.dependency_index.get_import_count(id));
                     let (is_src_lib, is_test_path) = match self.file_metadata.get(id as usize) {
                         Some(m) if m.is_computed() => (m.is_src_lib, m.is_test_path),
@@ -750,48 +807,13 @@ impl SearchEngine {
                     };
                     let path_factor = (if is_test_path { w.test_path } else { 1.0 })
                         * (if is_src_lib { w.src_lib_dir } else { 1.0 });
-                    let mut doc_upper = 0.0f64;
-                    let mut matched_indices: Vec<u32> = Vec::new();
-                    if let Some(syms) = self.symbol_cache.get(id) {
-                        for (sym_idx, s) in syms.packed().iter().enumerate() {
-                            let name = syms.name(s.name);
-                            if !name_matches(name) {
-                                continue;
-                            }
-                            matched_indices.push(sym_idx as u32);
-                            let kind = SymbolType::from_index(s.kind());
-                            let sym_upper = if kind == SymbolType::FileName {
-                                w.filename_hit * dep_boost
-                            } else {
-                                let nf = name_factor_raw(name);
-                                let kf = match kind {
-                                    SymbolType::Variable | SymbolType::Constant => {
-                                        w.symbol_value_kind
-                                    }
-                                    _ => 1.0,
-                                };
-                                // Any reported line contains `name`, so `line.len() >= name.len()`.
-                                // If it also qualifies for `public_definition` (`pub `/`export `/`public `),
-                                // `line.len() >= name.len() + 4` unless `name` is a substring of that keyword.
-                                let pub_min_len = if name.len() > 7
-                                    || (!"public ".contains(name) && !"export ".contains(name))
-                                {
-                                    name.len() + 4
-                                } else {
-                                    name.len().max(4)
-                                };
-                                let len_and_pub = (w.public_definition
-                                    * w.line_length_factor(pub_min_len))
-                                .max(w.line_length_factor(name.len()));
-                                max_base_factors * len_and_pub * path_factor * dep_boost * nf * kf
-                            };
-                            if sym_upper > doc_upper {
-                                doc_upper = sym_upper;
-                            }
-                        }
+                    let mut doc_upper =
+                        max_non_fn_base * path_factor * dep_boost * f64::from(max_non_fn_nk);
+                    if has_fn {
+                        doc_upper = doc_upper.max(w.filename_hit * dep_boost);
                     }
                     // Tiny safety margin for floating-point multiplication order.
-                    (doc_upper * boost(id) * (1.0 + 1e-9), id, matched_indices)
+                    (doc_upper * boost(id) * (1.0 + 1e-9), id)
                 })
                 .collect();
             upper_ranked.sort_unstable_by(|a, b| {
@@ -803,16 +825,18 @@ impl SearchEngine {
             let phase2 = limits.clone().with_match_budget(
                 limits
                     .match_budget
-                    .max(keep * Self::SYMBOL_MATCHES_PER_FILE_BUDGET),
+                    .max(selected_count * Self::SYMBOL_MATCHES_PER_FILE_BUDGET),
             );
             let base_cap = phase2.doc_cap();
             let mut budget = phase2.match_budget;
             let mut budget_cut = false;
             let mut hit_limits = std::collections::BTreeSet::new();
-            hit_limits.insert(SearchLimit::FileCap);
+            if file_capped {
+                hit_limits.insert(SearchLimit::FileCap);
+            }
             let mut file_groups: Vec<(u32, Vec<RawMatch>, bool)> = Vec::new();
             let mut best_scores: Vec<(f64, usize)> = Vec::new();
-            let batch_size = (rayon::current_num_threads().max(1) * 8).max(16);
+            let mut batch_size = (rayon::current_num_threads().max(1) * 4).clamp(8, 16);
             let mut idx = 0usize;
 
             'prune: while idx < upper_ranked.len() {
@@ -830,18 +854,17 @@ impl SearchEngine {
                 let end = (idx + batch_size).min(upper_ranked.len());
                 let per: Vec<(u32, Option<Vec<RawMatch>>)> = upper_ranked[idx..end]
                     .par_iter()
-                    .map(|&(_, doc_id, ref matched_indices)| {
+                    .map(|&(_, doc_id)| {
                         if doc_run.exhausted() {
                             return (doc_id, None);
                         }
                         (
                             doc_id,
-                            self.search_symbols_in_document_with_indices(
+                            self.search_symbols_in_document_opts(
                                 doc_id,
                                 query,
                                 &query_lower,
                                 opts,
-                                Some(matched_indices.as_slice()),
                                 &doc_run,
                             ),
                         )
@@ -900,6 +923,7 @@ impl SearchEngine {
                         break;
                     }
                 }
+                batch_size = (batch_size * 2).min(256);
             }
             if budget_cut {
                 hit_limits.insert(SearchLimit::MatchBudget);
@@ -910,8 +934,8 @@ impl SearchEngine {
                 SearchRankingInfo {
                     mode: RankMode::Full,
                     total_candidates,
-                    candidates_searched: keep,
-                    truncated_by_budget: true,
+                    candidates_searched: selected_count,
+                    truncated_by_budget: file_capped || budget_cut,
                     total_matches: None,
                     limits_hit: hit_limits.into_iter().collect(),
                 },
@@ -919,7 +943,7 @@ impl SearchEngine {
         }
 
         let selected: roaring::RoaringBitmap =
-            scored.iter().take(keep).map(|(_, id)| *id).collect();
+            scored.iter().take(keep).map(|&(_, id, _, _)| id).collect();
 
         // Phase 2: read only the selected files and score their lines. The
         // file set is already bounded, so the budget is sized to cover every
@@ -1499,11 +1523,16 @@ impl SearchEngine {
         exclude_patterns: &str,
         max_results: usize,
     ) -> Result<Vec<SearchMatch>> {
-        let (m, _) = self.search_symbols_with_limits(
-            query,
+        let parsed = ParsedQuery {
+            text: query.to_string(),
+            ..Default::default()
+        };
+        let (m, _) = self.search_symbols_parsed_inner(
+            &parsed,
             include_patterns,
             exclude_patterns,
             SearchLimits::new(max_results),
+            false,
         )?;
         Ok(m)
     }

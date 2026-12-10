@@ -256,7 +256,7 @@ impl EligibilityProbe {
     /// the walk never entered `a`: the watcher indexed a file the build did
     /// not, until the next restart dropped it.)
     fn is_gitignored_cached(&self, path: &Path) -> bool {
-        let Some(dir) = path.parent() else {
+        let Some(dir) = crate::utils::parent_fast(path) else {
             return false;
         };
         self.dir_ignored(dir) || self.decides(path, false)
@@ -265,7 +265,7 @@ impl EligibilityProbe {
     /// The nearest ignore file with a rule for `path` (a file or folder),
     /// looking only at `path` itself, not its parents.
     fn decides(&self, path: &Path, is_dir: bool) -> bool {
-        let Some(parent) = path.parent() else {
+        let Some(parent) = crate::utils::parent_fast(path) else {
             return false;
         };
         self.ignore_chain(parent).ignores(path, is_dir)
@@ -275,21 +275,30 @@ impl EligibilityProbe {
     fn dir_ignored(&self, dir: &Path) -> bool {
         // Where a walk starts: an indexed root, or without one the
         // repository root. It is never checked itself.
-        if self.compiled.roots.iter().any(|r| r == dir)
+        let fast_dir = crate::utils::FastPath::new(dir);
+        if self
+            .compiled
+            .roots
+            .iter()
+            .any(|r| crate::utils::FastPath::new(r) == fast_dir)
             || (self.compiled.roots.is_empty() && dir.join(".git").exists())
         {
             return false;
         }
-        let Some(parent) = dir.parent() else {
+        let Some(parent) = crate::utils::parent_fast(dir) else {
             return false;
         };
         if let Ok(map) = self.dirs_ignored.read() {
-            if let Some(&ignored) = map.get(crate::utils::FastPath::new(dir)) {
+            if let Some(&ignored) = map.get(fast_dir) {
                 return ignored;
             }
         }
         let under_root = self.compiled.roots.is_empty()
-            || self.compiled.roots.iter().any(|r| dir.starts_with(r));
+            || self
+                .compiled
+                .roots
+                .iter()
+                .any(|r| crate::utils::path_starts_with_fast(dir, r));
         let ignored = if under_root {
             self.dir_ignored(parent) || self.decides(dir, true)
         } else {
@@ -318,7 +327,7 @@ impl EligibilityProbe {
         let (dir_ignores, has_git) = ignores_and_git_for_dir(dir);
         let mut chain = IgnoreChain::default();
         chain.dirs.extend(dir_ignores);
-        let parent = dir.parent().map(|p| self.ignore_chain(p));
+        let parent = crate::utils::parent_fast(dir).map(|p| self.ignore_chain(p));
         if let Some(parent) = &parent {
             chain.dirs.extend(parent.dirs.iter().cloned());
         }

@@ -46,6 +46,7 @@ fn kind_bit(kind: SymbolType) -> u8 {
 }
 
 /// The largest of `factor(kind)` over the kinds set in `kinds`.
+#[cfg(test)]
 pub(super) fn kind_factor(kinds: u8, factor: impl Fn(&SymbolType) -> f64) -> f64 {
     [
         (KIND_OTHER, SymbolType::Function),

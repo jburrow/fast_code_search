@@ -29,6 +29,7 @@ pub use symbol_find::{FoundSymbol, FoundSymbols, SymbolQuery};
 mod symbol_find;
 mod symbol_names;
 mod text;
+pub(crate) use text::count_newlines_fast;
 
 pub use branches::{Branch, BranchLayout, BranchSelection, BranchTable};
 pub use freshness::{
@@ -1876,8 +1877,8 @@ impl SearchEngine {
                 return None;
             } else if pb.first() == Some(&b'/')
                 && rb.first() == Some(&b'/')
-                && !pb.windows(2).any(|w| w == b"//" || w == b"/.")
-                && !rb.windows(2).any(|w| w == b"//" || w == b"/.")
+                && crate::utils::is_clean_unix_path(pb)
+                && crate::utils::is_clean_unix_path(rb)
             {
                 return None;
             }
@@ -1892,7 +1893,7 @@ impl SearchEngine {
     pub fn root_relative_path(&self, path: &Path) -> String {
         for root in &self.root_paths {
             if let Some(rel) = Self::strip_root_prefix(path, root) {
-                let s = rel.to_string_lossy();
+                let s = crate::utils::path_to_str_lossy_fast(rel);
                 return if s.as_bytes().contains(&b'\\') {
                     s.replace('\\', "/")
                 } else {
@@ -1900,7 +1901,7 @@ impl SearchEngine {
                 };
             }
         }
-        let s = path.to_string_lossy();
+        let s = crate::utils::path_to_str_lossy_fast(path);
         if s.as_bytes().contains(&b'\\') {
             s.replace('\\', "/")
         } else {
@@ -1920,7 +1921,7 @@ impl SearchEngine {
     fn qualified_display_path(&self, path: &Path) -> (String, usize) {
         for (root, label) in self.roots_with_labels() {
             if let Some(relative) = Self::strip_root_prefix(path, root) {
-                let raw = relative.to_string_lossy();
+                let raw = crate::utils::path_to_str_lossy_fast(relative);
                 let relative_str: std::borrow::Cow<'_, str> = if raw.as_bytes().contains(&b'\\') {
                     std::borrow::Cow::Owned(raw.replace('\\', "/"))
                 } else {
@@ -1950,7 +1951,7 @@ impl SearchEngine {
             }
         }
         // Fallback: return the full path with forward slashes
-        let s = path.to_string_lossy();
+        let s = crate::utils::path_to_str_lossy_fast(path);
         let out = if s.as_bytes().contains(&b'\\') {
             s.replace('\\', "/")
         } else {

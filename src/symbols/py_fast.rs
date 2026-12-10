@@ -159,14 +159,37 @@ fn classify_kw(s: &str) -> Option<PyKw> {
     }
 }
 
-#[inline]
+const IDENT_START: [bool; 256] = {
+    let mut t = [false; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        t[i] = (i >= b'a' as usize && i <= b'z' as usize)
+            || (i >= b'A' as usize && i <= b'Z' as usize)
+            || i == b'_' as usize
+            || i >= 0x80;
+        i += 1;
+    }
+    t
+};
+
+const IDENT_CONT: [bool; 256] = {
+    let mut t = [false; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        t[i] = IDENT_START[i] || (i >= b'0' as usize && i <= b'9' as usize);
+        i += 1;
+    }
+    t
+};
+
+#[inline(always)]
 fn is_ident_start(b: u8) -> bool {
-    b.is_ascii_alphabetic() || b == b'_' || b >= 0x80
+    IDENT_START[b as usize]
 }
 
-#[inline]
+#[inline(always)]
 fn is_ident_cont(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80
+    IDENT_CONT[b as usize]
 }
 
 struct FStrState {
@@ -303,6 +326,14 @@ fn lex_python(source: &str, out: &mut Vec<Tok>) -> Option<()> {
         let b = bytes[i];
         if b == b' ' || b == b'\t' || b == b'\x0c' {
             i += 1;
+            while i < len {
+                let c = bytes[i];
+                if c == b' ' || c == b'\t' || c == b'\x0c' {
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
             continue;
         }
         // Comments.
@@ -487,20 +518,20 @@ fn lex_python(source: &str, out: &mut Vec<Tok>) -> Option<()> {
         // Identifiers, keywords, and prefixed string literals.
         if is_ident_start(b) {
             // Check 1- or 2-char string prefix immediately followed by quote.
-            let prefix_len = if i + 1 < len && (bytes[i + 1] == b'\'' || bytes[i + 1] == b'"') {
-                if matches!(b, b'r' | b'R' | b'u' | b'U' | b'b' | b'B' | b'f' | b'F') {
+            let prefix_len = if matches!(b | 0x20, b'r' | b'u' | b'b' | b'f') {
+                if i + 1 < len && (bytes[i + 1] == b'\'' || bytes[i + 1] == b'"') {
                     1
-                } else {
-                    0
-                }
-            } else if i + 2 < len && (bytes[i + 2] == b'\'' || bytes[i + 2] == b'"') {
-                let p1 = b.to_ascii_lowercase();
-                let p2 = bytes[i + 1].to_ascii_lowercase();
-                if matches!(
-                    (p1, p2),
-                    (b'r', b'b') | (b'b', b'r') | (b'r', b'f') | (b'f', b'r')
-                ) {
-                    2
+                } else if i + 2 < len && (bytes[i + 2] == b'\'' || bytes[i + 2] == b'"') {
+                    let p1 = b | 0x20;
+                    let p2 = bytes[i + 1] | 0x20;
+                    if matches!(
+                        (p1, p2),
+                        (b'r', b'b') | (b'b', b'r') | (b'r', b'f') | (b'f', b'r')
+                    ) {
+                        2
+                    } else {
+                        0
+                    }
                 } else {
                     0
                 }
@@ -767,6 +798,61 @@ fn scan_string_body(
     paren_depth: &mut u32,
 ) -> Option<bool> {
     let len = bytes.len();
+    if !is_f {
+        if !triple {
+            while let Some(rel) = memchr::memchr3(quote, b'\\', b'\n', &bytes[*i..]) {
+                let pos = *i + rel;
+                let c = bytes[pos];
+                if c == quote {
+                    *i = pos + 1;
+                    return Some(false);
+                }
+                if c == b'\\' {
+                    let next = pos + 1;
+                    if next >= len {
+                        return None;
+                    }
+                    if bytes[next] == b'\n' {
+                        *line += 1;
+                        *line_start = next + 1;
+                    }
+                    *i = next + 1;
+                    continue;
+                }
+                // Unescaped newline in single-quoted string.
+                return None;
+            }
+            return None;
+        } else {
+            let body_start = *i;
+            while let Some(rel) = memchr::memchr2(quote, b'\\', &bytes[*i..]) {
+                let pos = *i + rel;
+                let c = bytes[pos];
+                if c == b'\\' {
+                    let next = pos + 1;
+                    if next >= len {
+                        return None;
+                    }
+                    *i = next + 1;
+                    continue;
+                }
+                if pos + 2 < len && bytes[pos + 1] == quote && bytes[pos + 2] == quote {
+                    let span = &bytes[body_start..pos];
+                    let nl_count = crate::search::engine::count_newlines_fast(span);
+                    if nl_count > 0 {
+                        *line += nl_count as u32;
+                        if let Some(last_nl) = memchr::memrchr(b'\n', span) {
+                            *line_start = body_start + last_nl + 1;
+                        }
+                    }
+                    *i = pos + 3;
+                    return Some(false);
+                }
+                *i = pos + 1;
+            }
+            return None;
+        }
+    }
     while *i < len {
         let c = bytes[*i];
         if c == b'\\' {
@@ -781,7 +867,7 @@ fn scan_string_body(
             *i += 1;
             continue;
         }
-        if is_f && c == b'{' {
+        if c == b'{' {
             if *i + 1 < len && bytes[*i + 1] == b'{' {
                 *i += 2;
                 continue;
@@ -796,7 +882,7 @@ fn scan_string_body(
             });
             return Some(true);
         }
-        if is_f && c == b'}' {
+        if c == b'}' {
             if *i + 1 < len && bytes[*i + 1] == b'}' {
                 *i += 2;
                 continue;
