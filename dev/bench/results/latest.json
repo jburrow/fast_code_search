@@ -1,28 +1,28 @@
 {
  "schema": 1,
- "generated_at": "2026-12-10T00:12:34Z",
- "commit": "2d7bb81b2aaafb52da7c13f91a83daf4a82272ff",
- "run_url": "https://github.com/jburrow/fast_code_search/actions/runs/48435159089",
+ "generated_at": "2026-12-10T07:01:14Z",
+ "commit": "2a55de2c41089824f033ca1ad5b1c2c2249ab73a",
+ "run_url": "https://github.com/jburrow/fast_code_search/actions/runs/48490862129",
  "corpus": {
   "build": {
-   "build_ns": 2145678952,
-   "discovery_ns": 99416589,
-   "files_per_second": 2921.2198750225707,
-   "index_bytes": 24997532,
-   "load_ns": 59004085,
-   "rss_after_bytes": 122511360,
-   "rss_before_bytes": 13635584,
-   "save_ns": 61051821
+   "build_ns": 592896435,
+   "discovery_ns": 85733947,
+   "files_per_second": 10571.829462931413,
+   "index_bytes": 25073145,
+   "load_ns": 44036715,
+   "rss_after_bytes": 133427200,
+   "rss_before_bytes": 13692928,
+   "save_ns": 132539369
   },
   "corpus": {
    "bytes": 41382284,
-   "dependency_edges": 9784,
+   "dependency_edges": 10030,
    "files": 6268,
    "roots": [
     "/home/runner/work/fast_code_search/fast_code_search/bench-corpus/tokio",
     "/home/runner/work/fast_code_search/fast_code_search/bench-corpus/django"
    ],
-   "symbol_references": 384985,
+   "symbol_references": 390307,
    "trigrams": 135693
   },
   "iterations": 30,
@@ -30,15 +30,15 @@
   "machine": {
    "arch": "x86_64",
    "ci": true,
-   "cpu_model": "AMD EPYC 7763 64-Core Processor",
+   "cpu_model": "AMD EPYC 9V74 80-Core Processor",
    "fast_code_search": "0.24.0",
-   "git_sha": "2d7bb81b2a",
+   "git_sha": "2a55de2c41",
    "logical_cpus": 4,
    "mem_total_bytes": 16759431168,
    "os": "Ubuntu 26.04.1 LTS",
-   "runner": "GitHub Actions 1000013447",
+   "runner": "GitHub Actions 1000013534",
    "rustc": "1.91",
-   "timestamp_utc": "2026-12-10T00:07:29Z"
+   "timestamp_utc": "2026-12-10T06:57:17Z"
   },
   "memory": {
    "mapped_postings_bytes": 0,
@@ -49,17 +49,17 @@
      "what": "trigram posting lists"
     },
     {
-     "bytes": 6979164,
+     "bytes": 7048464,
      "name": "references",
      "what": "symbol references"
     },
     {
-     "bytes": 4318905,
+     "bytes": 4319684,
      "name": "symbols",
      "what": "symbol definitions"
     },
     {
-     "bytes": 3444011,
+     "bytes": 3479651,
      "name": "imports",
      "what": "imports as written, and those still unresolved"
     },
@@ -69,7 +69,7 @@
      "what": "path tables for import resolution"
     },
     {
-     "bytes": 1287780,
+     "bytes": 1353316,
      "name": "file_table",
      "what": "indexed paths and the path lookup"
     },
@@ -84,91 +84,91 @@
      "what": "ranking metadata and display paths"
     },
     {
-     "bytes": 364479,
+     "bytes": 368514,
      "name": "graph_edges",
      "what": "dependency edges and counts"
     }
    ],
-   "total_bytes": 44856439
+   "total_bytes": 45031729
   },
   "queries": [
    {
     "detail": "50 results",
     "name": "text/common",
-    "p50_ns": 9941392,
-    "p95_ns": 10685051
+    "p50_ns": 6715407,
+    "p95_ns": 7171339
    },
    {
     "detail": "50 results",
     "name": "text/identifier",
-    "p50_ns": 3475550,
-    "p95_ns": 3705830
+    "p50_ns": 1722698,
+    "p95_ns": 2161986
    },
    {
     "detail": "0 results",
     "name": "text/no_match",
-    "p50_ns": 581,
-    "p95_ns": 781
+    "p50_ns": 380,
+    "p95_ns": 501
    },
    {
     "detail": "50 results",
     "name": "text/short",
-    "p50_ns": 18730605,
-    "p95_ns": 19310268
+    "p50_ns": 3221898,
+    "p95_ns": 3536001
    },
    {
     "detail": "50 results",
     "name": "text/full_rank",
-    "p50_ns": 10213802,
-    "p95_ns": 11263112
+    "p50_ns": 6619956,
+    "p95_ns": 7364152
    },
    {
     "detail": "50 results",
     "name": "text/filtered",
-    "p50_ns": 4566838,
-    "p95_ns": 5319543
+    "p50_ns": 2973422,
+    "p95_ns": 3209901
    },
    {
     "detail": "50 results",
     "name": "regex/literal",
-    "p50_ns": 3205405,
-    "p95_ns": 3865246
+    "p50_ns": 1821575,
+    "p95_ns": 1869936
    },
    {
     "detail": "50 results",
     "name": "regex/case_insensitive",
-    "p50_ns": 1347026,
-    "p95_ns": 1580541
+    "p50_ns": 774511,
+    "p95_ns": 816684
    },
    {
     "detail": "50 results (budget)",
     "name": "regex/no_literal",
-    "p50_ns": 21317426,
-    "p95_ns": 21993538
+    "p50_ns": 10452774,
+    "p95_ns": 10968815
    },
    {
     "detail": "50 results",
     "name": "symbol/exact",
-    "p50_ns": 1940292,
-    "p95_ns": 2257165
+    "p50_ns": 1168922,
+    "p95_ns": 1372512
    },
    {
     "detail": "50 results",
     "name": "symbol/prefix",
-    "p50_ns": 1069557,
-    "p95_ns": 1219067
+    "p50_ns": 705951,
+    "p95_ns": 833288
    },
    {
     "detail": "50 results",
     "name": "symbol/references",
-    "p50_ns": 724613,
-    "p95_ns": 892597
+    "p50_ns": 511153,
+    "p95_ns": 542419
    },
    {
     "detail": "20 files",
     "name": "incremental/modify_file",
-    "p50_ns": 454830,
-    "p95_ns": 5124099
+    "p50_ns": 203640,
+    "p95_ns": 838957
    }
   ],
   "schema": 1
@@ -240,9 +240,9 @@
     "top": [
      "tokio/tokio/src/runtime/handle.rs:300 pub fn block_on<F: Future>(&self, future: F) -> F::Output {",
      "tokio/tokio/src/runtime/handle.rs:310 fn block_on_inner<F: Future>(&self, future: F, _meta: SpawnMeta<'_>) -> F::Output {",
-     "tokio/tokio/src/runtime/local_runtime/runtime.rs:220 pub fn block_on<F: Future>(&self, future: F) -> F::Output {",
-     "tokio/tokio/src/runtime/local_runtime/runtime.rs:232 fn block_on_inner<F: Future>(&self, future: F, _meta: SpawnMeta<'_>) -> F::Output {",
-     "tokio/tokio/src/runtime/runtime.rs:325 pub fn block_on<F: Future>(&self, future: F) -> F::Output {"
+     "tokio/tokio/src/runtime/runtime.rs:325 pub fn block_on<F: Future>(&self, future: F) -> F::Output {",
+     "tokio/tokio/src/runtime/runtime.rs:335 fn block_on_inner<F: Future>(&self, future: F, _meta: SpawnMeta<'_>) -> F::Output {",
+     "tokio/tokio/src/task/local.rs:642 pub fn block_on<F>(&self, rt: &crate::runtime::Runtime, future: F) -> F::Output"
     ],
     "why": "the public Runtime::block_on / Handle::block_on, not the scheduler's internal fn"
    },
@@ -510,7 +510,7 @@
  "comparison": {
   "schema": 1,
   "machine": {
-   "cpu_model": "AMD EPYC 7763 64-Core Processor",
+   "cpu_model": "AMD EPYC 9V74 80-Core Processor",
    "logical_cpus": 4
   },
   "tree": "tokio+django",
@@ -526,64 +526,64 @@
     "label": "common word",
     "query": "return",
     "kind": "literal",
-    "ripgrep_ms": 67.2671,
-    "ugrep_ms": 79.856,
-    "fcs_client_ms": 20.209,
-    "fcs_engine_ms": 15.013583
+    "ripgrep_ms": 83.3201,
+    "ugrep_ms": 65.4031,
+    "fcs_client_ms": 14.3589,
+    "fcs_engine_ms": 9.317669
    },
    {
     "label": "identifier",
     "query": "Config",
     "kind": "literal",
-    "ripgrep_ms": 58.2371,
-    "ugrep_ms": 82.772,
-    "fcs_client_ms": 12.0449,
-    "fcs_engine_ms": 5.247551
+    "ripgrep_ms": 47.4709,
+    "ugrep_ms": 63.062,
+    "fcs_client_ms": 9.26489,
+    "fcs_engine_ms": 2.959017
    },
    {
     "label": "rare identifier",
     "query": "xq9zv_nothing_here",
     "kind": "literal",
-    "ripgrep_ms": 55.5308,
-    "ugrep_ms": 89.9192,
-    "fcs_client_ms": 8.11597,
-    "fcs_engine_ms": 0.021771
+    "ripgrep_ms": 45.136,
+    "ugrep_ms": 65.2529,
+    "fcs_client_ms": 6.51001,
+    "fcs_engine_ms": 0.012929
    },
    {
     "label": "two words",
     "query": "fn main",
     "kind": "literal",
-    "ripgrep_ms": 55.7852,
-    "ugrep_ms": 80.9541,
-    "fcs_client_ms": 9.53101,
-    "fcs_engine_ms": 1.3125369999999998
+    "ripgrep_ms": 46.458,
+    "ugrep_ms": 65.823,
+    "fcs_client_ms": 7.40088,
+    "fcs_engine_ms": 0.910724
    },
    {
     "label": "regex with literal",
     "query": "fn\\s+\\w+\\(",
     "kind": "regex",
-    "ripgrep_ms": 61.9441,
-    "ugrep_ms": 175.094,
-    "fcs_client_ms": 12.126,
-    "fcs_engine_ms": 5.528282
+    "ripgrep_ms": 51.3062,
+    "ugrep_ms": 137.602,
+    "fcs_client_ms": 9.58301,
+    "fcs_engine_ms": 3.111681
    },
    {
     "label": "regex, no literal",
     "query": "[a-z]+_[a-z]+_[a-z]+\\(",
     "kind": "regex",
-    "ripgrep_ms": 82.4141,
-    "ugrep_ms": 96.5171,
-    "fcs_client_ms": 30.2939,
-    "fcs_engine_ms": 26.56414
+    "ripgrep_ms": 67.0791,
+    "ugrep_ms": 83.4741,
+    "fcs_client_ms": 18.9609,
+    "fcs_engine_ms": 14.648045999999999
    },
    {
     "label": "case-insensitive",
     "query": "(?i)unwrap\\(",
     "kind": "regex",
-    "ripgrep_ms": 57.991,
-    "ugrep_ms": 88.7322,
-    "fcs_client_ms": 10.342,
-    "fcs_engine_ms": 2.424424
+    "ripgrep_ms": 45.9128,
+    "ugrep_ms": 61.291,
+    "fcs_client_ms": 7.63501,
+    "fcs_engine_ms": 1.4378520000000001
    }
   ]
  }
