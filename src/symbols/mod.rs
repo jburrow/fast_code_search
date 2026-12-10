@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod corpus_parity;
 pub mod extractor;
 mod fast_walk;
 mod py_fast;

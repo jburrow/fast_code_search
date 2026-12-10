@@ -584,6 +584,8 @@ fn lex_rust(source: &str, out: &mut Vec<Tok>) -> Option<()> {
         return None;
     }
 
+    demote_contextual_keywords(out);
+
     let c = (len - line_start) as u32;
     out.push(Tok {
         kind: TokKind::Eof,
@@ -595,6 +597,36 @@ fn lex_rust(source: &str, out: &mut Vec<Tok>) -> Option<()> {
         end_col: c,
     });
     Some(())
+}
+
+/// `default` and `union` are keywords only in one position each
+/// (`default fn` in a specialising impl, `union Name { .. }`). Everywhere
+/// else they are ordinary names: `fn default()` in every `impl Default`,
+/// `X::default()`, `fn union(..)`. Lexed as keywords there, those methods
+/// and the calls to them were lost from the index.
+fn demote_contextual_keywords(toks: &mut [Tok]) {
+    for i in 0..toks.len() {
+        let next = toks.get(i + 1).map(|t| t.kind);
+        let keyword = match toks[i].kind {
+            TokKind::Kw(RsKw::Default) => matches!(
+                next,
+                Some(TokKind::Kw(
+                    RsKw::Fn
+                        | RsKw::Unsafe
+                        | RsKw::Async
+                        | RsKw::Const
+                        | RsKw::Extern
+                        | RsKw::Impl
+                        | RsKw::Type
+                ))
+            ),
+            TokKind::Kw(RsKw::Union) => matches!(next, Some(TokKind::Ident)),
+            _ => continue,
+        };
+        if !keyword {
+            toks[i].kind = TokKind::Ident;
+        }
+    }
 }
 
 fn scan_quoted_string(
@@ -705,6 +737,11 @@ struct RsExtractor<'a> {
     braces: Vec<BraceFrame>,
     /// Start position of item modifiers (`pub`, `async`, `unsafe`, `const`, `extern`, `default`).
     item_start: Option<(usize, usize)>,
+    /// Set when a `< .. >` scan ran past where generics can end (a `;`, an
+    /// unmatched `}` or the end of the file). Macro bodies with their own
+    /// syntax (`struct A <- B -> { .. }`) do that; the rest of the file
+    /// would then be lost, so the caller parses it with tree-sitter instead.
+    derailed: bool,
 }
 
 impl<'a> RsExtractor<'a> {
@@ -789,9 +826,30 @@ impl<'a> RsExtractor<'a> {
         let mut bracket = 0u32;
         let mut after_colon = false;
         let mut in_const_param = false;
-        while angle > 0 && self.peek().kind != TokKind::Eof {
+        let mut brace = 0u32;
+        while angle > 0 {
             let t = self.peek();
             match t.kind {
+                TokKind::Eof => {
+                    self.derailed = true;
+                    return;
+                }
+                TokKind::Semi if paren == 0 && bracket == 0 && brace == 0 => {
+                    self.derailed = true;
+                    return;
+                }
+                TokKind::LBrace => {
+                    self.advance();
+                    brace += 1;
+                }
+                TokKind::RBrace => {
+                    if brace == 0 {
+                        self.derailed = true;
+                        return;
+                    }
+                    self.advance();
+                    brace -= 1;
+                }
                 TokKind::Lt => {
                     self.advance();
                     angle += 1;
@@ -1207,6 +1265,43 @@ impl<'a> RsExtractor<'a> {
         }
     }
 
+    /// After `mac! {`: descend into the body when it declares items
+    /// (`pin_project! { pub struct Join<R, W> { .. } }`), else skip it.
+    fn enter_or_skip_brace_macro(&mut self, open: Tok) {
+        // Find matching `}` to check if macro body contains item keywords.
+        let body_start = self.pos;
+        let mut depth = 1u32;
+        let mut idx = body_start;
+        while idx < self.toks.len() && depth > 0 {
+            match self.toks[idx].kind {
+                TokKind::LBrace => depth += 1,
+                TokKind::RBrace => depth -= 1,
+                _ => {}
+            }
+            idx += 1;
+        }
+        let close_idx = idx.saturating_sub(1);
+        let inner = &self.src[open.end as usize..self.toks[close_idx].start as usize];
+        let has_items = [
+            "fn ", "struct ", "enum ", "trait ", "impl ", "type ", "const ", "static ", "mod ",
+        ]
+        .iter()
+        .any(|kw| inner.contains(kw));
+        if has_items {
+            // Descend directly into the macro body tokens!
+            self.braces.push(BraceFrame {
+                kind: if self.in_decl_list() {
+                    BraceKind::DeclList
+                } else {
+                    BraceKind::Other
+                },
+                symbol_idx: None,
+            });
+        } else {
+            self.pos = close_idx + 1;
+        }
+    }
+
     fn scan_ident_expr(&mut self) {
         let tok = self.advance();
         let next = self.peek().kind;
@@ -1219,39 +1314,7 @@ impl<'a> RsExtractor<'a> {
                 self.advance(); // `!`
                 let open = self.advance();
                 if open.kind == TokKind::LBrace {
-                    // Find matching `}` to check if macro body contains item keywords.
-                    let body_start = self.pos;
-                    let mut depth = 1u32;
-                    let mut idx = body_start;
-                    while idx < self.toks.len() && depth > 0 {
-                        match self.toks[idx].kind {
-                            TokKind::LBrace => depth += 1,
-                            TokKind::RBrace => depth -= 1,
-                            _ => {}
-                        }
-                        idx += 1;
-                    }
-                    let close_idx = idx.saturating_sub(1);
-                    let inner = &self.src[open.end as usize..self.toks[close_idx].start as usize];
-                    let has_items = [
-                        "fn ", "struct ", "enum ", "trait ", "impl ", "type ", "const ", "static ",
-                        "mod ",
-                    ]
-                    .iter()
-                    .any(|kw| inner.contains(kw));
-                    if has_items {
-                        // Descend directly into the macro body tokens!
-                        self.braces.push(BraceFrame {
-                            kind: if self.in_decl_list() {
-                                BraceKind::DeclList
-                            } else {
-                                BraceKind::Other
-                            },
-                            symbol_idx: None,
-                        });
-                    } else {
-                        self.pos = close_idx + 1;
-                    }
+                    self.enter_or_skip_brace_macro(open);
                 } else {
                     let close = if open.kind == TokKind::LParen {
                         TokKind::RParen
@@ -1305,15 +1368,19 @@ impl<'a> RsExtractor<'a> {
                     TokKind::LParen | TokKind::LBracket | TokKind::LBrace
                 )
             {
-                // Scoped macro invocation `foo::bar!(...)`: skip macro token tree.
+                // Scoped macro invocation `foo::bar!(...)`: skip the token
+                // tree, but read items in a `{ }` body as for `bar! { }`.
                 self.advance();
                 let open = self.advance();
-                let close = match open.kind {
-                    TokKind::LParen => TokKind::RParen,
-                    TokKind::LBracket => TokKind::RBracket,
-                    _ => TokKind::RBrace,
-                };
-                self.skip_balanced(open.kind, close);
+                match open.kind {
+                    TokKind::LBrace => self.enter_or_skip_brace_macro(open),
+                    TokKind::LParen => {
+                        self.skip_balanced(TokKind::LParen, TokKind::RParen);
+                    }
+                    _ => {
+                        self.skip_balanced(TokKind::LBracket, TokKind::RBracket);
+                    }
+                }
             } else if prev_was_upper && !is_primitive_type(cur.text(self.src)) {
                 self.push_ref(cur, RefKind::Type);
             }
@@ -1705,6 +1772,14 @@ impl<'a> RsExtractor<'a> {
                     for_idx = Some(idx);
                 }
             }
+            if k == TokKind::Eof
+                || (angle > 0
+                    && (matches!(k, TokKind::RBrace | TokKind::LBrace)
+                        || (k == TokKind::Semi && bracket == 0)))
+            {
+                self.derailed = true;
+                break;
+            }
             match k {
                 TokKind::Lt => angle += 1,
                 TokKind::Gt => angle = angle.saturating_sub(1),
@@ -1970,13 +2045,15 @@ pub(super) fn extract_rust_source(
             inline_imports_seen: FxHashSet::default(),
             braces: Vec::new(),
             item_start: None,
+            derailed: false,
         };
         ex.run();
+        let derailed = ex.derailed;
         let res = ex.finish();
         if toks.capacity() > 65_536 {
             *toks = Vec::with_capacity(2048);
         }
-        Some(res)
+        (!derailed).then_some(res)
     })
 }
 
@@ -2063,5 +2140,112 @@ impl<T> Runner<T> {
         // Unclosed raw string / block comment forces fast lexer to return None.
         assert!(extract_rust_source("let s = r#\"unterminated;", true).is_none());
         assert!(extract_rust_source("/* unterminated comment", true).is_none());
+    }
+
+    fn names_lines(v: &[Symbol]) -> Vec<(String, usize, SymbolType)> {
+        let mut out: Vec<_> = v
+            .iter()
+            .map(|s| (s.name.clone(), s.line, s.symbol_type))
+            .collect();
+        out.sort_by(|a, b| (a.1, &a.0).cmp(&(b.1, &b.0)));
+        out
+    }
+
+    /// `default` and `union` are ordinary names outside `default fn` and
+    /// `union Name { }`: `fn default()` in `impl Default` and the calls to it
+    /// were lost from the index.
+    #[test]
+    fn test_rs_fast_contextual_keywords_are_names() {
+        let src = r#"
+struct Medium(u8);
+impl Default for Medium {
+    fn default() -> Self {
+        Medium(0)
+    }
+}
+impl Medium {
+    fn new() -> Self { Medium::default() }
+    fn union(&self, other: &Medium) -> Medium { Medium(self.0 | other.0) }
+}
+union Bits { a: u32, b: f32 }
+fn main() { let m = Medium::new(); m.union(&m); }
+"#;
+        let (fast_syms, _, fast_refs) = extract_rust_source(src, true).expect("fast path");
+        let extractor = crate::symbols::SymbolExtractor::new(std::path::Path::new("kw.rs"));
+        let (ts_syms, _, ts_refs) = extractor.extract_all_with_refs_tree_sitter(src).unwrap();
+        assert_eq!(names_lines(&fast_syms), names_lines(&ts_syms));
+        for name in ["default", "union", "Bits"] {
+            assert!(
+                fast_syms.iter().any(|s| s.name == name),
+                "{name} missing: {fast_syms:?}"
+            );
+        }
+        let calls = |v: &[SymbolRef]| -> Vec<(String, u32)> {
+            v.iter()
+                .filter(|r| r.kind == RefKind::Call)
+                .map(|r| (r.name.clone(), r.line))
+                .collect()
+        };
+        assert_eq!(calls(&fast_refs), calls(&ts_refs));
+        assert!(calls(&fast_refs).contains(&("default".to_string(), 8)));
+        assert!(calls(&fast_refs).contains(&("union".to_string(), 12)));
+    }
+
+    /// A macro body with its own syntax (`struct A <- B -> { .. }`) used to
+    /// derail the generics scan and lose the rest of the file silently. The
+    /// fast path now refuses the file, so tree-sitter parses it.
+    #[test]
+    fn test_rs_fast_derailed_macro_body_falls_back() {
+        let src = r#"
+my_settings! {
+    global: struct Settings <- Input -> {
+        enabled: bool = true,
+    }
+}
+
+pub struct Config { x: u8 }
+impl Config {
+    pub fn load() -> Self { helper() }
+}
+fn helper() -> Config { Config { x: 1 } }
+"#;
+        assert!(extract_rust_source(src, true).is_none());
+        let extractor = crate::symbols::SymbolExtractor::new(std::path::Path::new("m.rs"));
+        let syms = extractor.extract(src).unwrap();
+        for name in ["Config", "load", "helper"] {
+            assert!(
+                syms.iter().any(|s| s.name == name),
+                "{name} missing: {syms:?}"
+            );
+        }
+        // Ordinary generics, including `[u8; 4]` and nested `<>`, still take the fast path.
+        let ok = "impl<T: Into<Vec<u8>>> From<[T; 4]> for Wrap<T> { fn from(x: [T; 4]) -> Self { todo!() } }\nstruct Wrap<T>(T);\n";
+        assert!(extract_rust_source(ok, true).is_some());
+    }
+
+    /// Items in a scoped macro's `{ }` body (`pin_project_lite::pin_project! { pub struct Join<R, W> { .. } }`)
+    /// are definitions, as they are in an unscoped one.
+    #[test]
+    fn test_rs_fast_scoped_macro_items() {
+        let src = r#"
+pin_project_lite::pin_project! {
+    #[derive(Debug)]
+    pub struct Join<R, W> {
+        #[pin]
+        reader: R,
+        writer: W,
+    }
+}
+impl<R, W> Join<R, W> {
+    pub fn into_inner(self) -> (R, W) { (self.reader, self.writer) }
+}
+"#;
+        let (fast_syms, _, _) = extract_rust_source(src, true).expect("fast path");
+        let extractor = crate::symbols::SymbolExtractor::new(std::path::Path::new("j.rs"));
+        let (ts_syms, _, _) = extractor.extract_all_with_refs_tree_sitter(src).unwrap();
+        assert_eq!(names_lines(&fast_syms), names_lines(&ts_syms));
+        assert!(fast_syms
+            .iter()
+            .any(|s| s.name == "Join" && s.symbol_type == SymbolType::Struct));
     }
 }
