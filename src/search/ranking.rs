@@ -122,19 +122,24 @@ impl RankingWeights {
         }
     }
 
+    /// Precomputed default `line_length_factor` lookup table for lengths `0..=512`.
+    #[inline]
+    pub fn default_line_length_lut() -> &'static [f64; 513] {
+        static LUT: std::sync::OnceLock<[f64; 513]> = std::sync::OnceLock::new();
+        LUT.get_or_init(|| {
+            std::array::from_fn(|len| {
+                (1.0 / (1.0 + (len as f64 / 100.0).ln_1p()))
+                    .max(Self::DEFAULT.min_line_length_factor)
+            })
+        })
+    }
+
     /// Gentle inverse-length factor: `1 / (1 + ln(1 + len/100))`, floored so a
     /// long definition line is never obliterated by a short comment.
     #[inline]
     pub fn line_length_factor(&self, line_len: usize) -> f64 {
         if line_len <= 512 && self.min_line_length_factor == Self::DEFAULT.min_line_length_factor {
-            static LUT: std::sync::OnceLock<[f64; 513]> = std::sync::OnceLock::new();
-            let table = LUT.get_or_init(|| {
-                std::array::from_fn(|len| {
-                    (1.0 / (1.0 + (len as f64 / 100.0).ln_1p()))
-                        .max(Self::DEFAULT.min_line_length_factor)
-                })
-            });
-            return table[line_len];
+            return Self::default_line_length_lut()[line_len];
         }
         (1.0 / (1.0 + (line_len as f64 / 100.0).ln_1p())).max(self.min_line_length_factor)
     }

@@ -75,6 +75,14 @@ pub fn transcode_to_utf8(bytes: &[u8]) -> Result<Option<TranscodeResult>, &'stat
         }
     }
 
+    // Reject binary files (NUL byte in first 8 KB) before invoking chardetng:
+    // UTF-16 with BOM is already handled above, and every encoding chardetng
+    // can return is ASCII-compatible (0x00 decodes to U+0000 and would be
+    // rejected by `is_binary_content` after decoding anyway).
+    if is_binary_bytes(bytes) {
+        return Err("binary content (NUL byte)");
+    }
+
     // Use chardetng to guess encoding from first 8KB
     let sample_len = bytes.len().min(8192);
     let mut detector = chardetng::EncodingDetector::new();
@@ -765,7 +773,7 @@ impl FastPath {
 
 #[cfg(unix)]
 #[inline]
-fn is_clean_unix_path(bytes: &[u8]) -> bool {
+pub(crate) fn is_clean_unix_path(bytes: &[u8]) -> bool {
     let len = bytes.len();
     if len == 0 {
         return true;
@@ -943,6 +951,57 @@ pub(crate) fn file_name_fast(path: &std::path::Path) -> Option<&std::ffi::OsStr>
         }
     }
     path.file_name()
+}
+
+/// Fast `Path::starts_with` on clean Unix paths without `Path::components()`.
+#[inline]
+pub(crate) fn path_starts_with_fast(path: &std::path::Path, base: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let pb = path.as_os_str().as_bytes();
+        let mut bb = base.as_os_str().as_bytes();
+        while bb.len() > 1 && bb[bb.len() - 1] == b'/' {
+            bb = &bb[..bb.len() - 1];
+        }
+        if bb.is_empty() {
+            return true;
+        }
+        if bb == b"/" {
+            return pb.first() == Some(&b'/');
+        }
+        if pb.starts_with(bb) {
+            if pb.len() == bb.len() || pb[bb.len()] == b'/' {
+                return true;
+            }
+            if is_clean_unix_path(pb) && is_clean_unix_path(bb) {
+                return false;
+            }
+        } else if pb.first() == Some(&b'/')
+            && bb.first() == Some(&b'/')
+            && is_clean_unix_path(pb)
+            && is_clean_unix_path(bb)
+        {
+            return false;
+        }
+    }
+    path.starts_with(base)
+}
+
+/// Fast `Path::to_string_lossy()` using SIMD ASCII check on Unix to skip
+/// `Utf8Chunks` for ASCII paths (99.9%+ of paths).
+#[inline]
+pub(crate) fn path_to_str_lossy_fast(path: &std::path::Path) -> std::borrow::Cow<'_, str> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let bytes = path.as_os_str().as_bytes();
+        if crate::index::lazy_file_store::is_ascii_fast(bytes) {
+            // SAFETY: `is_ascii_fast` verified every byte is `< 0x80`.
+            return std::borrow::Cow::Borrowed(unsafe { std::str::from_utf8_unchecked(bytes) });
+        }
+    }
+    path.to_string_lossy()
 }
 
 #[cfg(unix)]
@@ -1221,5 +1280,39 @@ mod fast_path_tests {
         // Balanced shallow nesting with many brackets
         let repeated = "fn f(a: [u8; 4]) { let x = (1 + 2); }\n".repeat(40);
         assert!(tree_sitter_safety_check(&repeated).is_none());
+    }
+
+    #[test]
+    fn path_starts_with_and_lossy_fast_match_std() {
+        let paths = [
+            "",
+            "/",
+            "//",
+            "/a",
+            "/a/b/c",
+            "/a/b/c/",
+            "/a/bc",
+            "/workspace/project/src/search/engine/query.rs",
+            "/workspace/project/src/./search//engine/query.rs",
+            "/workspace/project/../other/file.rs",
+            "/workspace/café/日本語.py",
+            "relative/path/file.rs",
+        ];
+        for p_str in paths {
+            let p = Path::new(p_str);
+            assert_eq!(
+                path_to_str_lossy_fast(p).as_ref(),
+                p.to_string_lossy().as_ref(),
+                "to_string_lossy mismatch for {p:?}"
+            );
+            for b_str in paths {
+                let b = Path::new(b_str);
+                assert_eq!(
+                    path_starts_with_fast(p, b),
+                    p.starts_with(b),
+                    "starts_with mismatch for {p:?} vs {b:?}"
+                );
+            }
+        }
     }
 }

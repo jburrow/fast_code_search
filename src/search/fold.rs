@@ -28,6 +28,22 @@ pub fn fold_char(c: char) -> char {
     if c.is_ascii() {
         return c.to_ascii_lowercase();
     }
+    // Fast-return ranges with zero simple case-folding mappings (covers
+    // Latin-1 lowercase, Cyrillic lowercase, Arabic, Indic/Thai, punctuation,
+    // CJK, Kana, and Hangul — heavily represented in `.po` translation files).
+    // Verified exhaustively across all 1,114,112 Unicode scalar values by
+    // `fold_char_matches_regex_simple_case_folding`.
+    if matches!(
+        c,
+        '\u{00DF}'..='\u{00FF}'
+            | '\u{0430}'..='\u{044F}'
+            | '\u{0600}'..='\u{0FFF}'
+            | '\u{2000}'..='\u{20FF}'
+            | '\u{3000}'..='\u{A63F}'
+            | '\u{AC00}'..='\u{FAFF}'
+    ) {
+        return c;
+    }
     let mut lower = c.to_lowercase();
     let l = match (lower.next(), lower.next()) {
         (Some(l), None) => l,
@@ -65,18 +81,164 @@ pub fn fold_char(c: char) -> char {
     }
 }
 
+/// Find the byte offset of the first ASCII uppercase (`A..=Z`) or non-ASCII
+/// (`>= 0x80`) byte in `bytes`, or `bytes.len()` if all bytes are already
+/// folded ASCII.
+#[inline]
+fn first_unfolded_byte(bytes: &[u8]) -> usize {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if bytes.len() >= 32 && std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 support just verified.
+            return unsafe { first_unfolded_byte_avx2(bytes) };
+        }
+    }
+    bytes
+        .iter()
+        .position(|&b| b >= 0x80 || b.is_ascii_uppercase())
+        .unwrap_or(bytes.len())
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn first_unfolded_byte_avx2(bytes: &[u8]) -> usize {
+    use std::arch::x86_64::*;
+    let ptr = bytes.as_ptr();
+    let len = bytes.len();
+    let v_a_bias = _mm256_set1_epi8((b'A').wrapping_add(0x80) as i8);
+    let v_26_bias = _mm256_set1_epi8(26u8.wrapping_sub(0x80) as i8);
+    let mut i = 0usize;
+    while i + 32 <= len {
+        let v = _mm256_loadu_si256(ptr.add(i) as *const __m256i);
+        let is_upper = _mm256_cmpgt_epi8(v_26_bias, _mm256_sub_epi8(v, v_a_bias));
+        let bad = _mm256_or_si256(v, is_upper);
+        let mask = _mm256_movemask_epi8(bad) as u32;
+        if mask != 0 {
+            return i + mask.trailing_zeros() as usize;
+        }
+        i += 32;
+    }
+    while i < len {
+        let b = *ptr.add(i);
+        if b >= 0x80 || b.is_ascii_uppercase() {
+            return i;
+        }
+        i += 1;
+    }
+    len
+}
+
+/// Fold `s[start..]` into `out` (which already contains `s[..start]`).
+/// Processes 32-byte ASCII runs directly with AVX2 on x86_64.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn fold_tail_avx2(s: &str, mut i: usize, out: &mut Vec<u8>) {
+    use std::arch::x86_64::*;
+    let bytes = s.as_bytes();
+    let len = bytes.len();
+    let ptr = bytes.as_ptr();
+    let v_a_bias = _mm256_set1_epi8((b'A').wrapping_add(0x80) as i8);
+    let v_26_bias = _mm256_set1_epi8(26u8.wrapping_sub(0x80) as i8);
+    let v_0x20 = _mm256_set1_epi8(0x20);
+    let mut enc = [0u8; 4];
+
+    while i < len {
+        // Fast 32-byte ASCII run folding directly into `out`.
+        while i + 32 <= len {
+            let v = _mm256_loadu_si256(ptr.add(i) as *const __m256i);
+            let hi_mask = _mm256_movemask_epi8(v) as u32;
+            let is_upper = _mm256_cmpgt_epi8(v_26_bias, _mm256_sub_epi8(v, v_a_bias));
+            let lowered = _mm256_or_si256(v, _mm256_and_si256(is_upper, v_0x20));
+            if hi_mask == 0 {
+                let old_len = out.len();
+                out.reserve(32);
+                _mm256_storeu_si256(out.as_mut_ptr().add(old_len) as *mut __m256i, lowered);
+                out.set_len(old_len + 32);
+                i += 32;
+            } else {
+                let ascii_prefix = hi_mask.trailing_zeros() as usize;
+                if ascii_prefix > 0 {
+                    let old_len = out.len();
+                    out.reserve(32);
+                    _mm256_storeu_si256(out.as_mut_ptr().add(old_len) as *mut __m256i, lowered);
+                    out.set_len(old_len + ascii_prefix);
+                    i += ascii_prefix;
+                }
+                break;
+            }
+        }
+        // Handle remaining tail ASCII bytes (< 32) up to next non-ASCII byte or end.
+        while i < len {
+            let b = *ptr.add(i);
+            if b >= 0x80 {
+                break;
+            }
+            out.push(if b.is_ascii_uppercase() { b | 0x20 } else { b });
+            i += 1;
+        }
+        // Fold consecutive non-ASCII characters until the next ASCII byte.
+        while i < len && *ptr.add(i) >= 0x80 {
+            let ch = s.get_unchecked(i..).chars().next().unwrap();
+            let folded = fold_char(ch);
+            if folded == ch {
+                let clen = ch.len_utf8();
+                out.extend_from_slice(bytes.get_unchecked(i..i + clen));
+                i += clen;
+            } else {
+                out.extend_from_slice(folded.encode_utf8(&mut enc).as_bytes());
+                i += ch.len_utf8();
+            }
+        }
+    }
+}
+
 /// `s` with every character folded ([`fold_char`]); borrowed when it is
 /// already folded ASCII.
 pub fn fold_str(s: &str) -> Cow<'_, str> {
-    if s.is_ascii() {
-        if s.bytes().any(|b| b.is_ascii_uppercase()) {
-            Cow::Owned(s.to_ascii_lowercase())
-        } else {
-            Cow::Borrowed(s)
-        }
-    } else {
-        Cow::Owned(s.chars().map(fold_char).collect())
+    let bytes = s.as_bytes();
+    let first = first_unfolded_byte(bytes);
+    if first == bytes.len() {
+        return Cow::Borrowed(s);
     }
+
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len() + 32);
+    out.extend_from_slice(&bytes[..first]);
+
+    #[cfg(target_arch = "x86_64")]
+    {
+        if bytes.len() - first >= 32 && std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 support verified; `first` is on a valid UTF-8 boundary
+            // because every byte in `bytes[..first]` is `< 0x80`.
+            unsafe { fold_tail_avx2(s, first, &mut out) };
+            // SAFETY: we only wrote valid ASCII bytes and UTF-8 sequences.
+            return Cow::Owned(unsafe { String::from_utf8_unchecked(out) });
+        }
+    }
+
+    let mut i = first;
+    let len = bytes.len();
+    let mut enc = [0u8; 4];
+    while i < len {
+        let b = bytes[i];
+        if b < 0x80 {
+            out.push(if b.is_ascii_uppercase() { b | 0x20 } else { b });
+            i += 1;
+        } else {
+            // SAFETY: `s` is valid UTF-8 and `i` is on a non-ASCII char boundary.
+            let ch = unsafe { s.get_unchecked(i..) }.chars().next().unwrap();
+            let folded = fold_char(ch);
+            if folded == ch {
+                let clen = ch.len_utf8();
+                out.extend_from_slice(&bytes[i..i + clen]);
+                i += clen;
+            } else {
+                out.extend_from_slice(folded.encode_utf8(&mut enc).as_bytes());
+                i += ch.len_utf8();
+            }
+        }
+    }
+    // SAFETY: we only wrote valid ASCII bytes and `char::encode_utf8` outputs.
+    Cow::Owned(unsafe { String::from_utf8_unchecked(out) })
 }
 
 /// Whether comparing ASCII bytes case-insensitively finds every match of
@@ -170,5 +332,28 @@ mod tests {
         assert!(!ascii_fold_suffices("\u{212A}", "k"));
         assert!(ascii_fold_suffices("ſ", "abc"));
         assert!(!ascii_fold_suffices("abc", "é"));
+    }
+
+    #[test]
+    fn fold_str_mixed_utf8_avx2_boundaries() {
+        let cases = [
+            "a".repeat(100),
+            format!("{}UPPER{}", "a".repeat(31), "b".repeat(40)),
+            format!("{}UPPER{}", "a".repeat(32), "b".repeat(32)),
+            format!(
+                "msgid \"Hello WORLD {}\"\nmsgstr \"Привет МИР 你好世界 مرحبا Ⱥ ſ \u{212A} 🦀 {}\"\n",
+                "X".repeat(35),
+                "Z".repeat(40)
+            ),
+            "É".repeat(20) + &"AbCdEfGhIjKlMnOpQrStUvWxYz0123456789".repeat(3) + "Ωςµ",
+        ];
+        for s in &cases {
+            let expected: String = s.chars().map(fold_char).collect();
+            let got = fold_str(s);
+            assert_eq!(got.as_ref(), expected, "mismatch for {s:?}");
+            if *s == expected && s.is_ascii() {
+                assert!(matches!(got, Cow::Borrowed(_)));
+            }
+        }
     }
 }

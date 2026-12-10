@@ -194,6 +194,99 @@ thread_local! {
         std::cell::RefCell::new(vec![0u64; BITSET_WORDS].into_boxed_slice().try_into().unwrap());
 }
 
+#[cold]
+#[inline(never)]
+fn push_trigram_cold(unique: &mut Vec<Trigram>, t: Trigram) {
+    unique.push(t);
+}
+
+#[inline(always)]
+fn push_trigram_fast(unique: &mut Vec<Trigram>, t: Trigram) {
+    let len = unique.len();
+    if len < unique.capacity() {
+        // SAFETY: `len < unique.capacity()`.
+        unsafe {
+            unique.as_mut_ptr().add(len).write(t);
+            unique.set_len(len + 1);
+        }
+    } else {
+        push_trigram_cold(unique, t);
+    }
+}
+
+#[inline(never)]
+fn scan_ascii_trigrams_fold(
+    bytes: &[u8],
+    bits: &mut [u64; ASCII_BITSET_WORDS],
+    unique: &mut Vec<Trigram>,
+) {
+    if bytes.len() < 3 {
+        return;
+    }
+    let tbl = &ASCII_LOWER;
+    let b0 = tbl[bytes[0] as usize] as usize;
+    let b1 = tbl[bytes[1] as usize] as usize;
+    let mut key = (b0 << 7) | b1;
+    let mut p = bytes.as_ptr();
+    // SAFETY: `bytes.len() >= 3`.
+    let end = unsafe { p.add(bytes.len()) };
+    p = unsafe { p.add(2) };
+    let bits_ptr = bits.as_mut_ptr();
+    while p < end {
+        // SAFETY: `p < end`, all bytes `< 128`, so `key <= 0x1F_FFFF` and `word < ASCII_BITSET_WORDS`.
+        unsafe {
+            let b2 = *tbl.get_unchecked(*p as usize) as usize;
+            p = p.add(1);
+            key = ((key << 7) & 0x1F_FF80) | b2;
+            let word = key >> 6;
+            let slot = bits_ptr.add(word);
+            let old = *slot;
+            if (old >> (b2 & 63)) & 1 == 0 {
+                *slot = old | (1u64 << (b2 & 63));
+                push_trigram_fast(
+                    unique,
+                    Trigram([(key >> 14) as u8, ((key >> 7) & 0x7F) as u8, b2 as u8]),
+                );
+            }
+        }
+    }
+}
+
+#[inline(never)]
+fn scan_ascii_trigrams_raw(
+    bytes: &[u8],
+    bits: &mut [u64; ASCII_BITSET_WORDS],
+    unique: &mut Vec<Trigram>,
+) {
+    if bytes.len() < 3 {
+        return;
+    }
+    let mut key = ((bytes[0] as usize) << 7) | (bytes[1] as usize);
+    let mut p = bytes.as_ptr();
+    // SAFETY: `bytes.len() >= 3`.
+    let end = unsafe { p.add(bytes.len()) };
+    p = unsafe { p.add(2) };
+    let bits_ptr = bits.as_mut_ptr();
+    while p < end {
+        // SAFETY: `p < end`, all bytes `< 128`, so `key <= 0x1F_FFFF` and `word < ASCII_BITSET_WORDS`.
+        unsafe {
+            let b2 = *p as usize;
+            p = p.add(1);
+            key = ((key << 7) & 0x1F_FF80) | b2;
+            let word = key >> 6;
+            let slot = bits_ptr.add(word);
+            let old = *slot;
+            if (old >> (b2 & 63)) & 1 == 0 {
+                *slot = old | (1u64 << (b2 & 63));
+                push_trigram_fast(
+                    unique,
+                    Trigram([(key >> 14) as u8, ((key >> 7) & 0x7F) as u8, b2 as u8]),
+                );
+            }
+        }
+    }
+}
+
 #[inline]
 fn unique_trigrams_vec_slices(slices: &[(&[u8], bool)], all_ascii: bool) -> Vec<Trigram> {
     let total_len: usize = slices.iter().map(|(b, _)| b.len().saturating_sub(2)).sum();
@@ -242,54 +335,18 @@ fn unique_trigrams_vec_slices(slices: &[(&[u8], bool)], all_ascii: bool) -> Vec<
             let mut unique: Vec<Trigram> =
                 Vec::with_capacity(total_len.min(MAX_INITIAL_TRIGRAM_CAPACITY));
             for &(bytes, ascii_fold) in slices {
-                if bytes.len() < 3 {
-                    continue;
-                }
                 if ascii_fold {
-                    let mut b0 = ASCII_LOWER[bytes[0] as usize];
-                    let mut b1 = ASCII_LOWER[bytes[1] as usize];
-                    let mut key = (((b0 & 0x7F) as usize) << 7) | ((b1 & 0x7F) as usize);
-                    for &raw in &bytes[2..] {
-                        let b2 = ASCII_LOWER[raw as usize];
-                        key = ((key & 0x3FFF) << 7) | ((b2 & 0x7F) as usize);
-                        let word = key >> 6;
-                        let bit = 1u64 << (key & 63);
-                        // SAFETY: `key <= 0x1F_FFFF`, so `word < ASCII_BITSET_WORDS` (32768).
-                        let slot = unsafe { bits.get_unchecked_mut(word) };
-                        if *slot & bit == 0 {
-                            *slot |= bit;
-                            unique.push(Trigram([b0, b1, b2]));
-                        }
-                        b0 = b1;
-                        b1 = b2;
-                    }
+                    scan_ascii_trigrams_fold(bytes, bits, &mut unique);
                 } else {
-                    let mut b0 = bytes[0];
-                    let mut b1 = bytes[1];
-                    let mut key = (((b0 & 0x7F) as usize) << 7) | ((b1 & 0x7F) as usize);
-                    for &b2 in &bytes[2..] {
-                        key = ((key & 0x3FFF) << 7) | ((b2 & 0x7F) as usize);
-                        let word = key >> 6;
-                        let bit = 1u64 << (key & 63);
-                        // SAFETY: `key <= 0x1F_FFFF`, so `word < ASCII_BITSET_WORDS` (32768).
-                        let slot = unsafe { bits.get_unchecked_mut(word) };
-                        if *slot & bit == 0 {
-                            *slot |= bit;
-                            unique.push(Trigram([b0, b1, b2]));
-                        }
-                        b0 = b1;
-                        b1 = b2;
-                    }
+                    scan_ascii_trigrams_raw(bytes, bits, &mut unique);
                 }
             }
             // Zero every touched 64-bit word directly (all bits in `bits` start
             // at 0, so clearing the whole word avoids read-modify-write + shifts).
             for t in &unique {
-                let word = ((((t.0[0] & 0x7F) as usize) << 14)
-                    | (((t.0[1] & 0x7F) as usize) << 7)
-                    | ((t.0[2] & 0x7F) as usize))
-                    >> 6;
-                // SAFETY: masked to 21 bits, so `word < ASCII_BITSET_WORDS`.
+                let word =
+                    (((t.0[0] as usize) << 14) | ((t.0[1] as usize) << 7) | (t.0[2] as usize)) >> 6;
+                // SAFETY: `all_ascii` guarantees bytes `< 128`, so `word < ASCII_BITSET_WORDS`.
                 unsafe {
                     *bits.get_unchecked_mut(word) = 0;
                 }
@@ -303,44 +360,10 @@ fn unique_trigrams_vec_slices(slices: &[(&[u8], bool)], all_ascii: bool) -> Vec<
         let mut unique: Vec<Trigram> =
             Vec::with_capacity(total_len.min(MAX_INITIAL_TRIGRAM_CAPACITY));
         for &(bytes, ascii_fold) in slices {
-            if bytes.len() < 3 {
-                continue;
-            }
             if ascii_fold {
-                let mut b0 = ASCII_LOWER[bytes[0] as usize];
-                let mut b1 = ASCII_LOWER[bytes[1] as usize];
-                let mut key = ((b0 as usize) << 8) | (b1 as usize);
-                for &raw in &bytes[2..] {
-                    let b2 = ASCII_LOWER[raw as usize];
-                    key = ((key & 0xFFFF) << 8) | (b2 as usize);
-                    let word = key >> 6;
-                    let bit = 1u64 << (key & 63);
-                    // SAFETY: `key <= 0xFF_FFFF`, so `word < BITSET_WORDS`.
-                    let slot = unsafe { bits.get_unchecked_mut(word) };
-                    if *slot & bit == 0 {
-                        *slot |= bit;
-                        unique.push(Trigram([b0, b1, b2]));
-                    }
-                    b0 = b1;
-                    b1 = b2;
-                }
+                scan_bytes_trigrams_fold(bytes, bits, &mut unique);
             } else {
-                let mut b0 = bytes[0];
-                let mut b1 = bytes[1];
-                let mut key = ((b0 as usize) << 8) | (b1 as usize);
-                for &b2 in &bytes[2..] {
-                    key = ((key & 0xFFFF) << 8) | (b2 as usize);
-                    let word = key >> 6;
-                    let bit = 1u64 << (key & 63);
-                    // SAFETY: `key <= 0xFF_FFFF`, so `word < BITSET_WORDS`.
-                    let slot = unsafe { bits.get_unchecked_mut(word) };
-                    if *slot & bit == 0 {
-                        *slot |= bit;
-                        unique.push(Trigram([b0, b1, b2]));
-                    }
-                    b0 = b1;
-                    b1 = b2;
-                }
+                scan_bytes_trigrams_raw(bytes, bits, &mut unique);
             }
         }
         // Reset only touched words.
@@ -354,6 +377,79 @@ fn unique_trigrams_vec_slices(slices: &[(&[u8], bool)], all_ascii: bool) -> Vec<
         }
         unique
     })
+}
+
+#[inline(never)]
+fn scan_bytes_trigrams_fold(
+    bytes: &[u8],
+    bits: &mut [u64; BITSET_WORDS],
+    unique: &mut Vec<Trigram>,
+) {
+    if bytes.len() < 3 {
+        return;
+    }
+    let tbl = &ASCII_LOWER;
+    let b0 = tbl[bytes[0] as usize] as usize;
+    let b1 = tbl[bytes[1] as usize] as usize;
+    let mut key = (b0 << 8) | b1;
+    let mut p = bytes.as_ptr();
+    // SAFETY: `bytes.len() >= 3`.
+    let end = unsafe { p.add(bytes.len()) };
+    p = unsafe { p.add(2) };
+    let bits_ptr = bits.as_mut_ptr();
+    while p < end {
+        // SAFETY: `p < end`, `key <= 0xFF_FFFF`, so `word < BITSET_WORDS`.
+        unsafe {
+            let b2 = *tbl.get_unchecked(*p as usize) as usize;
+            p = p.add(1);
+            key = ((key << 8) & 0xFF_FF00) | b2;
+            let word = key >> 6;
+            let slot = bits_ptr.add(word);
+            let old = *slot;
+            if (old >> (b2 & 63)) & 1 == 0 {
+                *slot = old | (1u64 << (b2 & 63));
+                push_trigram_fast(
+                    unique,
+                    Trigram([(key >> 16) as u8, (key >> 8) as u8, b2 as u8]),
+                );
+            }
+        }
+    }
+}
+
+#[inline(never)]
+fn scan_bytes_trigrams_raw(
+    bytes: &[u8],
+    bits: &mut [u64; BITSET_WORDS],
+    unique: &mut Vec<Trigram>,
+) {
+    if bytes.len() < 3 {
+        return;
+    }
+    let mut key = ((bytes[0] as usize) << 8) | (bytes[1] as usize);
+    let mut p = bytes.as_ptr();
+    // SAFETY: `bytes.len() >= 3`.
+    let end = unsafe { p.add(bytes.len()) };
+    p = unsafe { p.add(2) };
+    let bits_ptr = bits.as_mut_ptr();
+    while p < end {
+        // SAFETY: `p < end`, `key <= 0xFF_FFFF`, so `word < BITSET_WORDS`.
+        unsafe {
+            let b2 = *p as usize;
+            p = p.add(1);
+            key = ((key << 8) & 0xFF_FF00) | b2;
+            let word = key >> 6;
+            let slot = bits_ptr.add(word);
+            let old = *slot;
+            if (old >> (b2 & 63)) & 1 == 0 {
+                *slot = old | (1u64 << (b2 & 63));
+                push_trigram_fast(
+                    unique,
+                    Trigram([(key >> 16) as u8, (key >> 8) as u8, b2 as u8]),
+                );
+            }
+        }
+    }
 }
 
 /// Posting lists are split across this many maps by trigram, so a batch is
@@ -575,8 +671,16 @@ impl TrigramIndex {
     ) {
         self.settle();
         self.void([doc_id]);
+        let iter = trigrams.into_iter();
+        let (lower, _) = iter.size_hint();
+        if lower >= 64 && self.shards_empty() {
+            let per_shard = (lower / SHARDS).saturating_add(4);
+            for map in &mut self.shards {
+                map.reserve(per_shard);
+            }
+        }
         let mut any = false;
-        for trigram in trigrams {
+        for trigram in iter {
             any = true;
             let bm = self.list_mut(trigram);
             Self::insert_id(bm, doc_id);
@@ -632,6 +736,7 @@ impl TrigramIndex {
                 buckets
             })
             .collect();
+        let docs_ascending = docs.windows(2).all(|w| w[0].0 < w[1].0);
         self.shards
             .par_iter_mut()
             .enumerate()
@@ -654,15 +759,83 @@ impl TrigramIndex {
                 thread_local! {
                     static SORT_BUF: std::cell::RefCell<Vec<u64>> =
                         const { std::cell::RefCell::new(Vec::new()) };
+                    static RADIX_TMP: std::cell::RefCell<Vec<u64>> =
+                        const { std::cell::RefCell::new(Vec::new()) };
                 }
                 SORT_BUF.with(|cell| {
                     let mut buf = cell.borrow_mut();
                     buf.clear();
                     buf.reserve(total);
-                    for chunk in &buckets {
-                        buf.extend_from_slice(&chunk[shard]);
+                    if docs_ascending && total >= 1024 {
+                        // Stable 2-pass 12-bit LSD radix sort on the 24-bit
+                        // trigram key (`packed >> 32`): because `buckets` are
+                        // already in strictly ascending `doc_id` order, stability
+                        // preserves ascending `doc_id` within every trigram run
+                        // without touching the low 32 bits, in O(N) time with
+                        // fused histogram computation during copy-in.
+                        let mut c0 = [0u32; 4096];
+                        let mut c1 = [0u32; 4096];
+                        for chunk in &buckets {
+                            let s = &chunk[shard];
+                            buf.extend_from_slice(s);
+                            for &p in s {
+                                let k = (p >> 32) as usize;
+                                c0[k & 0xFFF] += 1;
+                                c1[(k >> 12) & 0xFFF] += 1;
+                            }
+                        }
+                        let mut s0 = 0u32;
+                        let mut s1 = 0u32;
+                        for b in 0..4096 {
+                            let v0 = c0[b];
+                            c0[b] = s0;
+                            s0 += v0;
+                            let v1 = c1[b];
+                            c1[b] = s1;
+                            s1 += v1;
+                        }
+                        RADIX_TMP.with(|tmp_cell| {
+                            let mut tmp = tmp_cell.borrow_mut();
+                            tmp.clear();
+                            tmp.reserve(total);
+                            let tmp_ptr = tmp.as_mut_ptr();
+                            // Pass 1: low 12 bits of trigram key (buf -> tmp).
+                            for &p in buf.iter() {
+                                let b = ((p >> 32) as usize) & 0xFFF;
+                                let dst = c0[b] as usize;
+                                c0[b] = (dst + 1) as u32;
+                                // SAFETY: `tmp` has capacity >= `total`, and prefix
+                                // sums partition `0..total` into a bijection.
+                                unsafe {
+                                    tmp_ptr.add(dst).write(p);
+                                }
+                            }
+                            // Pass 2: high 12 bits of trigram key (tmp -> buf).
+                            // SAFETY: Pass 1 initialized every slot in `0..total`.
+                            let tmp_slice = unsafe { std::slice::from_raw_parts(tmp_ptr, total) };
+                            let buf_ptr = buf.as_mut_ptr();
+                            for &p in tmp_slice {
+                                let b = ((p >> 44) as usize) & 0xFFF;
+                                let dst = c1[b] as usize;
+                                c1[b] = (dst + 1) as u32;
+                                // SAFETY: prefix sums partition `0..total` into a bijection.
+                                unsafe {
+                                    *buf_ptr.add(dst) = p;
+                                }
+                            }
+                            if tmp.capacity() > 16_384 {
+                                tmp.shrink_to(16_384);
+                            }
+                        });
+                    } else {
+                        for chunk in &buckets {
+                            buf.extend_from_slice(&chunk[shard]);
+                        }
+                        buf.sort_unstable();
                     }
-                    buf.sort_unstable();
+                    if map.is_empty() {
+                        map.reserve((total / 8).clamp(64, 4096));
+                    }
                     let n = buf.len();
                     let mut i = 0;
                     while i < n {
@@ -815,10 +988,15 @@ impl TrigramIndex {
         // every removal.
         self.shards.par_iter_mut().for_each(|map| {
             map.retain(|_, docs| {
-                if docs.is_empty() {
+                let len = docs.len();
+                if len == 0 {
                     return false;
                 }
-                docs.optimize();
+                // A run container takes at least 2 + 4 = 6 bytes, so an array
+                // container of <= 3 elements (<= 6 bytes) can never shrink.
+                if len > 3 {
+                    docs.optimize();
+                }
                 true
             });
             // Release over-allocated hash-map bucket slots accumulated during
@@ -1138,11 +1316,20 @@ impl TrigramIndex {
             };
         let mapped = base.postings.entries().par_iter().map(|e| {
             let heap = self.shards[shard_of(&e.trigram)].get(&e.trigram);
-            let posting = if heap.is_none()
-                && (base.void.is_empty()
-                    || void_groups.as_deref().is_some_and(|g| {
-                        base.postings.list_is_disjoint_grouped(e, g) == Some(true)
-                    })) {
+            let unchanged = match heap {
+                None => {
+                    base.void.is_empty()
+                        || void_groups.as_deref().is_some_and(|g| {
+                            base.postings.list_is_disjoint_grouped(e, g) == Some(true)
+                        })
+                }
+                Some(h) => {
+                    let vg = void_groups.as_deref().unwrap_or(&[]);
+                    (base.void.is_empty() || void_groups.is_some())
+                        && base.postings.list_unchanged_after_update(e, vg, h) == Some(true)
+                }
+            };
+            let posting = if unchanged {
                 Posting::Bytes(base.postings.bitmap_bytes(e))
             } else {
                 // One `is_disjoint` against the void costs less than looking

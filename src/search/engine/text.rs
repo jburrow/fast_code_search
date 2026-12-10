@@ -9,10 +9,13 @@ pub(super) struct AsciiCiNeedle<'a> {
     needle: &'a [u8],
     pos1: usize,
     b1_lo: u8,
-    b1_hi: u8,
+    m1: u8,
     pos2: usize,
     b2_lo: u8,
-    b2_hi: u8,
+    m2: u8,
+    pos3: usize,
+    b3_lo: u8,
+    m3: u8,
 }
 
 impl<'a> AsciiCiNeedle<'a> {
@@ -25,14 +28,23 @@ impl<'a> AsciiCiNeedle<'a> {
         };
         let b1_lo = needle_lower.get(pos1).copied().unwrap_or(0);
         let b2_lo = needle_lower.get(pos2).copied().unwrap_or(0);
+        let pos3 = if needle_lower.len() == 3 {
+            3 - pos1 - pos2
+        } else {
+            0
+        };
+        let b3_lo = needle_lower.get(pos3).copied().unwrap_or(0);
         Self {
             needle: needle_lower,
             pos1,
             b1_lo,
-            b1_hi: b1_lo.to_ascii_uppercase(),
+            m1: if b1_lo.is_ascii_lowercase() { 0x20 } else { 0 },
             pos2,
             b2_lo,
-            b2_hi: b2_lo.to_ascii_uppercase(),
+            m2: if b2_lo.is_ascii_lowercase() { 0x20 } else { 0 },
+            pos3,
+            b3_lo,
+            m3: if b3_lo.is_ascii_lowercase() { 0x20 } else { 0 },
         }
     }
 
@@ -46,24 +58,69 @@ impl<'a> AsciiCiNeedle<'a> {
             return false;
         }
         let max_start = haystack.len() - nlen;
+        let ptr = haystack.as_ptr();
         let mut i = 0usize;
         if nlen == 1 {
+            let b1 = self.b1_lo;
+            let m1 = self.m1;
             while i <= max_start {
-                let h = haystack[i];
-                if h == self.b1_lo || h == self.b1_hi {
+                // SAFETY: `i <= haystack.len() - 1`.
+                let h = unsafe { *ptr.add(i) };
+                if (h | m1) == b1 {
                     return true;
                 }
                 i += 1;
             }
             return false;
         }
+        let p1 = self.pos1;
+        let p2 = self.pos2;
+        let b1 = self.b1_lo;
+        let m1 = self.m1;
+        let b2 = self.b2_lo;
+        let m2 = self.m2;
+        if nlen == 2 {
+            while i <= max_start {
+                // SAFETY: `i <= haystack.len() - 2` and `p1, p2 < 2`.
+                let h1 = unsafe { *ptr.add(i + p1) };
+                if (h1 | m1) == b1 {
+                    let h2 = unsafe { *ptr.add(i + p2) };
+                    if (h2 | m2) == b2 {
+                        return true;
+                    }
+                }
+                i += 1;
+            }
+            return false;
+        }
+        if nlen == 3 {
+            let p3 = self.pos3;
+            let b3 = self.b3_lo;
+            let m3 = self.m3;
+            while i <= max_start {
+                // SAFETY: `i <= haystack.len() - 3` and `p1, p2, p3 < 3`.
+                let h1 = unsafe { *ptr.add(i + p1) };
+                if (h1 | m1) == b1 {
+                    let h2 = unsafe { *ptr.add(i + p2) };
+                    if (h2 | m2) == b2 {
+                        let h3 = unsafe { *ptr.add(i + p3) };
+                        if (h3 | m3) == b3 {
+                            return true;
+                        }
+                    }
+                }
+                i += 1;
+            }
+            return false;
+        }
         while i <= max_start {
-            // SAFETY: `i <= haystack.len() - nlen` and `pos1, pos2 < nlen`.
-            let h1 = unsafe { *haystack.get_unchecked(i + self.pos1) };
-            if h1 == self.b1_lo || h1 == self.b1_hi {
-                let h2 = unsafe { *haystack.get_unchecked(i + self.pos2) };
-                if (h2 == self.b2_lo || h2 == self.b2_hi)
-                    && haystack[i..i + nlen].eq_ignore_ascii_case(self.needle)
+            // SAFETY: `i <= haystack.len() - nlen` and `p1, p2 < nlen`.
+            let h1 = unsafe { *ptr.add(i + p1) };
+            if (h1 | m1) == b1 {
+                let h2 = unsafe { *ptr.add(i + p2) };
+                if (h2 | m2) == b2
+                    && unsafe { std::slice::from_raw_parts(ptr.add(i), nlen) }
+                        .eq_ignore_ascii_case(self.needle)
                 {
                     return true;
                 }
@@ -819,7 +876,7 @@ pub(super) fn for_each_ascii_ci_line_hit<'a>(
 
 /// Fast 4x-unrolled AVX2 newline counter using `vpcmpeqb` + `vpsubb` + `vpsadbw`.
 #[inline]
-pub(super) fn count_newlines_fast(bytes: &[u8]) -> usize {
+pub(crate) fn count_newlines_fast(bytes: &[u8]) -> usize {
     #[cfg(target_arch = "x86_64")]
     {
         if bytes.len() >= 32 && std::arch::is_x86_feature_detected!("avx2") {
@@ -1140,6 +1197,44 @@ unsafe fn for_each_ascii_ci_line_hit_bytes_avx2_inner<'a, const FOLD1: bool, con
     let vm1 = _mm256_set1_epi8(0x20i8);
     let vb2 = _mm256_set1_epi8(b2 as i8);
     let ptr = raw.as_ptr();
+    let raw_len = raw.len();
+    let needle_has_nl = memchr::memchr(b'\n', needle).is_some();
+
+    // Precompute packed little-endian u64 SWAR verifier for 3..=8 byte needles:
+    // verifies the entire needle in 3 instructions (`mov`/`or`/`and`/`cmp`)
+    // instead of a per-byte `eq_ignore_ascii_case` loop.
+    // For `nlen == 2`, the 2-byte AVX2 prefilter already matched both bytes
+    // exactly (since `(x | 0x20) == b` for lowercase ASCII `b` matches only
+    // `b` and `b - 32`).
+    let mut swar_expected = 0u64;
+    let mut swar_fold_mask = 0u64;
+    let swar_len_mask = if nlen >= 8 {
+        u64::MAX
+    } else {
+        (1u64 << (nlen * 8)) - 1
+    };
+    if (3..=8).contains(&nlen) {
+        for (k, &nb) in needle.iter().enumerate() {
+            swar_expected |= (nb as u64) << (k * 8);
+            if nb.is_ascii_lowercase() {
+                swar_fold_mask |= 0x20u64 << (k * 8);
+            }
+        }
+    }
+
+    macro_rules! verify_cand {
+        ($cand:expr) => {{
+            let c = $cand;
+            if nlen == 2 {
+                true
+            } else if nlen <= 8 && c + 8 <= raw_len {
+                let w = (ptr.add(c) as *const u64).read_unaligned();
+                ((w | swar_fold_mask) & swar_len_mask) == swar_expected
+            } else {
+                eq_ascii_ci_at(raw, c, needle)
+            }
+        }};
+    }
 
     let mut line_num = 0usize;
     let mut counted_upto = 0usize;
@@ -1181,7 +1276,7 @@ unsafe fn for_each_ascii_ci_line_hit_bytes_avx2_inner<'a, const FOLD1: bool, con
                     while mask != 0 {
                         let tz = mask.trailing_zeros() as usize;
                         let cand = base + tz;
-                        if eq_ascii_ci_at(raw, cand, needle) {
+                        if verify_cand!(cand) {
                             found = Some(cand);
                             break;
                         }
@@ -1216,7 +1311,7 @@ unsafe fn for_each_ascii_ci_line_hit_bytes_avx2_inner<'a, const FOLD1: bool, con
                 while mask != 0 {
                     let tz = mask.trailing_zeros() as usize;
                     let cand = i + tz;
-                    if eq_ascii_ci_at(raw, cand, needle) {
+                    if verify_cand!(cand) {
                         found = Some(cand);
                         break;
                     }
@@ -1238,7 +1333,7 @@ unsafe fn for_each_ascii_ci_line_hit_bytes_avx2_inner<'a, const FOLD1: bool, con
         };
 
         let line_start = find_nl_back_avx2(raw, from, pos);
-        let nl_pos = find_nl_fwd_avx2(raw, pos);
+        let nl_pos = find_nl_fwd_avx2(raw, if needle_has_nl { pos } else { pos + nlen });
         let line_end = if nl_pos > line_start && raw[nl_pos - 1] == b'\r' {
             nl_pos - 1
         } else {
@@ -1302,7 +1397,7 @@ pub(super) unsafe fn for_each_suffix_chain_range_avx2<'a>(
     span: u8,
     mut on_hit: impl FnMut(LineHit<'a>) -> bool,
 ) -> Option<()> {
-    use crate::search::regex_search::ChainMatch;
+    use crate::search::regex_search::{ChainMatch, ChainStep};
     use std::arch::x86_64::*;
 
     let raw_len = raw.len();
@@ -1317,6 +1412,214 @@ pub(super) unsafe fn for_each_suffix_chain_range_avx2<'a>(
     let v_bias = _mm256_set1_epi8(lo.wrapping_add(0x80) as i8);
     let v_thresh = _mm256_set1_epi8(span.wrapping_add(1).wrapping_sub(0x80) as i8);
     let ptr = raw.as_ptr();
+
+    // Specialized fast path for `[lo..=hi]+ sep [lo..=hi]+ sep [lo..=hi]+ anchor`
+    // (e.g. `[a-z]+_[a-z]+_[a-z]+\(`): every byte in `p - min_other .. p` must
+    // lie in `lo..=lo+span` or equal `sep`, so filtering `raw[p - min_other]`
+    // inside AVX2 eliminates short identifier calls (`get(`, `len(`, `foo(`)
+    // before leaving SIMD, and the backward check avoids `ChainStep` enum dispatch.
+    if let [ChainStep::ClassPlusRange {
+        lo: lo0,
+        span: sp0,
+        min: min0,
+    }, ChainStep::Byte(sep0), ChainStep::ClassPlusRange {
+        lo: lo1,
+        span: sp1,
+        min: min1,
+    }, ChainStep::Byte(sep1), ChainStep::ClassPlusRange {
+        lo: lo2,
+        span: sp2,
+        min: min2,
+    }] = chain.steps.as_slice()
+    {
+        if *lo0 == lo
+            && *sp0 == span
+            && *lo1 == lo
+            && *sp1 == span
+            && *lo2 == lo
+            && *sp2 == span
+            && sep0 == sep1
+        {
+            let sep = *sep0;
+            let min0 = *min0;
+            let min1 = *min1;
+            let min2 = *min2;
+
+            let mut line_num = 0usize;
+            let mut counted_upto = 0usize;
+            let mut from = 0usize;
+
+            macro_rules! match_3seg {
+                ($p:expr) => {{
+                    let p = $p;
+                    let mut q = p - 1;
+                    while q > from && (*ptr.add(q - 1)).wrapping_sub(lo) <= span {
+                        q -= 1;
+                    }
+                    if (min0 <= 1 || p - q >= min0) && q > from && *ptr.add(q - 1) == sep {
+                        q -= 1;
+                        let end1 = q;
+                        while q > from && (*ptr.add(q - 1)).wrapping_sub(lo) <= span {
+                            q -= 1;
+                        }
+                        if end1 - q >= min1 && q > from && *ptr.add(q - 1) == sep {
+                            q -= 1;
+                            let end2 = q;
+                            while q > from && (*ptr.add(q - 1)).wrapping_sub(lo) <= span {
+                                q -= 1;
+                            }
+                            if end2 - q >= min2 {
+                                Some((q, p + 1))
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                }};
+            }
+
+            'outer3: while from + min_other < raw_len {
+                let mut i = from + min_other;
+                let mut found: Option<(usize, usize)> = None;
+
+                while i + 128 <= raw_len {
+                    let pc = ptr.add(i);
+                    let e0 = _mm256_cmpeq_epi8(_mm256_loadu_si256(pc as *const __m256i), v_anchor);
+                    let e1 = _mm256_cmpeq_epi8(
+                        _mm256_loadu_si256(pc.add(32) as *const __m256i),
+                        v_anchor,
+                    );
+                    let e2 = _mm256_cmpeq_epi8(
+                        _mm256_loadu_si256(pc.add(64) as *const __m256i),
+                        v_anchor,
+                    );
+                    let e3 = _mm256_cmpeq_epi8(
+                        _mm256_loadu_si256(pc.add(96) as *const __m256i),
+                        v_anchor,
+                    );
+                    let any = _mm256_or_si256(_mm256_or_si256(e0, e1), _mm256_or_si256(e2, e3));
+                    if _mm256_movemask_epi8(any) != 0 {
+                        for (chunk_idx, ev) in [e0, e1, e2, e3].into_iter().enumerate() {
+                            let mut mask = _mm256_movemask_epi8(ev) as u32;
+                            if mask == 0 {
+                                continue;
+                            }
+                            let base = i + chunk_idx * 32;
+                            while mask != 0 {
+                                let p = base + mask.trailing_zeros() as usize;
+                                if (*ptr.add(p - 1)).wrapping_sub(lo) <= span {
+                                    let bm = *ptr.add(p - min_other);
+                                    if bm.wrapping_sub(lo) <= span || bm == sep {
+                                        if let Some(hit) = match_3seg!(p) {
+                                            found = Some(hit);
+                                            break;
+                                        }
+                                    }
+                                }
+                                mask &= mask - 1;
+                            }
+                            if found.is_some() {
+                                break;
+                            }
+                        }
+                        if found.is_some() {
+                            break;
+                        }
+                    }
+                    i += 128;
+                }
+
+                if found.is_none() {
+                    while i + 32 <= raw_len {
+                        let vc = _mm256_loadu_si256(ptr.add(i) as *const __m256i);
+                        let mut mask = _mm256_movemask_epi8(_mm256_cmpeq_epi8(vc, v_anchor)) as u32;
+                        while mask != 0 {
+                            let p = i + mask.trailing_zeros() as usize;
+                            if (*ptr.add(p - 1)).wrapping_sub(lo) <= span {
+                                let bm = *ptr.add(p - min_other);
+                                if bm.wrapping_sub(lo) <= span || bm == sep {
+                                    if let Some(hit) = match_3seg!(p) {
+                                        found = Some(hit);
+                                        break;
+                                    }
+                                }
+                            }
+                            mask &= mask - 1;
+                        }
+                        if found.is_some() {
+                            break;
+                        }
+                        i += 32;
+                    }
+                }
+
+                if found.is_none() {
+                    while i < raw_len {
+                        if *ptr.add(i) == anchor && (*ptr.add(i - 1)).wrapping_sub(lo) <= span {
+                            let bm = *ptr.add(i - min_other);
+                            if bm.wrapping_sub(lo) <= span || bm == sep {
+                                if let Some(hit) = match_3seg!(i) {
+                                    found = Some(hit);
+                                    break;
+                                }
+                            }
+                        }
+                        i += 1;
+                    }
+                }
+
+                let Some((m_start, m_end)) = found else {
+                    break 'outer3;
+                };
+
+                let line_start = find_nl_back_avx2(raw, from, m_start);
+                let nl_pos = find_nl_fwd_avx2(raw, m_end);
+                let line_end = if nl_pos > line_start && raw[nl_pos - 1] == b'\r' {
+                    nl_pos - 1
+                } else {
+                    nl_pos
+                };
+                if line_start > counted_upto {
+                    let gap = &raw[counted_upto..line_start];
+                    line_num += if gap.len() >= 32 {
+                        count_newlines_avx2(gap)
+                    } else {
+                        gap.iter().filter(|&&b| b == b'\n').count()
+                    };
+                }
+                let line_raw = &raw[line_start..line_end];
+                let line = if (line_raw.len() < 32 && is_ascii_no_nul_swar(line_raw))
+                    || (line_raw.len() >= 32 && is_ascii_no_nul_avx2(line_raw))
+                {
+                    std::str::from_utf8_unchecked(line_raw)
+                } else if memchr::memchr(0, line_raw).is_some() {
+                    return None;
+                } else {
+                    std::str::from_utf8(line_raw).ok()?
+                };
+                if !on_hit(LineHit {
+                    line_num,
+                    line,
+                    start: m_start - line_start,
+                    end: m_end - line_start,
+                }) {
+                    return Some(());
+                }
+                if nl_pos < raw_len {
+                    from = nl_pos + 1;
+                    counted_upto = from;
+                    line_num += 1;
+                } else {
+                    break;
+                }
+            }
+            return Some(());
+        }
+    }
 
     let mut line_num = 0usize;
     let mut counted_upto = 0usize;
@@ -2039,21 +2342,11 @@ pub(super) fn calculate_score_inline(
     dependency_boost: f64,
 ) -> f64 {
     let w = &RankingWeights::DEFAULT;
-    let mut score = 1.0;
+    let mut score = dependency_boost;
 
     // Tests, examples, mocks and fixtures mention everything; demote them.
     if is_test_path {
         score *= w.test_path;
-    }
-
-    // Boost for exact case-sensitive matches (using the original un-lowered query).
-    // Fast-path: check the matched span first so matching-case hits avoid a full line scan.
-    let line_bytes = line.as_bytes();
-    let orig_bytes = original_query.as_bytes();
-    if (match_end <= line_bytes.len() && &line_bytes[match_start..match_end] == orig_bytes)
-        || contains_bytes_fast(line_bytes, orig_bytes)
-    {
-        score *= w.exact_case;
     }
 
     // Boost for symbol definitions (pre-computed)
@@ -2066,16 +2359,32 @@ pub(super) fn calculate_score_inline(
         score *= w.src_lib_dir;
     }
 
+    // Boost for exact case-sensitive matches (using the original un-lowered query).
+    // Fast-path: check the matched span first so matching-case hits avoid a full line scan.
+    let line_bytes = line.as_bytes();
+    let orig_bytes = original_query.as_bytes();
+    if (match_end <= line_bytes.len() && &line_bytes[match_start..match_end] == orig_bytes)
+        || contains_bytes_fast(line_bytes, orig_bytes)
+    {
+        score *= w.exact_case;
+    }
+
     // Boost for shorter lines (more relevant) — gentle logarithmic curve
-    score *= w.line_length_factor(line_bytes.len());
+    let line_len = line_bytes.len();
+    score *= if line_len <= 512 {
+        RankingWeights::default_line_length_lut()[line_len]
+    } else {
+        w.line_length_factor(line_len)
+    };
 
     // A public definition is what a reader usually wants first: `pub fn
     // block_on` in runtime.rs over the scheduler's internal `fn block_on`.
     let trimmed = trim_start_ascii_fast(line);
+    let trimmed_bytes = trimmed.as_bytes();
+    let first_b = trimmed_bytes.first().copied().unwrap_or(0);
     if is_symbol_def
-        && (trimmed.starts_with("pub ")
-            || trimmed.starts_with("export ")
-            || trimmed.starts_with("public "))
+        && ((first_b == b'p' && (trimmed.starts_with("pub ") || trimmed.starts_with("public ")))
+            || (first_b == b'e' && trimmed.starts_with("export ")))
     {
         score *= w.public_definition;
     }
@@ -2083,15 +2392,23 @@ pub(super) fn calculate_score_inline(
     // Boost for the query appearing at the start of the line, ignoring
     // visibility and other item modifiers: `pub fn block_on` starts with
     // `fn block_on` as far as a reader is concerned.
-    let head = strip_item_modifiers(trimmed);
-    let head_bytes = head.as_bytes();
     let ql_bytes = query_lower.as_bytes();
-    if !ql_bytes.is_empty()
-        && head_bytes.len() >= ql_bytes.len()
-        && head_bytes[0].eq_ignore_ascii_case(&ql_bytes[0])
-        && head_bytes[1..ql_bytes.len()].eq_ignore_ascii_case(&ql_bytes[1..])
-    {
-        score *= w.line_start;
+    if !ql_bytes.is_empty() && trimmed_bytes.len() >= ql_bytes.len() {
+        let may_have_modifier = matches!(
+            first_b,
+            b'p' | b'e' | b's' | b'a' | b'u' | b'c' | b'd' | b'f' | b'o'
+        );
+        let head_bytes = if may_have_modifier {
+            strip_item_modifiers(trimmed).as_bytes()
+        } else {
+            trimmed_bytes
+        };
+        if head_bytes.len() >= ql_bytes.len()
+            && head_bytes[0].eq_ignore_ascii_case(&ql_bytes[0])
+            && head_bytes[1..ql_bytes.len()].eq_ignore_ascii_case(&ql_bytes[1..])
+        {
+            score *= w.line_start;
+        }
     }
 
     // What was typed, not the start of a longer name: `class ModelForm`
@@ -2100,8 +2417,7 @@ pub(super) fn calculate_score_inline(
         score *= w.whole_word;
     }
 
-    // Apply pre-computed dependency boost
-    score * dependency_boost
+    score
 }
 
 /// Inline regex scoring function with pre-computed values.
@@ -2336,5 +2652,70 @@ mod fast_scan_tests {
             .filter_map(|(ln, l)| re2.find(l).map(|m| (ln, m.start(), m.end())))
             .collect();
         assert_eq!(fast2, ref2);
+
+        // 3-segment suffix chain (`[a-z]+_[a-z]+_[a-z]+\(`) exercises the specialized 3-seg path.
+        let mut text3 = String::new();
+        for i in 0..80 {
+            if i % 6 == 0 {
+                text3.push_str(&format!(
+                    "    let x = get(a) + foo_bar(b) + alpha_beta_gamma(c, {i});\r\n"
+                ));
+            } else if i % 11 == 0 {
+                text3.push_str(&format!("a_b_c() trailing line {i}\n"));
+            } else {
+                text3.push_str(&format!(
+                    "filler line {i} with plain(calls) and two_parts(only) across 128-byte blocks\n"
+                ));
+            }
+        }
+        let r3 = RegexAnalysis::analyze(r"[a-z]+_[a-z]+_[a-z]+\(").unwrap();
+        let Some(FastRegexPath::SuffixChain(ref chain3)) = r3.fast_path else {
+            panic!("expected SuffixChain for `[a-z]+_[a-z]+_[a-z]+\\(`");
+        };
+        let (lo3, span3) = chain3
+            .adj_range
+            .expect("expected adj_range for 3-seg chain");
+        let mut fast3 = Vec::new();
+        // SAFETY: AVX2 checked above.
+        unsafe {
+            for_each_suffix_chain_range_avx2(text3.as_bytes(), chain3, lo3, span3, |h| {
+                fast3.push((h.line_num, h.start, h.end));
+                true
+            })
+        }
+        .unwrap();
+        let re3 = regex::Regex::new(r"[a-z]+_[a-z]+_[a-z]+\(").unwrap();
+        let ref3: Vec<(usize, usize, usize)> = text3
+            .lines()
+            .enumerate()
+            .filter_map(|(ln, l)| re3.find(l).map(|m| (ln, m.start(), m.end())))
+            .collect();
+        assert_eq!(fast3, ref3);
+    }
+
+    #[test]
+    fn ascii_ci_needle_lengths_and_non_letters() {
+        let cases = [
+            ("", "abc", true),
+            ("a", "XAY", true),
+            ("a", "xyz", false),
+            ("ab", "xAbY", true),
+            ("ab", "xAcY", false),
+            ("req", "HttpRequest", true),
+            ("req", "RePlay", false),
+            ("foo_bar", "my_FOO_BAR_baz", true),
+            // Non-letter bytes must NOT fold via `| 0x20` (`@` is 0x40, `` ` `` is 0x60).
+            ("@a", "`a", false),
+            ("_a", "\x7fa", false),
+            ("01", "P1", false),
+        ];
+        for (needle, hay, expected) in cases {
+            let n = AsciiCiNeedle::new(needle.as_bytes());
+            assert_eq!(
+                n.contains_bytes(hay.as_bytes()),
+                expected,
+                "needle={needle:?} hay={hay:?}"
+            );
+        }
     }
 }

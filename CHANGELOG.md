@@ -54,6 +54,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   faster**) and incremental file updates by **-7.9%**, with 100%
   definition and import parity across Vite and generated TypeScript
   workspace monorepos.
+- Performance (round 4): accelerated indexing (-26% wall-clock, -39.5%
+  instructions), index saving (-17% wall-clock, -45.6% instructions),
+  index loading (-14.6% instructions), incremental file updates (-39%
+  wall-clock, -8.2% instructions), and search across symbols (-70%
+  wall-clock / -70.7% instructions on exact, -13.0% instructions on
+  prefix), regex (-13.4% instructions on no-literal, -6.0% on
+  case-insensitive), and text (-3.5% to -7.8% instructions) on `tokio` +
+  `Django` via early NUL-byte binary rejection before `chardetng`,
+  register-pinned ASCII & 24-bit trigram bitset scanners, 2-pass 12-bit
+  LSD radix sort with zero-memset scratch buffers in bulk trigram merge,
+  AVX2 ASCII-run case folding with caseless Unicode block skips,
+  `memchr2`/`memchr3` string scanning and lookup-table identifier lexing
+  in `py_fast`, skipping no-op `RoaringBitmap::optimize` on `<= 3`
+  posting lists, shard pre-reservation for incremental updates,
+  zero-decode `serialized_unchanged_after_update` + single-container
+  `serialized_is_disjoint_grouped` saves, SIMD clean-path `starts_with`
+  and `to_string_lossy` helpers for index reload & gitignore probes,
+  SWAR `u64` ASCII-CI verification and specialized 3-segment AVX2 suffix
+  chain regex scanning, bitmask 2/3-byte `AsciiCiNeedle`, and O(1)
+  Phase-1 symbol upper-bound pruning with exponential batch growth.
 - Rust references now include the type in `Type::new()`, `Item::default()`
   and `Item::A`, and no longer include generic parameters (`T`) or `Self`;
   functions in a `mod tests` block are functions, not methods. These come
