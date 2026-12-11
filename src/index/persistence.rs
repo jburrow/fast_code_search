@@ -1192,6 +1192,7 @@ pub struct PersistedIndex {
     /// Resolved dependency edges as (from_file_idx, to_file_idx) pairs
     /// where indices are positions in the `files` Vec
     #[serde(default)]
+    #[serde(with = "crate::index::pod::pairs")]
     pub dependency_edges: Vec<(u32, u32)>,
     /// Imports that had not resolved when the index was saved, as
     /// (file position, importing path, import strings). Restored so the
@@ -1202,6 +1203,7 @@ pub struct PersistedIndex {
     /// (Format v6 / magic FCSIDX04.)
     pub reference_names: Vec<String>,
     /// Per-file symbol references (parallel to `files`, by position).
+    #[serde(with = "crate::index::pod::nested")]
     pub references: Vec<Vec<PackedRef>>,
     /// The symbol name dictionary, so a load need not rebuild it (about
     /// 2 s at 302,000 files). `None` when the index had none yet.
@@ -1218,6 +1220,7 @@ pub struct PersistedIndex {
     /// (`SearchEngine::checkpoint_index`). A load tombstones them. A full
     /// save (`SearchEngine::save_index`) leaves none. (Format v11 / magic
     /// FCSIDX08.)
+    #[serde(with = "crate::index::pod::vec")]
     pub dead_slots: Vec<u32>,
 }
 
@@ -1252,14 +1255,19 @@ pub struct PersistedSymbolNames {
     /// The distinct folded names, each followed by a line break.
     pub text: String,
     /// Where each name starts in `text`.
+    #[serde(with = "crate::index::pod::vec")]
     pub starts: Vec<u32>,
     /// Name `i`'s files are `files[file_ranges[i]..file_ranges[i + 1]]`.
+    #[serde(with = "crate::index::pod::vec")]
     pub file_ranges: Vec<u32>,
+    #[serde(with = "crate::index::pod::vec")]
     pub files: Vec<u32>,
     /// Parallel to `files`: the kinds of symbol the name names there.
+    #[serde(with = "crate::index::pod::vec")]
     pub kinds: Vec<u8>,
     /// Positions whose symbols the dictionary does not describe (changed
     /// or added after it was built): searched symbol by symbol.
+    #[serde(with = "crate::index::pod::vec")]
     pub stale: Vec<u32>,
 }
 
@@ -1284,7 +1292,7 @@ const HEADER_LEN: usize = 8 + 4 + 4 + 8 + 4 + 8;
 /// foreign file is rejected immediately — never letting a bogus length prefix
 /// drive a multi-gigabyte allocation. The trailing digits are a format version;
 /// bump them on any incompatible on-disk change.
-const INDEX_MAGIC: &[u8; 8] = b"FCSIDX11";
+const INDEX_MAGIC: &[u8; 8] = b"FCSIDX12";
 
 /// Build the bincode options used for *both* save and load.
 ///
@@ -1305,7 +1313,9 @@ impl PersistedIndex {
     /// 12: folder stamps count each folder's eligible files.
     /// 13: symbols are packed, each name stored once (`symbols`).
     /// 14: each symbol names its container (`PackedSymbol::container`).
-    pub const CURRENT_VERSION: u32 = 14;
+    /// 15: integer tables and paths are written as byte blocks
+    ///     (`index::pod`), so a load copies each in one go.
+    pub const CURRENT_VERSION: u32 = 15;
 
     /// Create a new persisted index from the current state
     #[allow(clippy::too_many_arguments)]
@@ -1783,7 +1793,7 @@ pub fn mtime_secs_of(metadata: &std::fs::Metadata) -> u64 {
 /// Serialize a path as raw bytes (lossless on Unix; UTF-8 of the lossy
 /// string elsewhere) instead of failing on non-UTF-8 names.
 mod path_bytes {
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use serde::{Deserializer, Serializer};
     use std::path::{Path, PathBuf};
 
     pub fn serialize<S: Serializer>(path: &Path, s: S) -> Result<S::Ok, S::Error> {
@@ -1796,11 +1806,12 @@ mod path_bytes {
         let owned = path.to_string_lossy().into_owned();
         #[cfg(not(unix))]
         let bytes: &[u8] = owned.as_bytes();
-        serde_bytes_like::Bytes(bytes).serialize(s)
+        crate::index::pod::vec::serialize(bytes, s)
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<PathBuf, D::Error> {
-        let bytes: Vec<u8> = Vec::<u8>::deserialize(d)?;
+        // One block (format v15); the bytes on disk are as before.
+        let bytes: Vec<u8> = crate::index::pod::vec::deserialize(d)?;
         #[cfg(unix)]
         {
             use std::os::unix::ffi::OsStringExt;
@@ -1809,17 +1820,6 @@ mod path_bytes {
         #[cfg(not(unix))]
         {
             Ok(PathBuf::from(String::from_utf8_lossy(&bytes).into_owned()))
-        }
-    }
-
-    /// Minimal `serialize_bytes` wrapper (avoids a serde_bytes dependency).
-    mod serde_bytes_like {
-        pub struct Bytes<'a>(pub &'a [u8]);
-        impl serde::Serialize for Bytes<'_> {
-            fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-                // A Vec<u8> round-trips with the same bincode encoding.
-                self.0.to_vec().serialize(s)
-            }
         }
     }
 }
@@ -2022,6 +2022,7 @@ mod tests {
             b"FCSIDX03",
             b"FCSIDX04",
             b"FCSIDX10",
+            b"FCSIDX11",
         ] {
             let p = temp
                 .path()
@@ -2274,7 +2275,7 @@ mod tests {
     }
 
     fn golden_path() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/index-v14.fcsidx")
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/index-v15.fcsidx")
     }
 
     /// Roadmap 6.1: the on-disk format is pinned by a committed fixture.
@@ -2291,7 +2292,7 @@ mod tests {
         if std::env::var_os("FCS_WRITE_GOLDEN").is_some() {
             std::fs::write(golden_path(), &bytes).unwrap();
         }
-        let golden = std::fs::read(golden_path()).expect("fixture tests/fixtures/index-v14.fcsidx");
+        let golden = std::fs::read(golden_path()).expect("fixture tests/fixtures/index-v15.fcsidx");
         assert_eq!(&bytes[..8], INDEX_MAGIC);
         assert!(
             bytes == golden,

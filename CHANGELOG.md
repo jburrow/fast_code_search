@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+**Upgrading:** the index file format changed (v15). An index saved by
+0.25.0 or earlier is rebuilt from scratch, once, on the first start after
+the upgrade; an index saved by this version cannot be read by 0.25.0.
+
+### Changed
+
+- **Faster index save and load.** The large tables in the index file
+  (symbols, references, the symbol name dictionary, dependency edges) and
+  every file path are now stored as single blocks of bytes, so loading
+  copies each table in one go instead of decoding it value by value.
+  Loading takes about 12% fewer instructions and saving about 13%
+  (tokio + Django).
+
 ## [0.25.0] - 2026-12-10
 
 Speed. Indexing, updates and almost every search are much faster than in

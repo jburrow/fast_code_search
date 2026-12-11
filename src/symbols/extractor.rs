@@ -250,11 +250,19 @@ pub struct SymbolRef {
 /// column's word (top 4 bits), so the persisted layout is the one indexes
 /// saved before kinds existed, where every reference reads as a call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[repr(C)]
 pub struct PackedRef {
     pub name: u32,
     pub line: u32,
     column_and_kind: u32,
 }
+
+// SAFETY: `#[repr(C)]`, three `u32` fields, no padding; every bit pattern
+// is a value (`RefKind::from_bits` maps unknown kinds).
+unsafe impl crate::index::pod::Pod for PackedRef {
+    const WORD: usize = 4;
+}
+const _: () = assert!(std::mem::size_of::<PackedRef>() == 12);
 
 impl PackedRef {
     const KIND_SHIFT: u32 = 28;

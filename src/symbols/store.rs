@@ -19,6 +19,7 @@ use std::hash::BuildHasher;
 /// One symbol, with its name and its container's as numbers in the
 /// store's name table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[repr(C)]
 pub struct PackedSymbol {
     pub name: u32,
     pub line: u32,
@@ -27,6 +28,13 @@ pub struct PackedSymbol {
     /// Column (low 27 bits), kind (next 4), definition (top bit).
     bits: u32,
 }
+
+// SAFETY: `#[repr(C)]`, four `u32` fields, no padding; every bit pattern
+// is a value (kind and column are masked when read).
+unsafe impl crate::index::pod::Pod for PackedSymbol {
+    const WORD: usize = 4;
+}
+const _: () = assert!(std::mem::size_of::<PackedSymbol>() == 16);
 
 impl PackedSymbol {
     pub const NO_CONTAINER: u32 = u32::MAX;
@@ -560,10 +568,13 @@ pub struct PersistedSymbols {
     /// The distinct names, back to back.
     pub names: String,
     /// Where each name starts in `names`.
+    #[serde(with = "crate::index::pod::vec")]
     pub name_starts: Vec<u32>,
     /// The file at position `i` has `symbols[file_ranges[i]..file_ranges[i + 1]]`.
     /// Empty when the index was saved without files.
+    #[serde(with = "crate::index::pod::vec")]
     pub file_ranges: Vec<u32>,
+    #[serde(with = "crate::index::pod::vec")]
     pub symbols: Vec<PackedSymbol>,
 }
 
