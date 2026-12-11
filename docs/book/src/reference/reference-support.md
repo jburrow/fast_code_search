@@ -6,7 +6,7 @@ What the **References** mode (REFERENCES in the web UI, `fcs refs`,
 References are search-based, not compiler-based. While indexing, each file
 is parsed with tree-sitter, and the grammar's tags query marks some names
 as references: call sites, type mentions, `new` expressions, base classes.
-Rust, Python, JavaScript and TypeScript files are parsed by fcs's own
+Rust, Python, JavaScript, TypeScript and Go files are parsed by fcs's own
 single-pass parsers instead,
 which record the same positions faster; a file they cannot read is parsed
 with tree-sitter.
@@ -145,6 +145,25 @@ Everything JavaScript finds, plus some type mentions:
 | Functions as values: `cb := helper`, `Command{Run: helper}`, `sort.Slice(x, less)` | **no** |
 | Field reads (`s.prop`) | **no** |
 | The package in `pkg.DoThing()`, `import` lines | **no** |
+
+Go files are read by fcs's own parser, which reports what tree-sitter's
+reports: on all 15,365 Go files of Kubernetes v1.31 the definitions are
+identical (names, lines, kinds, containers) and 99.995% of the references
+(1,919,860 of 1,919,961). The rest are places where tree-sitter itself
+misreads the code, and the native parser does not copy that:
+
+- in a parameter list of ten or more names sharing one type
+  (`func Syscall9(num, a1, …, a9 uintptr)`), tree-sitter reports the names
+  as type mentions;
+- in a double index such as `m.byKey[a.b][c.d] = v`, tree-sitter reports
+  the fields as type mentions;
+- a generic function used as a value, `f := build[*rsa.PrivateKey]`, or a
+  parenthesized generic conversion `(*Stream[int, string])(nil)`: the
+  native parser reports no type mentions there, tree-sitter does.
+
+As in tree-sitter, `pkg.Fn[T](a, b)` with a plain name `T` reads as an
+index, so neither `Fn` nor `T` is a reference; with one argument it reads
+as a conversion, and both are type mentions.
 
 ## Java (`.java`)
 

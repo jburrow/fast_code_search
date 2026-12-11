@@ -199,14 +199,15 @@ cargo +nightly udeps
 4. **Merge, under the engine write lock**: `index_batch` registers files,
    inserts postings, stores symbols, queues imports; unresolved imports are
    parked and retried only when a file with a matching name appears.
-5. **Checkpoints and final save**: atomic temp+fsync+rename, format v14
-   (`src/index/persistence.rs`): a 36-byte header (magic `FCSIDX11`, version,
+5. **Checkpoints and final save**: atomic temp+fsync+rename, format v15
+   (`src/index/persistence.rs`): a 36-byte header (magic `FCSIDX12`, version,
    CRC-32, section lengths), then a bincode metadata section (file table,
-   symbols, edges, parked imports, reference names and per-file references),
+   symbols, edges, parked imports, reference names and per-file references;
+   integer tables and paths are byte blocks, `src/index/pod.rs`),
    a fixed-width trigram directory sorted by trigram, and the roaring bitmaps
    back to back. Save streams bitmaps from the live map; load memory-maps the
    file, checks bounds and checksum, and deserializes bitmaps in parallel from
-   the mapping. `tests/fixtures/index-v14.fcsidx` pins the format byte for
+   the mapping. `tests/fixtures/index-v15.fcsidx` pins the format byte for
    byte; regenerate it with `FCS_WRITE_GOLDEN=1 cargo test golden` after a
    deliberate format change (and bump the version).
 

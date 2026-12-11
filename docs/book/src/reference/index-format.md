@@ -1,7 +1,7 @@
 # Index file format
 
-The persisted index (`index_path`) is a single file, format **v14**, magic
-`FCSIDX11`. Everything is little-endian.
+The persisted index (`index_path`) is a single file, format **v15**, magic
+`FCSIDX12`. Everything is little-endian.
 
 ```text
 magic[8]  version:u32  crc:u32  meta_len:u64  dir_count:u32  bitmaps_len:u64   (36-byte header)
@@ -41,6 +41,15 @@ cannot replace a mapped file, they are decoded at load).
   user's global excludes file, so a restart re-reads only the folders that
   changed (see [Persistence](../how-it-works/persistence.md#load)).
 
+Since v15 every integer table in the section (symbols, the name
+dictionary, references, dependency edges, empty slots) and every path is
+one length-prefixed block of little-endian bytes rather than a list of
+separately encoded values, so a load copies each table in one go. That
+cut an index load's instructions by about 12% and a save's by 13%
+(tokio + Django). An index saved by v0.25 or earlier is v14: it is
+rejected and rebuilt once, from scratch, on the first start after the
+upgrade, and a v15 index cannot be read by those versions.
+
 A load gives each file its position as its id, so every section is used
 as saved; files changed or deleted since the save are tombstoned rather
 than renumbered. Two kinds of save fill the table differently:
@@ -61,7 +70,7 @@ than renumbered. Two kinds of save fill the table differently:
   removes the temporary file a killed save left.
 - **Detects drift.** Each file's mtime and size at read time are stored;
   on load a file whose stat differs is re-read.
-- **Pinned.** `tests/fixtures/index-v14.fcsidx` is compared byte for byte
+- **Pinned.** `tests/fixtures/index-v15.fcsidx` is compared byte for byte
   in the test suite; a deliberate format change bumps the magic and
   regenerates the fixture (`FCS_WRITE_GOLDEN=1 cargo test golden`).
 - **Older formats** are rejected with a message asking for a rebuild;

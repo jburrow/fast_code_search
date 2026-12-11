@@ -79,6 +79,16 @@ jobs:
           fetch-depth: 1
           sparse-checkout: packages
 
+      # Go for the symbol parser check below (pkg/ only: 2,900 files).
+      - name: Check out kubernetes (corpus)
+        uses: actions/checkout@v4
+        with:
+          repository: kubernetes/kubernetes
+          ref: v1.31.0
+          path: bench-corpus/kubernetes
+          fetch-depth: 1
+          sparse-checkout: pkg
+
       - name: Install Protoc and ripgrep
         run: sudo apt-get update && sudo apt-get install -y protobuf-compiler ripgrep
 
@@ -100,14 +110,14 @@ jobs:
         env:
           SEED: ${{ github.event_name == 'pull_request' && '1' || github.run_id }}
 
-      # Rust, Python, JavaScript and TypeScript symbols come from fcs's own
+      # Rust, Python, JavaScript, TypeScript and Go symbols come from fcs's own
       # single-pass parsers (src/symbols/*_fast.rs). On these corpora, they must
       # find every definition the tree-sitter path finds, and must not stop
       # early in a file (src/symbols/corpus_parity.rs).
       - name: Symbol parsers against tree-sitter
         run: cargo test --release --lib symbols::corpus_parity -- --ignored --nocapture
         env:
-          FCS_PARITY_CORPUS: bench-corpus/tokio:bench-corpus/django:bench-corpus/express:bench-corpus/nest
+          FCS_PARITY_CORPUS: bench-corpus/tokio:bench-corpus/django:bench-corpus/express:bench-corpus/nest:bench-corpus/kubernetes/pkg
 
       # The same backtest on an index that got there another way: built by
       # the server's indexer, saved and loaded again as a restart does; and

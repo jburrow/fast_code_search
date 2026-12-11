@@ -250,11 +250,19 @@ pub struct SymbolRef {
 /// column's word (top 4 bits), so the persisted layout is the one indexes
 /// saved before kinds existed, where every reference reads as a call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[repr(C)]
 pub struct PackedRef {
     pub name: u32,
     pub line: u32,
     column_and_kind: u32,
 }
+
+// SAFETY: `#[repr(C)]`, three `u32` fields, no padding; every bit pattern
+// is a value (`RefKind::from_bits` maps unknown kinds).
+unsafe impl crate::index::pod::Pod for PackedRef {
+    const WORD: usize = 4;
+}
+const _: () = assert!(std::mem::size_of::<PackedRef>() == 12);
 
 impl PackedRef {
     const KIND_SHIFT: u32 = 28;
@@ -671,6 +679,10 @@ impl SymbolExtractor {
             let is_jsx = self.extension == "tsx";
             if let Some((symbols, _, _)) = super::ts_fast::extract_ts_source(source, is_jsx, false)
             {
+                return Ok(symbols);
+            }
+        } else if self.extension == "go" {
+            if let Some((symbols, _, _)) = super::go_fast::extract_go_source(source, false) {
                 return Ok(symbols);
             }
         }
@@ -1423,6 +1435,23 @@ impl SymbolExtractor {
                 return Ok(imports);
             }
         }
+        // Only Rust, Python and JavaScript/TypeScript imports are read.
+        if !matches!(
+            self.extension.as_str(),
+            "rs" | "py"
+                | "pyi"
+                | "pyw"
+                | "js"
+                | "jsx"
+                | "mjs"
+                | "cjs"
+                | "ts"
+                | "tsx"
+                | "mts"
+                | "cts"
+        ) {
+            return Ok(Vec::new());
+        }
         let language = match self.language {
             Some(lang) => lang,
             None => return Ok(Vec::new()),
@@ -1485,12 +1514,16 @@ impl SymbolExtractor {
             if let Some(res) = super::ts_fast::extract_ts_source(source, is_jsx, true) {
                 return Ok(res);
             }
+        } else if self.extension == "go" {
+            if let Some(res) = super::go_fast::extract_go_source(source, true) {
+                return Ok(res);
+            }
         }
         self.extract_all_with_refs_tree_sitter(source)
     }
 
     #[allow(clippy::type_complexity)]
-    pub(super) fn extract_all_with_refs_tree_sitter(
+    pub(crate) fn extract_all_with_refs_tree_sitter(
         &self,
         source: &str,
     ) -> Result<(Vec<Symbol>, Vec<ImportStatement>, Vec<SymbolRef>)> {

@@ -1,5 +1,6 @@
 pub mod lazy_file_store;
 pub mod persistence;
+pub mod pod;
 pub mod trigram;
 
 pub use lazy_file_store::{LazyFileStore, LazyMappedFile};
