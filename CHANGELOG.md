@@ -25,7 +25,10 @@ the upgrade; an index saved by this version cannot be read by 0.25.0.
   (15,365 Go files) with symbols on takes about 1.1 s instead of 10.6 s.
   Results match tree-sitter: every definition is the same and 99.995% of
   references (the rest are places where tree-sitter misreads Go
-  generics). CI now compares the two parsers on Kubernetes.
+  generics). CI now compares the two parsers on Kubernetes. Memory after
+  a Kubernetes build is about 15% higher (221 MB to 255 MB): the index
+  itself is the same size, the extra is working memory the allocator keeps
+  after the faster build. tokio + Django: +4%, within noise.
 
 ## [0.25.0] - 2026-12-10
 
