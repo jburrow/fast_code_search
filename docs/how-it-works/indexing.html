@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-dc41510b.js";
+            window.path_to_searchindex_js = "../searchindex-7232c3a0.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-cd9d5929.js"></script>
@@ -211,7 +211,7 @@ buffer (never through a live memory map, so a file being rewritten
 cannot crash the process), transcoded if it is not UTF-8, and reduced
 to its set of lowercase trigrams. The mtime and size at read time are
 recorded for later staleness checks.</li>
-<li><strong>Symbols, in parallel.</strong> Rust, Python, JavaScript and TypeScript
+<li><strong>Symbols, in parallel.</strong> Rust, Python, JavaScript, TypeScript and Go
 files go through fcs’s own single-pass parsers. Any other file, and one
 of those files the
 parsers refuse (an unclosed string or bracket, or generics that run
@@ -220,7 +220,8 @@ with the grammar’s <code>tags.scm</code> query (plus supplements: Rust scoped 
 generic calls and type mentions, TypeScript call sites) under a timeout
 and a panic guard. The ripgrep backtest workflow checks that the
 single-pass parsers find every definition tree-sitter finds on tokio,
-Django, Express and Nest. Definitions become symbols; call sites and type mentions
+Django, Express, Nest and Kubernetes (for Go: the same definitions,
+kinds and containers included). Definitions become symbols; call sites and type mentions
 become references; import statements are collected.</li>
 <li><strong>Merge, under the write lock.</strong> Files are registered, postings
 inserted (in parallel: the posting lists are split into 64 shards by

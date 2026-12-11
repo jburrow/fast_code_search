@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "searchindex-dc41510b.js";
+            window.path_to_searchindex_js = "searchindex-7232c3a0.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-cd9d5929.js"></script>
@@ -2989,7 +2989,7 @@ It runs whichever oracles are installed: Python’s needs <code>pip install grim
 <p>References are search-based, not compiler-based. While indexing, each file
 is parsed with tree-sitter, and the grammar’s tags query marks some names
 as references: call sites, type mentions, <code>new</code> expressions, base classes.
-Rust, Python, JavaScript and TypeScript files are parsed by fcs’s own
+Rust, Python, JavaScript, TypeScript and Go files are parsed by fcs’s own
 single-pass parsers instead,
 which record the same positions faster; a file they cannot read is parsed
 with tree-sitter.
@@ -3150,6 +3150,24 @@ annotations can hide or invent a few definitions.</p>
 </tbody>
 </table>
 </div>
+<p>Go files are read by fcs’s own parser, which reports what tree-sitter’s
+reports: on all 15,365 Go files of Kubernetes v1.31 the definitions are
+identical (names, lines, kinds, containers) and 99.995% of the references
+(1,919,860 of 1,919,961). The rest are places where tree-sitter itself
+misreads the code, and the native parser does not copy that:</p>
+<ul>
+<li>in a parameter list of ten or more names sharing one type
+(<code>func Syscall9(num, a1, …, a9 uintptr)</code>), tree-sitter reports the names
+as type mentions;</li>
+<li>in a double index such as <code>m.byKey[a.b][c.d] = v</code>, tree-sitter reports
+the fields as type mentions;</li>
+<li>a generic function used as a value, <code>f := build[*rsa.PrivateKey]</code>, or a
+parenthesized generic conversion <code>(*Stream[int, string])(nil)</code>: the
+native parser reports no type mentions there, tree-sitter does.</li>
+</ul>
+<p>As in tree-sitter, <code>pkg.Fn[T](a, b)</code> with a plain name <code>T</code> reads as an
+index, so neither <code>Fn</code> nor <code>T</code> is a reference; with one argument it reads
+as a conversion, and both are type mentions.</p>
 <h2 id="java-java"><a class="header" href="#java-java">Java (<code>.java</code>)</a></h2>
 <div class="table-wrapper">
 <table>
@@ -4880,8 +4898,8 @@ scrub_invariants_minutes = 60.0
 </code></pre>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="index-file-format"><a class="header" href="#index-file-format">Index file format</a></h1>
-<p>The persisted index (<code>index_path</code>) is a single file, format <strong>v14</strong>, magic
-<code>FCSIDX11</code>. Everything is little-endian.</p>
+<p>The persisted index (<code>index_path</code>) is a single file, format <strong>v15</strong>, magic
+<code>FCSIDX12</code>. Everything is little-endian.</p>
 <pre><code class="language-text">magic[8]  version:u32  crc:u32  meta_len:u64  dir_count:u32  bitmaps_len:u64   (36-byte header)
 META     bincode-encoded metadata (see below)
 DIR      dir_count × { trigram[3], pad[1], offset:u64, len:u32 }, sorted by trigram
@@ -4917,6 +4935,14 @@ held (v12), and a fingerprint of the
 user’s global excludes file, so a restart re-reads only the folders that
 changed (see <a href="#load">Persistence</a>).</li>
 </ul>
+<p>Since v15 every integer table in the section (symbols, the name
+dictionary, references, dependency edges, empty slots) and every path is
+one length-prefixed block of little-endian bytes rather than a list of
+separately encoded values, so a load copies each table in one go. That
+cut an index load’s instructions by about 12% and a save’s by 13%
+(tokio + Django). An index saved by v0.25 or earlier is v14: it is
+rejected and rebuilt once, from scratch, on the first start after the
+upgrade, and a v15 index cannot be read by those versions.</p>
 <p>A load gives each file its position as its id, so every section is used
 as saved; files changed or deleted since the save are tombstoned rather
 than renumbered. Two kinds of save fill the table differently:</p>
@@ -4937,7 +4963,7 @@ process. A crash leaves the previous index intact, and the next start
 removes the temporary file a killed save left.</li>
 <li><strong>Detects drift.</strong> Each file’s mtime and size at read time are stored;
 on load a file whose stat differs is re-read.</li>
-<li><strong>Pinned.</strong> <code>tests/fixtures/index-v14.fcsidx</code> is compared byte for byte
+<li><strong>Pinned.</strong> <code>tests/fixtures/index-v15.fcsidx</code> is compared byte for byte
 in the test suite; a deliberate format change bumps the magic and
 regenerates the fixture (<code>FCS_WRITE_GOLDEN=1 cargo test golden</code>).</li>
 <li><strong>Older formats</strong> are rejected with a message asking for a rebuild;
@@ -4975,7 +5001,7 @@ buffer (never through a live memory map, so a file being rewritten
 cannot crash the process), transcoded if it is not UTF-8, and reduced
 to its set of lowercase trigrams. The mtime and size at read time are
 recorded for later staleness checks.</li>
-<li><strong>Symbols, in parallel.</strong> Rust, Python, JavaScript and TypeScript
+<li><strong>Symbols, in parallel.</strong> Rust, Python, JavaScript, TypeScript and Go
 files go through fcs’s own single-pass parsers. Any other file, and one
 of those files the
 parsers refuse (an unclosed string or bracket, or generics that run
@@ -4984,7 +5010,8 @@ with the grammar’s <code>tags.scm</code> query (plus supplements: Rust scoped 
 generic calls and type mentions, TypeScript call sites) under a timeout
 and a panic guard. The ripgrep backtest workflow checks that the
 single-pass parsers find every definition tree-sitter finds on tokio,
-Django, Express and Nest. Definitions become symbols; call sites and type mentions
+Django, Express, Nest and Kubernetes (for Go: the same definitions,
+kinds and containers included). Definitions become symbols; call sites and type mentions
 become references; import statements are collected.</li>
 <li><strong>Merge, under the write lock.</strong> Files are registered, postings
 inserted (in parallel: the posting lists are split into 64 shards by
@@ -7378,6 +7405,28 @@ targets and records its numbers for comparison with the previous release.</li>
 <p>The format is based on <a href="https://keepachangelog.com/en/1.1.0/">Keep a Changelog</a>,
 and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semantic Versioning</a>.</p>
 <h2 id="unreleased"><a class="header" href="#unreleased"><a href="https://github.com/jburrow/fast_code_search/compare/v0.25.0...HEAD">Unreleased</a></a></h2>
+<p><strong>Upgrading:</strong> the index file format changed (v15). An index saved by
+0.25.0 or earlier is rebuilt from scratch, once, on the first start after
+the upgrade; an index saved by this version cannot be read by 0.25.0.</p>
+<h3 id="changed"><a class="header" href="#changed">Changed</a></h3>
+<ul>
+<li><strong>Faster index save and load.</strong> The large tables in the index file
+(symbols, references, the symbol name dictionary, dependency edges) and
+every file path are now stored as single blocks of bytes, so loading
+copies each table in one go instead of decoding it value by value.
+Loading takes about 12% fewer instructions and saving about 13%
+(tokio + Django).</li>
+<li><strong>Go symbols much faster to index.</strong> Go files now get symbols and
+references from fcs’s own Go parser instead of tree-sitter, which stays
+as the fallback when the parser can’t read a file. Indexing Kubernetes
+(15,365 Go files) with symbols on takes about 1.1 s instead of 10.6 s.
+Results match tree-sitter: every definition is the same and 99.995% of
+references (the rest are places where tree-sitter misreads Go
+generics). CI now compares the two parsers on Kubernetes. Memory after
+a Kubernetes build is about 15% higher (221 MB to 255 MB): the index
+itself is the same size, the extra is working memory the allocator keeps
+after the faster build. tokio + Django: +4%, within noise.</li>
+</ul>
 <h2 id="0250---2026-12-10"><a class="header" href="#0250---2026-12-10"><a href="https://github.com/jburrow/fast_code_search/compare/v0.24.0...v0.25.0">0.25.0</a> - 2026-12-10</a></h2>
 <p>Speed. Indexing, updates and almost every search are much faster than in
 0.24.0, with the same results: the ripgrep backtest, the symbol and
@@ -7389,7 +7438,7 @@ faster. Memory after a build is 2–8% higher.</p>
 0.24.0 load as they are. Symbols in Rust, Python, JavaScript and TypeScript
 files now come from fcs’s own parsers (below) as each file is re-indexed;
 delete the index file to re-read every file at once.</p>
-<h3 id="changed"><a class="header" href="#changed">Changed</a></h3>
+<h3 id="changed-1"><a class="header" href="#changed-1">Changed</a></h3>
 <ul>
 <li>
 <p><strong>Faster indexing, updates and search.</strong> Same-machine A/B against
@@ -7544,7 +7593,7 @@ an authenticating proxy. The server itself still checks no credentials.</p>
 command (search, read, the import graph, index freshness).</p>
 </li>
 </ul>
-<h3 id="changed-1"><a class="header" href="#changed-1">Changed</a></h3>
+<h3 id="changed-2"><a class="header" href="#changed-2">Changed</a></h3>
 <ul>
 <li>
 <p>Each symbol in the index now records its container (the class, <code>impl</code>,
@@ -7581,7 +7630,7 @@ ranking and the index format are unchanged, and the same-machine A/B found
 no metric slower.</p>
 <p><strong>Upgrading:</strong> no config change and no index rebuild (the index format is
 still v13). Building from source now needs Rust 1.91 or later (was 1.89).</p>
-<h3 id="changed-2"><a class="header" href="#changed-2">Changed</a></h3>
+<h3 id="changed-3"><a class="header" href="#changed-3">Changed</a></h3>
 <ul>
 <li>
 <p>Minimum supported Rust is now 1.91 (was 1.89), needed by notify 9 and
@@ -7646,7 +7695,7 @@ files were indexed; it now uses the last status it saw. The nightly
 scale scoreboard caught it: ready after 23 s of a 200,000-file build,
 with 145,201 files still to index (#234).</li>
 </ul>
-<h3 id="changed-3"><a class="header" href="#changed-3">Changed</a></h3>
+<h3 id="changed-4"><a class="header" href="#changed-4">Changed</a></h3>
 <ul>
 <li>
 <p>Timestamps in diagnostics are formatted with <code>jiff</code> instead of the
@@ -7685,7 +7734,7 @@ A loaded index maps its file, so resident memory includes page-cache pages
 of the index that the OS can evict and share; <code>/api/diagnostics</code> reports
 them as <code>mapped_postings_bytes</code>. Windows still decodes posting lists onto
 the heap.</p>
-<h3 id="changed-4"><a class="header" href="#changed-4">Changed</a></h3>
+<h3 id="changed-5"><a class="header" href="#changed-5">Changed</a></h3>
 <ul>
 <li><strong>Loading and saving an index are about 20% faster.</strong> The index file’s
 checksum uses the CPU’s carry-less multiply (<code>crc32fast</code>) instead of a
@@ -7964,7 +8013,7 @@ a minute; set <code>scrub = false</code> to turn it off. <code>fcs --rank</code>
 the REST and gRPC APIs still work but no longer change the order with
 default settings. Release binaries are about 3 MB larger because they keep
 function names for readable stacks.</p>
-<h3 id="changed-5"><a class="header" href="#changed-5">Changed</a></h3>
+<h3 id="changed-6"><a class="header" href="#changed-6">Changed</a></h3>
 <ul>
 <li><strong>The web UI’s Ranking setting (Auto, Fast, Full) is gone.</strong> With the
 default settings all three gave the same results; only a server with a
@@ -8312,7 +8361,7 @@ its best-scoring hits rather than its first ones, so result order changes
 for broad searches. <code>search.per_file_matches</code> now defaults to 1,000 (was
 100). Files that were skipped as binary only because of control
 characters, and SVG files, are now indexed, as ripgrep searches them.</p>
-<h3 id="changed-6"><a class="header" href="#changed-6">Changed</a></h3>
+<h3 id="changed-7"><a class="header" href="#changed-7">Changed</a></h3>
 <ul>
 <li><strong><code>watch</code> defaults to <code>true</code>.</strong> The server follows edits, renames and
 deletes unless the config says <code>watch = false</code>, matching what the README
@@ -8377,7 +8426,7 @@ different (better) hits than 0.16.x. If your config sets
 <code>server.fast_rank_files</code>, <code>server.max_fast_rank_files</code> or
 <code>server.max_page_offset</code>, move them to the new <code>[search]</code> section; the
 old keys still work but log a deprecation warning.</p>
-<h3 id="changed-7"><a class="header" href="#changed-7">Changed</a></h3>
+<h3 id="changed-8"><a class="header" href="#changed-8">Changed</a></h3>
 <ul>
 <li><strong>Page 1 ranks far more of a broad query’s matches.</strong> A first page
 collected 512 matches before ranking (the “match budget”); it now
@@ -8438,7 +8487,7 @@ matching symbol, and reported its total as exact. It now reports
 <p>Watch mode keeps answering searches on very large trees, and Python
 projects whose imports were listed as external now resolve. Re-index a
 Python project to pick up the import fixes.</p>
-<h3 id="changed-8"><a class="header" href="#changed-8">Changed</a></h3>
+<h3 id="changed-9"><a class="header" href="#changed-9">Changed</a></h3>
 <ul>
 <li>Web UI: Semantic is no longer in the header nav, since semantic search
 is not being developed for now. The page still works at
@@ -8564,7 +8613,7 @@ on stderr, MCP’s <code>search_code</code> adds a “Results capped” line (al
 nothing was found), and the web UI names the limit in the count’s
 tooltip and shows “stopped at time limit” beside the time.</li>
 </ul>
-<h3 id="changed-9"><a class="header" href="#changed-9">Changed</a></h3>
+<h3 id="changed-10"><a class="header" href="#changed-10">Changed</a></h3>
 <ul>
 <li>Import graph: a Rust path into the crate used without a <code>use</code>
 (<code>crate::a::b::f()</code>, <code>super::x::Y</code>) is an import of the module it names,
@@ -8753,7 +8802,7 @@ request may ask for, and <code>max_page_offset</code> (default 100000, 0 = no li
 sets how deep a client may page. Responses report the cap as
 <code>max_files_allowed</code> when one is set.</li>
 </ul>
-<h3 id="changed-10"><a class="header" href="#changed-10">Changed</a></h3>
+<h3 id="changed-11"><a class="header" href="#changed-11">Changed</a></h3>
 <ul>
 <li><strong>Plain-text search is a literal, like <code>rg -F</code>.</strong> Several words are one
 phrase: <code>fn main</code> finds lines holding <code>fn main</code>, not every line holding
@@ -8879,7 +8928,7 @@ literally or escaped. The regex docs gained examples and pitfalls.</li>
 <li>rustls 0.23.36 -&gt; 0.23.45 for RUSTSEC-2026-0285 (TLS 1.3 handshake
 messages accepted across encryption-level boundaries).</li>
 </ul>
-<h3 id="changed-11"><a class="header" href="#changed-11">Changed</a></h3>
+<h3 id="changed-12"><a class="header" href="#changed-12">Changed</a></h3>
 <ul>
 <li>
 <p>The keyword search results header is shorter: “1,234 RESULTS · 42 ms”
@@ -8997,7 +9046,7 @@ recorded) and refuses FUSE/NFS/SMB mounts, where scan tools are unfairly
 slow. CI runs it and the documentation site shows the result alongside
 the latency and ranking-quality figures, with two new book pages.</li>
 </ul>
-<h3 id="changed-12"><a class="header" href="#changed-12">Changed</a></h3>
+<h3 id="changed-13"><a class="header" href="#changed-13">Changed</a></h3>
 <ul>
 <li>Ranking: single-term lines of a multi-term query are capped per file and
 the files holding the phrase are scanned first, so the match budget can
@@ -9039,7 +9088,7 @@ reference, moved out of the README.</li>
 <li>Release pages carry an install table, checksum instructions and a
 first-run line alongside the changelog section.</li>
 </ul>
-<h3 id="changed-13"><a class="header" href="#changed-13">Changed</a></h3>
+<h3 id="changed-14"><a class="header" href="#changed-14">Changed</a></h3>
 <ul>
 <li>README rewritten as a landing page that leads with how results are
 ranked; benchmark figures are from the latest CI run and link to it.</li>
@@ -9055,7 +9104,7 @@ moved under <code>docs/internal/</code>.</li>
 built-in runner over <code>static/tests</code>) and fails if the committed
 <code>tailwind.css</code> does not match the markup.</li>
 </ul>
-<h3 id="changed-14"><a class="header" href="#changed-14">Changed</a></h3>
+<h3 id="changed-15"><a class="header" href="#changed-15">Changed</a></h3>
 <ul>
 <li>Web UI: the keyword pages use inline SVG icons instead of the 3.9 MB
 icon font (which stays only for the semantic pages); result groups are
@@ -9092,7 +9141,7 @@ HTTP client).</li>
 </ul>
 <p>Fixes from the 2026-09-06 engine and UI review
 (<code>docs/internal/plans/2026-09-06-keyword-engine-and-ui-review.md</code>).</p>
-<h3 id="changed-15"><a class="header" href="#changed-15">Changed</a></h3>
+<h3 id="changed-16"><a class="header" href="#changed-16">Changed</a></h3>
 <ul>
 <li>Line-mode regex patterns are matched in one pass per file (compiled with
 <code>(?mR)</code>, one hit per line, per-line semantics for <code>^</code>, <code>$</code>, <code>\s</code> and CRLF
@@ -9286,7 +9335,7 @@ and the standard <code>grpc.health.v1</code> service.</li>
 <li>gRPC <code>SearchRequest.offset</code> / <code>rank</code> / <code>deadline_ms</code>; results carry
 <code>dependency_count</code>.</li>
 </ul>
-<h3 id="changed-16"><a class="header" href="#changed-16">Changed</a></h3>
+<h3 id="changed-17"><a class="header" href="#changed-17">Changed</a></h3>
 <ul>
 <li>Build: the semantic engine is behind the <code>semantic</code> Cargo feature (off by
 default; <code>ml-models</code> implies it), release binaries use thin LTO and are
@@ -9392,7 +9441,7 @@ refresh, dependency-edge removal) instead of leaving stale entries until restart
 <li>Keyboard navigation in results (<code>j</code>/<code>k</code>/arrows to move, Enter to open, <code>/</code> to focus).</li>
 <li>Per-result copy-path button.</li>
 </ul>
-<h3 id="changed-17"><a class="header" href="#changed-17">Changed</a></h3>
+<h3 id="changed-18"><a class="header" href="#changed-18">Changed</a></h3>
 <ul>
 <li>API errors are now consistent JSON (<code>{ "error": … }</code>); 503s include <code>Retry-After</code>.</li>
 <li>Static assets use compile-time content hashes for ETags and honor <code>If-None-Match</code>
@@ -9431,7 +9480,7 @@ tracks server recovery; <code>wss://</code> under HTTPS; rebuilt CSS; removed de
 <li>Dependency popover and tooltip interactions in the web UI to improve code navigation context.</li>
 <li>Shared search history utilities used by both keyword and semantic UIs for more consistent query history behavior.</li>
 </ul>
-<h3 id="changed-18"><a class="header" href="#changed-18">Changed</a></h3>
+<h3 id="changed-19"><a class="header" href="#changed-19">Changed</a></h3>
 <ul>
 <li>Search result highlighting now uses dynamic, context-aware highlight styles in the keyword UI.</li>
 <li>Reduced duplicated UI styling by removing redundant syntax-highlighting and tooltip rules from keyword-specific CSS and inheriting from shared styles.</li>
@@ -9446,7 +9495,7 @@ tracks server recovery; <code>wss://</code> under HTTPS; rebuilt CSS; removed de
 <li>Web UI regression where loading <code>/</code> or <code>/semantic.html</code> with <code>?q=...</code> restored the query text but did not execute search automatically on page load.</li>
 </ul>
 <h2 id="074---2026-03-20"><a class="header" href="#074---2026-03-20"><a href="https://github.com/jburrow/fast_code_search/compare/v0.7.3...v0.7.4">0.7.4</a> - 2026-03-20</a></h2>
-<h3 id="changed-19"><a class="header" href="#changed-19">Changed</a></h3>
+<h3 id="changed-20"><a class="header" href="#changed-20">Changed</a></h3>
 <ul>
 <li>New UI theme for the keyword search interface with improved layout and styling.</li>
 </ul>
@@ -9455,7 +9504,7 @@ tracks server recovery; <code>wss://</code> under HTTPS; rebuilt CSS; removed de
 <ul>
 <li>New agent skills: normalize, onboard, optimize, overdrive, quieter, and teach-impeccable for design context.</li>
 </ul>
-<h3 id="changed-20"><a class="header" href="#changed-20">Changed</a></h3>
+<h3 id="changed-21"><a class="header" href="#changed-21">Changed</a></h3>
 <ul>
 <li>Updated scoring factors and improved score tooltip information in keyword search results.</li>
 <li>Enhanced UI/UX across diagnostics and semantic pages: improved status banner styles, typography, spacing, input focus styles, and semantic score display.</li>
@@ -9470,7 +9519,7 @@ tracks server recovery; <code>wss://</code> under HTTPS; rebuilt CSS; removed de
 <li>Workspace-relative display paths in results (VSCode-style folder name prefix) (#95).</li>
 <li>New agent skills: arrange, audit, bolder, colorize, critique, delight, polish, typeset.</li>
 </ul>
-<h3 id="changed-21"><a class="header" href="#changed-21">Changed</a></h3>
+<h3 id="changed-22"><a class="header" href="#changed-22">Changed</a></h3>
 <ul>
 <li>UI improvements: wordmark styling, help icon for docs header link, and accessibility enhancements.</li>
 <li>Improved touch target sizes for mobile accessibility.</li>
@@ -9491,7 +9540,7 @@ tracks server recovery; <code>wss://</code> under HTTPS; rebuilt CSS; removed de
 <li>URL state encoding for semantic search UI; refactored shared helpers into <code>common.js</code> (#93).</li>
 <li>VS Code configuration and tasks for Rust development.</li>
 </ul>
-<h3 id="changed-22"><a class="header" href="#changed-22">Changed</a></h3>
+<h3 id="changed-23"><a class="header" href="#changed-23">Changed</a></h3>
 <ul>
 <li>Refactor code structure for improved readability and maintainability.</li>
 </ul>
@@ -9501,7 +9550,7 @@ tracks server recovery; <code>wss://</code> under HTTPS; rebuilt CSS; removed de
 <li><strong>GitHub Pages site</strong> (<code>docs/site/</code>): A static project site deployed to <code>gh-pages</code> on every push to <code>main</code> via a new <code>pages.yml</code> workflow. The site includes a features overview, live CI badge matrix, embedded benchmark trend charts (from <code>dev/bench/</code> pushed by <code>github-action-benchmark</code>), Codecov coverage badge, dynamically-rendered changelog (from <code>changelog.json</code> generated at deploy time), and a Getting Started guide. Theme toggle (dark/light) with OS preference detection. The deploy action uses <code>clean-exclude: dev/</code> to preserve benchmark data, and both <code>pages.yml</code> and <code>benchmark.yml</code> share a <code>gh-pages-deploy</code> concurrency group to prevent simultaneous pushes.</li>
 </ul>
 <h2 id="069---2026-02-28"><a class="header" href="#069---2026-02-28"><a href="https://github.com/jburrow/fast_code_search/compare/v0.6.8...v0.6.9">0.6.9</a> - 2026-02-28</a></h2>
-<h3 id="changed-23"><a class="header" href="#changed-23">Changed</a></h3>
+<h3 id="changed-24"><a class="header" href="#changed-24">Changed</a></h3>
 <ul>
 <li>Version bump and release.</li>
 </ul>
@@ -9632,7 +9681,7 @@ batch_size = 1000   # raise on high-RAM machines; lower if still OOM
 <li><strong>Binary-detection tests use genuine binary bytes</strong>: Test helpers in <code>file_store</code>, <code>lazy_file_store</code>, <code>engine</code>, and <code>integration_tests</code> now construct binary payloads from real non-UTF-8 byte sequences instead of synthetic strings, making the tests more robust and accurately representative of real-world binary files.</li>
 </ul>
 <h2 id="055---2026-02-26"><a class="header" href="#055---2026-02-26"><a href="https://github.com/jburrow/fast_code_search/compare/v0.5.4...v0.5.5">0.5.5</a> - 2026-02-26</a></h2>
-<h3 id="changed-24"><a class="header" href="#changed-24">Changed</a></h3>
+<h3 id="changed-25"><a class="header" href="#changed-25">Changed</a></h3>
 <ul>
 <li>Maintenance release: version/changelog update only; no functional code changes.</li>
 </ul>
@@ -9696,7 +9745,7 @@ are serialised.</li>
 </ul>
 </li>
 </ul>
-<h3 id="changed-25"><a class="header" href="#changed-25">Changed</a></h3>
+<h3 id="changed-26"><a class="header" href="#changed-26">Changed</a></h3>
 <ul>
 <li>Semantic search vector index now uses HNSW instead of linear search</li>
 <li>Updated documentation with HNSW configuration and tuning guide</li>
@@ -9729,7 +9778,7 @@ are serialised.</li>
 <p><strong>Semantic model download verification</strong>: Optional SHA256 verification via <code>FCS_MODEL_SHA256</code> or <code>FCS_MODEL_SHA256_&lt;MODEL&gt;</code></p>
 </li>
 </ul>
-<h3 id="changed-26"><a class="header" href="#changed-26">Changed</a></h3>
+<h3 id="changed-27"><a class="header" href="#changed-27">Changed</a></h3>
 <ul>
 <li>Tracing subscriber upgraded from simple <code>FmtSubscriber</code> to layered <code>Registry</code> (fmt + OTel)</li>
 <li><code>tracing-subscriber</code> now uses <code>registry</code> feature alongside <code>env-filter</code></li>
@@ -9770,7 +9819,7 @@ are serialised.</li>
 </ul>
 </li>
 </ul>
-<h3 id="changed-27"><a class="header" href="#changed-27">Changed</a></h3>
+<h3 id="changed-28"><a class="header" href="#changed-28">Changed</a></h3>
 <ul>
 <li>Symbol extractor now handles C/C++ function declarators correctly (name is in <code>declarator</code> field, not <code>name</code>)</li>
 </ul>
@@ -9805,7 +9854,7 @@ are serialised.</li>
 </ul>
 </li>
 </ul>
-<h3 id="changed-28"><a class="header" href="#changed-28">Changed</a></h3>
+<h3 id="changed-29"><a class="header" href="#changed-29">Changed</a></h3>
 <ul>
 <li>Search methods now use file metadata ranking instead of early termination for large candidate sets</li>
 <li><code>search_regex()</code> and <code>search_symbols()</code> also use fast ranking for consistency</li>
@@ -9863,7 +9912,7 @@ are serialised.</li>
 <p><strong>Symbols-only search mode</strong>: New search mode that searches only in discovered symbol names (functions, classes, methods, types, etc.) plus filename matches. Enable via <code>symbols=true</code> query parameter in REST API or <code>symbols_only=true</code> in gRPC SearchRequest. This provides faster, more targeted results when looking for definitions.</p>
 </li>
 </ul>
-<h3 id="changed-29"><a class="header" href="#changed-29">Changed</a></h3>
+<h3 id="changed-30"><a class="header" href="#changed-30">Changed</a></h3>
 <ul>
 <li><strong>Updated performance comparison docs</strong>: Added comprehensive benchmark comparison with traditional search tools (ripgrep, ag, git grep, grep) in README.md and PRIOR_ART.md. Includes published benchmark data from ripgrep’s official benchmarks, break-even analysis for when indexing pays off, and detailed feature comparison tables.</li>
 </ul>
@@ -9886,7 +9935,7 @@ are serialised.</li>
 </li>
 </ul>
 <h2 id="022---2026-02-01"><a class="header" href="#022---2026-02-01"><a href="https://github.com/jburrow/fast_code_search/compare/v0.2.1...v0.2.2">0.2.2</a> - 2026-02-01</a></h2>
-<h3 id="changed-30"><a class="header" href="#changed-30">Changed</a></h3>
+<h3 id="changed-31"><a class="header" href="#changed-31">Changed</a></h3>
 <ul>
 <li><strong>Improved indexing log readability</strong>: The background indexing completion message now formats large numbers with underscore separators (e.g., <code>89_210</code>), rounds <code>files_per_sec</code> to whole numbers, and removes redundant raw byte values.</li>
 </ul>
@@ -10424,14 +10473,15 @@ query + walker) under <code>catch_unwind</code>.</li>
 <li><strong>Merge, under the engine write lock</strong>: <code>index_batch</code> registers files,
 inserts postings, stores symbols, queues imports; unresolved imports are
 parked and retried only when a file with a matching name appears.</li>
-<li><strong>Checkpoints and final save</strong>: atomic temp+fsync+rename, format v14
-(<code>src/index/persistence.rs</code>): a 36-byte header (magic <code>FCSIDX11</code>, version,
+<li><strong>Checkpoints and final save</strong>: atomic temp+fsync+rename, format v15
+(<code>src/index/persistence.rs</code>): a 36-byte header (magic <code>FCSIDX12</code>, version,
 CRC-32, section lengths), then a bincode metadata section (file table,
-symbols, edges, parked imports, reference names and per-file references),
+symbols, edges, parked imports, reference names and per-file references;
+integer tables and paths are byte blocks, <code>src/index/pod.rs</code>),
 a fixed-width trigram directory sorted by trigram, and the roaring bitmaps
 back to back. Save streams bitmaps from the live map; load memory-maps the
 file, checks bounds and checksum, and deserializes bitmaps in parallel from
-the mapping. <code>tests/fixtures/index-v14.fcsidx</code> pins the format byte for
+the mapping. <code>tests/fixtures/index-v15.fcsidx</code> pins the format byte for
 byte; regenerate it with <code>FCS_WRITE_GOLDEN=1 cargo test golden</code> after a
 deliberate format change (and bump the version).</li>
 </ol>

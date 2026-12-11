@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-dc41510b.js";
+            window.path_to_searchindex_js = "../searchindex-7232c3a0.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-cd9d5929.js"></script>
@@ -187,7 +187,7 @@
 <p>References are search-based, not compiler-based. While indexing, each file
 is parsed with tree-sitter, and the grammar’s tags query marks some names
 as references: call sites, type mentions, <code>new</code> expressions, base classes.
-Rust, Python, JavaScript and TypeScript files are parsed by fcs’s own
+Rust, Python, JavaScript, TypeScript and Go files are parsed by fcs’s own
 single-pass parsers instead,
 which record the same positions faster; a file they cannot read is parsed
 with tree-sitter.
@@ -348,6 +348,24 @@ annotations can hide or invent a few definitions.</p>
 </tbody>
 </table>
 </div>
+<p>Go files are read by fcs’s own parser, which reports what tree-sitter’s
+reports: on all 15,365 Go files of Kubernetes v1.31 the definitions are
+identical (names, lines, kinds, containers) and 99.995% of the references
+(1,919,860 of 1,919,961). The rest are places where tree-sitter itself
+misreads the code, and the native parser does not copy that:</p>
+<ul>
+<li>in a parameter list of ten or more names sharing one type
+(<code>func Syscall9(num, a1, …, a9 uintptr)</code>), tree-sitter reports the names
+as type mentions;</li>
+<li>in a double index such as <code>m.byKey[a.b][c.d] = v</code>, tree-sitter reports
+the fields as type mentions;</li>
+<li>a generic function used as a value, <code>f := build[*rsa.PrivateKey]</code>, or a
+parenthesized generic conversion <code>(*Stream[int, string])(nil)</code>: the
+native parser reports no type mentions there, tree-sitter does.</li>
+</ul>
+<p>As in tree-sitter, <code>pkg.Fn[T](a, b)</code> with a plain name <code>T</code> reads as an
+index, so neither <code>Fn</code> nor <code>T</code> is a reference; with one argument it reads
+as a conversion, and both are type mentions.</p>
 <h2 id="java-java"><a class="header" href="#java-java">Java (<code>.java</code>)</a></h2>
 <div class="table-wrapper">
 <table>
