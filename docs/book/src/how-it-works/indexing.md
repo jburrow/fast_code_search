@@ -31,7 +31,7 @@ flowchart TB
    cannot crash the process), transcoded if it is not UTF-8, and reduced
    to its set of lowercase trigrams. The mtime and size at read time are
    recorded for later staleness checks.
-3. **Symbols, in parallel.** Rust, Python, JavaScript and TypeScript
+3. **Symbols, in parallel.** Rust, Python, JavaScript, TypeScript and Go
    files go through fcs's own single-pass parsers. Any other file, and one
    of those files the
    parsers refuse (an unclosed string or bracket, or generics that run
@@ -40,7 +40,8 @@ flowchart TB
    generic calls and type mentions, TypeScript call sites) under a timeout
    and a panic guard. The ripgrep backtest workflow checks that the
    single-pass parsers find every definition tree-sitter finds on tokio,
-   Django, Express and Nest. Definitions become symbols; call sites and type mentions
+   Django, Express, Nest and Kubernetes (for Go: the same definitions,
+   kinds and containers included). Definitions become symbols; call sites and type mentions
    become references; import statements are collected.
 4. **Merge, under the write lock.** Files are registered, postings
    inserted (in parallel: the posting lists are split into 64 shards by

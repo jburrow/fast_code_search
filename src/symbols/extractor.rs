@@ -681,6 +681,10 @@ impl SymbolExtractor {
             {
                 return Ok(symbols);
             }
+        } else if self.extension == "go" {
+            if let Some((symbols, _, _)) = super::go_fast::extract_go_source(source, false) {
+                return Ok(symbols);
+            }
         }
         let language = match self.language {
             Some(lang) => lang,
@@ -1431,6 +1435,23 @@ impl SymbolExtractor {
                 return Ok(imports);
             }
         }
+        // Only Rust, Python and JavaScript/TypeScript imports are read.
+        if !matches!(
+            self.extension.as_str(),
+            "rs" | "py"
+                | "pyi"
+                | "pyw"
+                | "js"
+                | "jsx"
+                | "mjs"
+                | "cjs"
+                | "ts"
+                | "tsx"
+                | "mts"
+                | "cts"
+        ) {
+            return Ok(Vec::new());
+        }
         let language = match self.language {
             Some(lang) => lang,
             None => return Ok(Vec::new()),
@@ -1493,12 +1514,16 @@ impl SymbolExtractor {
             if let Some(res) = super::ts_fast::extract_ts_source(source, is_jsx, true) {
                 return Ok(res);
             }
+        } else if self.extension == "go" {
+            if let Some(res) = super::go_fast::extract_go_source(source, true) {
+                return Ok(res);
+            }
         }
         self.extract_all_with_refs_tree_sitter(source)
     }
 
     #[allow(clippy::type_complexity)]
-    pub(super) fn extract_all_with_refs_tree_sitter(
+    pub(crate) fn extract_all_with_refs_tree_sitter(
         &self,
         source: &str,
     ) -> Result<(Vec<Symbol>, Vec<ImportStatement>, Vec<SymbolRef>)> {

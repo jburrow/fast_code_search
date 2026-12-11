@@ -19,6 +19,13 @@ the upgrade; an index saved by this version cannot be read by 0.25.0.
   copies each table in one go instead of decoding it value by value.
   Loading takes about 12% fewer instructions and saving about 13%
   (tokio + Django).
+- **Go symbols much faster to index.** Go files now get symbols and
+  references from fcs's own Go parser instead of tree-sitter, which stays
+  as the fallback when the parser can't read a file. Indexing Kubernetes
+  (15,365 Go files) with symbols on takes about 1.1 s instead of 10.6 s.
+  Results match tree-sitter: every definition is the same and 99.995% of
+  references (the rest are places where tree-sitter misreads Go
+  generics). CI now compares the two parsers on Kubernetes.
 
 ## [0.25.0] - 2026-12-10
 

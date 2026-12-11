@@ -2,6 +2,7 @@
 mod corpus_parity;
 pub mod extractor;
 mod fast_walk;
+mod go_fast;
 mod js_fast;
 mod py_fast;
 mod python_locals;

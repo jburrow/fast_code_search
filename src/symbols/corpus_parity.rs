@@ -1,16 +1,17 @@
-//! The single-pass Rust, Python, JavaScript and TypeScript extractors
-//! (`rs_fast`, `py_fast`, `js_fast`, `ts_fast`) against the tree-sitter path
+//! The single-pass Rust, Python, JavaScript, TypeScript and Go extractors
+//! (`rs_fast`, `py_fast`, `js_fast`, `ts_fast`, `go_fast`) against the tree-sitter path
 //! they replace, over real code. Run by the ripgrep backtest workflow on its
 //! pinned corpora:
 //!
 //! ```bash
-//! FCS_PARITY_CORPUS=bench-corpus/tokio:bench-corpus/django:bench-corpus/express:bench-corpus/nest \
+//! FCS_PARITY_CORPUS=bench-corpus/tokio:bench-corpus/django:bench-corpus/express:bench-corpus/nest:bench-corpus/kubernetes \
 //!   cargo test --release --lib symbols::corpus_parity -- --ignored
 //! ```
 //!
 //! It fails when the fast path loses a definition that tree-sitter finds
 //! (same name and line), or when it stops early in a file, which is how a
-//! derailed parse shows (the rest of the file's symbols missing). Kinds,
+//! derailed parse shows (the rest of the file's symbols missing). For Go
+//! the definitions must be identical, kinds and containers included. Kinds,
 //! spans and references are allowed to differ: the known differences are
 //! listed in `docs/book/src/reference/reference-support.md`.
 
@@ -48,6 +49,7 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
                         | "mts"
                         | "cts"
                         | "tsx"
+                        | "go"
                 )
             )
         {
@@ -71,7 +73,10 @@ fn fast_extractors_lose_no_definitions() {
         walk(Path::new(root), &mut files);
     }
     files.sort();
-    assert!(!files.is_empty(), "no .rs/.py/.js/.ts files under {roots}");
+    assert!(
+        !files.is_empty(),
+        "no .rs/.py/.js/.ts/.go files under {roots}"
+    );
     let (mut fast, mut fallback) = (0usize, 0usize);
     let mut failures = Vec::new();
     for f in &files {
@@ -84,6 +89,7 @@ fn fast_extractors_lose_no_definitions() {
             "js" | "mjs" | "cjs" => super::js_fast::extract_js_source(&src, true),
             "ts" | "mts" | "cts" => super::ts_fast::extract_ts_source(&src, false, true),
             "tsx" => super::ts_fast::extract_ts_source(&src, true, true),
+            "go" => super::go_fast::extract_go_source(&src, true),
             _ => super::py_fast::extract_python_source(&src, true),
         };
         let Some((fast_syms, fast_imps, _)) = res else {
@@ -107,6 +113,24 @@ fn fast_extractors_lose_no_definitions() {
             .collect();
         if !lost.is_empty() {
             failures.push(format!("{display}: lost defs {lost:?}"));
+        }
+        if ext == "go" {
+            let full = |v: &[Symbol]| -> BTreeSet<(String, usize, String, Option<String>)> {
+                v.iter()
+                    .map(|s| {
+                        let kind = format!("{:?}", s.symbol_type);
+                        (s.name.clone(), s.line, kind, s.container.clone())
+                    })
+                    .collect()
+            };
+            let (want, have) = (full(&ts_syms), full(&fast_syms));
+            if want != have {
+                let extra: Vec<_> = have.difference(&want).take(3).collect();
+                let lost: Vec<_> = want.difference(&have).take(3).collect();
+                failures.push(format!(
+                    "{display}: Go defs differ: lost {lost:?} extra {extra:?}"
+                ));
+            }
         }
         if matches!(ext, "ts" | "mts" | "cts" | "tsx" | "js" | "mjs" | "cjs") {
             let have_imps: BTreeSet<&str> = fast_imps.iter().map(|i| i.path.as_str()).collect();
