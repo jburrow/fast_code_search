@@ -793,11 +793,30 @@ impl SearchEngine {
             let probe = crate::search::EligibilityProbe::new(
                 &config.discovery_config(config.paths.clone()),
             );
+            // With the same configuration, a file in a folder whose ignore
+            // files (and those above it) are unchanged since the last
+            // complete walk is as eligible as that walk found it: skip the
+            // check, which was about a third of a load (`dir_stamps`).
+            let unchanged = if config_compatible {
+                self.dir_stamps.as_ref().and_then(|stamps| {
+                    let roots: Vec<std::path::PathBuf> =
+                        config.paths.iter().map(std::path::PathBuf::from).collect();
+                    crate::search::dir_stamps::unchanged_ignore_dirs(stamps, &roots)
+                })
+            } else {
+                None
+            };
             let ineligible = file_statuses
                 .par_iter_mut()
                 .filter(|(_, status)| matches!(status, FileStatus::Valid))
                 .map(|(idx, status)| {
                     let meta = &persisted.files[*idx];
+                    if unchanged
+                        .as_ref()
+                        .is_some_and(|dirs| meta.path.parent().is_some_and(|d| dirs.contains(d)))
+                    {
+                        return 0;
+                    }
                     if config.is_file_excluded(&meta.path)
                         || !probe.is_eligible_path(&meta.path, Some(meta.size))
                     {
