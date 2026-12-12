@@ -3,8 +3,9 @@
 //! A branch layout is a base folder (main) and a branch root whose child
 //! folders each hold only the whole files that branch changed or added
 //! (see the book's "Branch folders" guide). proptest makes small layouts:
-//! a base, one to three branches that replace random base files and add
-//! new ones, and a stray file directly in the branch root (in no branch).
+//! a base, up to three branches that replace random base files and add
+//! new ones, and sometimes a stray file directly in the branch root (in no
+//! branch).
 //! For a random word and a random branch filter, fcs's hits must be the
 //! lines `rg -F -i` finds in exactly the files the guide says the filter
 //! covers:
@@ -77,7 +78,8 @@ struct Layout {
     base: BTreeMap<&'static str, String>,
     /// Branch name -> path inside the branch -> contents.
     branches: BTreeMap<&'static str, BTreeMap<&'static str, String>>,
-    stray: String,
+    /// A file directly in the branch root, in no branch (not always).
+    stray: Option<String>,
 }
 
 fn layout() -> impl Strategy<Value = Layout> {
@@ -93,9 +95,9 @@ fn layout() -> impl Strategy<Value = Layout> {
         prop::collection::btree_map(
             prop::sample::select(BRANCHES),
             branch,
-            1..BRANCHES.len() + 1,
+            0..BRANCHES.len() + 1,
         ),
-        body(),
+        prop::option::of(body()),
     )
         .prop_map(|(base, mut branches, stray)| {
             // An empty branch folder is not written to disk; keep one file.
@@ -200,7 +202,9 @@ fn covered(layout: &Layout, filter: &Filter) -> Option<BTreeSet<String>> {
                 return None;
             }
             out.extend(layout.base.keys().map(|p| base(p)));
-            out.insert("branches/stray.txt".into());
+            if layout.stray.is_some() {
+                out.insert("branches/stray.txt".into());
+            }
             for (b, files) in &layout.branches {
                 if !m.contains(b) {
                     out.extend(files.keys().map(|p| own(b, p)));
@@ -212,6 +216,8 @@ fn covered(layout: &Layout, filter: &Filter) -> Option<BTreeSet<String>> {
 }
 
 fn write(layout: &Layout, root: &Path) {
+    // The branch root exists even with no branch in it.
+    std::fs::create_dir_all(root.join("branches")).unwrap();
     let put = |rel: String, body: &str| {
         let p = root.join(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -225,7 +231,9 @@ fn write(layout: &Layout, root: &Path) {
             put(format!("branches/{b}/{p}"), body);
         }
     }
-    put("branches/stray.txt".into(), &layout.stray);
+    if let Some(stray) = &layout.stray {
+        put("branches/stray.txt".into(), stray);
+    }
 }
 
 /// `rg -F -i` over `files` (relative to `root`): (file, line) of each hit.
@@ -423,7 +431,9 @@ fn rewrite(root: &Path, old: &Layout, new: &Layout) {
                 m.insert(format!("branches/{b}/{p}"), body.clone());
             }
         }
-        m.insert("branches/stray.txt".into(), l.stray.clone());
+        if let Some(stray) = &l.stray {
+            m.insert("branches/stray.txt".into(), stray.clone());
+        }
         m
     };
     let (before, after) = (paths(old), paths(new));

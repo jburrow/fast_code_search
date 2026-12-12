@@ -431,6 +431,10 @@ mod tests {
             Some(call | attr)
         );
         assert_eq!(parse("size -kind:attribute").ref_kinds, Some(all & !attr));
+        // Naming a kind twice keeps it (found by mutation testing: an
+        // exclusive-or here would drop it).
+        assert_eq!(parse("size kind:call kind:call").ref_kinds, Some(call));
+        assert_eq!(parse("size kind:call,call").ref_kinds, Some(call));
         // An unknown kind, or none, leaves the token as text.
         assert_eq!(parse("size kind:nope").text, "size kind:nope");
         assert_eq!(parse("size kind:").text, "size kind:");
