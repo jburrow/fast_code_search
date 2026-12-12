@@ -781,6 +781,19 @@ impl IndexerConfig {
             ));
         }
 
+        // Settings that change which files a walk finds, so a restart must
+        // not trust folder stamps taken under the other value. Only named
+        // when not the default, so the fingerprint of a default config is
+        // what it always was.
+        if !self.respect_gitignore {
+            config_str.push_str("|gitignore:false");
+        }
+        if !self.extra_binary_extensions.is_empty() {
+            let mut exts = self.extra_binary_extensions.clone();
+            exts.sort();
+            config_str.push_str(&format!("|binary_exts:{:?}", exts));
+        }
+
         // Generate MD5 hash
         // FxHasher is a documented, deterministic algorithm (unlike
         // DefaultHasher), so the fingerprint is stable across runs and builds.
@@ -1803,6 +1816,27 @@ mod path_tests {
         assert!(symbols_schema_current(&fp), "{fp}");
         assert!(!symbols_schema_current("0123456789abcdef"));
         assert!(!symbols_schema_current("0123456789abcdef|sym1"));
+    }
+
+    #[test]
+    fn test_fingerprint_names_walk_settings_only_when_not_default() {
+        let default = IndexerConfig::default();
+        let no_ignore = IndexerConfig {
+            respect_gitignore: false,
+            ..IndexerConfig::default()
+        };
+        let binary = IndexerConfig {
+            extra_binary_extensions: vec!["dat".into()],
+            ..IndexerConfig::default()
+        };
+        let fps = [
+            default.fingerprint(),
+            no_ignore.fingerprint(),
+            binary.fingerprint(),
+        ];
+        assert_ne!(fps[0], fps[1]);
+        assert_ne!(fps[0], fps[2]);
+        assert_ne!(fps[1], fps[2]);
     }
 
     #[test]

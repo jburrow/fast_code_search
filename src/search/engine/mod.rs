@@ -3614,6 +3614,13 @@ impl SearchEngine {
         &self.ref_names
     }
 
+    /// Keep `stamps` (from a complete walk) to save with the index, as the
+    /// server's indexer does after its walk. For tools that walk with
+    /// [`crate::search::FileDiscoveryIterator::recording_stamps`] themselves.
+    pub fn set_dir_stamps(&mut self, stamps: Option<crate::index::DirStamps>) {
+        self.dir_stamps = stamps;
+    }
+
     /// Total number of recorded references across live files.
     /// How many indexed files each folder holds, for a restart's check of
     /// the saved folder stamps (`search::dir_stamps::plan_restart`).
