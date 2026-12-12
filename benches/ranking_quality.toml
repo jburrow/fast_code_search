@@ -138,3 +138,137 @@ q = "get_object_or_404"
 mode = "references"
 expect_file = "django/contrib/flatpages/views.py"
 why = "the one call site in shipped (non-test) code; the definition itself must not be listed as a reference"
+
+# --- added 2026-12-12 (test review): more definitions a reader looks up
+# by name, in every mode. Each answer is the one definition of that name
+# in the corpus, or `expect_file_any` lists the equally canonical ones.
+
+[[query]]
+q = "struct TcpListener"
+expect_file = "tokio/src/net/tcp/listener.rs"
+expect_line_contains = "pub struct TcpListener"
+why = "the definition, not the many uses in examples and tests"
+
+[[query]]
+q = "fn spawn_blocking"
+expect_file_any = ["tokio/src/task/blocking.rs", "tokio/src/runtime/handle.rs"]
+expect_line_contains = "pub fn spawn_blocking"
+why = "the public function or Handle's public method, not the runtime's internal helpers"
+
+[[query]]
+q = "struct Interval"
+expect_file = "tokio/src/time/interval.rs"
+expect_line_contains = "pub struct Interval"
+why = "the definition"
+
+[[query]]
+q = "struct Barrier"
+expect_file = "tokio/src/sync/barrier.rs"
+expect_line_contains = "pub struct Barrier"
+why = "the definition"
+
+[[query]]
+q = "struct RwLock"
+expect_file = "tokio/src/sync/rwlock.rs"
+expect_line_contains = "pub struct RwLock<T"
+why = "the definition, not loom's or the docs' mentions"
+
+[[query]]
+q = "class Paginator"
+expect_file = "django/core/paginator.py"
+expect_line_contains = "class Paginator"
+why = "the definition"
+
+[[query]]
+q = "class Signal"
+expect_file = "django/dispatch/dispatcher.py"
+expect_line_contains = "class Signal"
+why = "the definition"
+
+[[query]]
+q = "def reverse"
+expect_file = "django/urls/base.py"
+expect_line_contains = "def reverse("
+why = "the public URL reverse, not the many methods named reverse"
+known = "ranking has no signal that prefers a module-level function over methods of the same name: QuerySet.reverse and others come first and django.urls.reverse is not in the top 5 (2026-12-12)"
+
+[[query]]
+q = "class CsrfViewMiddleware"
+expect_file = "django/middleware/csrf.py"
+expect_line_contains = "class CsrfViewMiddleware"
+why = "the definition"
+
+[[query]]
+q = "def render_to_string"
+expect_file = "django/template/loader.py"
+expect_line_contains = "def render_to_string"
+why = "the public loader function"
+
+[[query]]
+q = "class ForeignKey"
+expect_file = "django/db/models/fields/related.py"
+expect_line_contains = "class ForeignKey("
+why = "the model field, not ForeignKeyDeferredAttribute and friends"
+
+[[query]]
+q = "class Q"
+expect_file = "django/db/models/query_utils.py"
+expect_line_contains = "class Q("
+why = "Q objects, not every class whose name starts with Q"
+
+[[query]]
+q = "TcpStream"
+mode = "symbols"
+expect_file = "tokio/src/net/tcp/stream.rs"
+expect_line_contains = "pub struct TcpStream"
+why = "the definition"
+
+[[query]]
+q = "Paginator"
+mode = "symbols"
+expect_file = "django/core/paginator.py"
+expect_line_contains = "class Paginator"
+why = "the definition, above AsyncPaginator and BasePaginator"
+
+[[query]]
+q = "CharField"
+mode = "symbols"
+expect_file_any = ["django/db/models/fields/__init__.py", "django/forms/fields.py"]
+expect_line_contains = "class CharField("
+why = "the model field and the form field are both CharField definitions"
+
+[[query]]
+q = "OnceCell"
+mode = "symbols"
+expect_file = "tokio/src/sync/once_cell.rs"
+expect_line_contains = "pub struct OnceCell"
+why = "the definition"
+
+[[query]]
+q = "WSGIHandler"
+mode = "symbols"
+expect_file = "django/core/handlers/wsgi.py"
+expect_line_contains = "class WSGIHandler"
+why = "the definition"
+
+[[query]]
+q = "AppConfig"
+mode = "symbols"
+expect_file = "django/apps/config.py"
+expect_line_contains = "class AppConfig"
+why = "the definition, above the many apps' own AppConfig subclasses"
+
+[[query]]
+q = "pub fn sleep_until\\("
+mode = "regex"
+expect_file = "tokio/src/time/sleep.rs"
+expect_line_contains = "pub fn sleep_until("
+why = "the definition"
+
+[[query]]
+q = "def get_or_create\\("
+mode = "regex"
+expect_file = "django/db/models/query.py"
+expect_line_contains = "def get_or_create("
+why = "QuerySet.get_or_create, the method the others delegate to"
+known = "ranks 2nd behind GenericRelatedObjectManager.get_or_create: nothing tells the ranking which of several same-name methods the others delegate to (2026-12-12)"

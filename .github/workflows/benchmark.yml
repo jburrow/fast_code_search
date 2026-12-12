@@ -104,7 +104,7 @@ jobs:
           cargo run --release --example ranking_quality -- \
             bench-corpus/tokio bench-corpus/django \
             --markdown ranking_quality.md --json ranking_quality.json \
-            --min-p1 0.90 --min-p5 0.95
+            --min-p1 0.90 --min-p5 0.95 --strict
           cat ranking_quality.md >> "$GITHUB_STEP_SUMMARY"
 
       # The same queries through ripgrep, ugrep and fcs on the same tree

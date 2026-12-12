@@ -139,6 +139,17 @@ jobs:
         env:
           SEED: ${{ github.event.inputs.seed || (github.event_name == 'pull_request' && '1' || github.run_id) }}
 
+      # Ranking quality on every pull request that changes the code, not only
+      # on main: does each labelled query still put its answer first? Per
+      # query (--strict), so a fix cannot hide a regression in an average.
+      # A query with `known` is reported and does not fail.
+      - name: Ranking quality (every labelled query)
+        run: |
+          cargo run --release --example ranking_quality -- \
+            bench-corpus/tokio bench-corpus/django --strict \
+            --markdown ranking_quality.md
+          cat ranking_quality.md >> "$GITHUB_STEP_SUMMARY"
+
       # Which files are indexed, against `rg --files`, on random trees of
       # ignore files (tests/discovery_oracle.rs).
       - name: Discovery against ripgrep

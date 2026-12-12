@@ -18,7 +18,13 @@ latency benchmark, so both measurements describe the same index.
 - **precision@1** — the share of queries whose first result is the expected one.
 - **precision@5** — the share whose expected result is in the top five.
 
-The CI gate is precision@1 ≥ 0.90 and precision@5 ≥ 0.95. The suite
+The CI gate is per query: every query must put its expected result
+first, unless it is marked `known` with the reason it misses (reported,
+not failing). It runs on every pull request that changes the code (in the
+ripgrep backtest workflow) and on every push to `main`, where the suite
+must also keep precision@1 ≥ 0.90 and precision@5 ≥ 0.95. Until December
+2026 only those averages were gated, and only on `main`, so two
+regressions could hide behind one fix. The suite
 deliberately favours the cases a scan tool gets wrong: a definition that
 has many mentions in docs and tests, a bare identifier whose definition
 should beat its uses, a short name (`Field`) with several unrelated
@@ -27,7 +33,10 @@ query where the definition itself must not appear.
 
 ## Current score
 
-tokio 1.45.0 + Django 5.2: **precision@1 1.00, precision@5 1.00** over 20 queries.
+tokio 1.45.0 + Django 5.2: **precision@1 0.95, precision@5 0.97** over 40 queries
+(measured 2026-12-12 at 969f2ae plus the test-review changes). Two queries miss on purpose
+and are marked `known` in the set: they record ranking weaknesses found when the suite grew
+from 20 to 40 queries (see below).
 
 | Query | Mode | Expected first | Why | Rank found |
 |---|---|---|---|---|
@@ -51,6 +60,26 @@ tokio 1.45.0 + Django 5.2: **precision@1 1.00, precision@5 1.00** over 20 querie
 | `pub fn sleep\(` | regex | `tokio/src/time/sleep.rs` | literal-accelerated regex | 1 |
 | `^class Form\(` | regex | `django/forms/forms.py` | anchored regex | 1 |
 | `get_object_or_404` | references | `django/contrib/flatpages/views.py` | the one call site in shipped (non-test) code; the definition itself must not be listed as a reference | 1 |
+| `struct TcpListener` | text | `tokio/src/net/tcp/listener.rs` | the definition, not the many uses in examples and tests | 1 |
+| `fn spawn_blocking` | text | `tokio/src/task/blocking.rs or tokio/src/runtime/handle.rs` | the public function or Handle's public method, not the runtime's internal helpers | 1 |
+| `struct Interval` | text | `tokio/src/time/interval.rs` | the definition | 1 |
+| `struct Barrier` | text | `tokio/src/sync/barrier.rs` | the definition | 1 |
+| `struct RwLock` | text | `tokio/src/sync/rwlock.rs` | the definition, not loom's or the docs' mentions | 1 |
+| `class Paginator` | text | `django/core/paginator.py` | the definition | 1 |
+| `class Signal` | text | `django/dispatch/dispatcher.py` | the definition | 1 |
+| `def reverse` | text | `django/urls/base.py` | the public URL reverse, not the many methods named reverse | miss |
+| `class CsrfViewMiddleware` | text | `django/middleware/csrf.py` | the definition | 1 |
+| `def render_to_string` | text | `django/template/loader.py` | the public loader function | 1 |
+| `class ForeignKey` | text | `django/db/models/fields/related.py` | the model field, not ForeignKeyDeferredAttribute and friends | 1 |
+| `class Q` | text | `django/db/models/query_utils.py` | Q objects, not every class whose name starts with Q | 1 |
+| `TcpStream` | symbols | `tokio/src/net/tcp/stream.rs` | the definition | 1 |
+| `Paginator` | symbols | `django/core/paginator.py` | the definition, above AsyncPaginator and BasePaginator | 1 |
+| `CharField` | symbols | `django/db/models/fields/__init__.py or django/forms/fields.py` | the model field and the form field are both CharField definitions | 1 |
+| `OnceCell` | symbols | `tokio/src/sync/once_cell.rs` | the definition | 1 |
+| `WSGIHandler` | symbols | `django/core/handlers/wsgi.py` | the definition | 1 |
+| `AppConfig` | symbols | `django/apps/config.py` | the definition, above the many apps' own AppConfig subclasses | 1 |
+| `pub fn sleep_until\(` | regex | `tokio/src/time/sleep.rs` | the definition | 1 |
+| `def get_or_create\(` | regex | `django/db/models/query.py` | QuerySet.get_or_create, the method the others delegate to | 2 |
 
 ## What it caught
 
@@ -81,6 +110,18 @@ ranking defect, not a missing feature, and each fix is in the changelog:
   and 0.95 on the CI runner, where a test's call to `get_object_or_404`
   came first. References now take the file's score (dependency boost,
   test-path penalty) and all ties break on the path.
+
+## Known weaknesses
+
+Found when the suite grew to 40 queries (2026-12-12) and kept in it as
+`known`, so they stay visible:
+
+- **A module-level function does not beat methods of the same name.**
+  `def reverse` finds `QuerySet.reverse` and other methods first;
+  `django.urls.reverse`, the one most readers mean, is not in the top 5.
+- **Among same-name methods, nothing marks the one the others delegate
+  to.** The regex `def get_or_create\(` puts
+  `GenericRelatedObjectManager.get_or_create` above `QuerySet.get_or_create`.
 
 ## Running it
 
