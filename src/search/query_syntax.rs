@@ -530,10 +530,8 @@ mod tests {
         assert_eq!(parse("x lang:c-sharp").text, "x lang:c-sharp");
         // An empty quoted argument is not a quoted argument.
         let q = parse(r#"x file:"""#);
-        assert!(
-            q.include_globs.iter().any(|g| g.contains(r#""""#)) || q.text.contains("file:"),
-            "{q:?}"
-        );
+        assert_eq!(q.text, "x", "{q:?}");
+        assert!(q.include_globs.iter().any(|g| g.contains(r#""""#)), "{q:?}");
         // Anything but a yes or a no is text.
         assert_eq!(parse("word:count x").text, "word:count x");
     }
