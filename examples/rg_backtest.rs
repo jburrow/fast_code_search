@@ -84,7 +84,8 @@ use fast_code_search::search::engine::{
 };
 use fast_code_search::search::regex_search::needs_multiline;
 use fast_code_search::search::{
-    parse_query, GraphDirection, GraphFilter, GraphScope, ParsedQuery, SearchEngine,
+    parse_query, regex_pattern_with_case, GraphDirection, GraphFilter, GraphScope, ParsedQuery,
+    SearchEngine,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
@@ -179,15 +180,38 @@ struct Query {
     #[serde(default)]
     rdeps: Vec<String>,
     /// Match case, as the API's `case` parameter sets it (overrides
-    /// `case:` in `q`). A text query only.
+    /// `case:` in `q`; for a regex, `false` adds `(?i)` as the API does).
     #[serde(default)]
     case: Option<bool>,
     /// Whole word, as the API's `word` parameter sets it. A text query only.
     #[serde(default)]
     word: Option<bool>,
+    /// What rg searches for, written by hand: required when `q` has
+    /// operators (`file:`, `case:`, `deps:` ...), so that what fcs's
+    /// parser strips is not also what the oracle is told to look for.
+    #[serde(default)]
+    rg_text: Option<String>,
+    /// rg matches case (no `-i`): what `case:yes` in `q` should mean.
+    #[serde(default)]
+    rg_case: bool,
+    /// rg `-w`: what `word:yes` in `q` should mean.
+    #[serde(default)]
+    rg_word: bool,
     /// Made up by `--generate`.
     #[serde(skip)]
     generated: bool,
+}
+
+/// Whether a text query has an operator token. Written apart from fcs's
+/// parser on purpose (see `rg_text`).
+fn has_operator(q: &str) -> bool {
+    const OPS: &[&str] = &[
+        "file:", "lang:", "case:", "word:", "deps:", "rdeps:", "branch:", "changed:", "kind:",
+    ];
+    q.split_whitespace().any(|t| {
+        OPS.iter()
+            .any(|op| t.trim_start_matches('-').starts_with(op))
+    })
 }
 
 impl Query {
@@ -298,7 +322,13 @@ fn run_ranked(
     let limits = limits.with_scope(q.scope(engine)?.map(std::sync::Arc::new));
     Ok(match q.mode.as_str() {
         "text" => engine.search_parsed(&q.parsed(), "", "", limits, rank)?,
-        "regex" => engine.search_regex_with_limits(&q.q, "", "", limits, rank)?,
+        "regex" => engine.search_regex_with_limits(
+            &regex_pattern_with_case(&q.q, q.case),
+            "",
+            "",
+            limits,
+            rank,
+        )?,
         other => bail!("unknown mode {other:?}"),
     })
 }
@@ -508,12 +538,19 @@ struct Outcome {
     note: String,
 }
 
-fn compare_regex(c: &Corpus, rg: &str, q: &Query, fcs: &Hits) -> Result<Outcome> {
+fn compare_regex(
+    c: &Corpus,
+    graph: &SearchEngine,
+    rg: &str,
+    q: &Query,
+    fcs: &Hits,
+) -> Result<Outcome> {
     let flags = RgFlags {
         multiline: needs_multiline(&q.q),
+        ignore_case: q.case == Some(false),
         ..Default::default()
     };
-    let expected = in_scope(c, q, rg_hits(c, rg, &q.q, flags, &q.globs)?)?;
+    let expected = in_scope(graph, q, rg_hits(c, rg, &q.q, flags, &q.globs)?)?;
     let (e, f) = (flatten(&expected), flatten(fcs));
     Ok(Outcome {
         missing: e.difference(&f).cloned().collect(),
@@ -527,7 +564,13 @@ fn compare_regex(c: &Corpus, rg: &str, q: &Query, fcs: &Hits) -> Result<Outcome>
     })
 }
 
-fn compare_text(c: &Corpus, rg: &str, q: &Query, fcs: &Hits) -> Result<Outcome> {
+fn compare_text(
+    c: &Corpus,
+    graph: &SearchEngine,
+    rg: &str,
+    q: &Query,
+    fcs: &Hits,
+) -> Result<Outcome> {
     let parsed = q.parsed();
     if (!parsed.include_globs.is_empty()
         || !parsed.lang_globs.is_empty()
@@ -536,13 +579,33 @@ fn compare_text(c: &Corpus, rg: &str, q: &Query, fcs: &Hits) -> Result<Outcome> 
     {
         bail!("query {:?} uses file:/lang: but gives no rg `globs`", q.q);
     }
-    let flags = RgFlags {
-        fixed: true,
-        ignore_case: !parsed.options.case_sensitive,
-        word: parsed.options.whole_word,
-        multiline: false,
+    // With operators in the query, rg's text and flags come from the query
+    // set, not from fcs's parser: a parser that kept or dropped the wrong
+    // token would otherwise tell the oracle the same thing.
+    let (text, flags) = match &q.rg_text {
+        Some(text) => (
+            text.clone(),
+            RgFlags {
+                fixed: true,
+                ignore_case: !q.case.unwrap_or(q.rg_case),
+                word: q.word.unwrap_or(q.rg_word),
+                multiline: false,
+            },
+        ),
+        None if has_operator(&q.q) && !q.generated => {
+            bail!("query {:?} has operators but gives no `rg_text`", q.q)
+        }
+        None => (
+            parsed.text.clone(),
+            RgFlags {
+                fixed: true,
+                ignore_case: !parsed.options.case_sensitive,
+                word: parsed.options.whole_word,
+                multiline: false,
+            },
+        ),
     };
-    if parsed.text.trim().is_empty() {
+    if text.trim().is_empty() {
         let f = flatten(fcs);
         return Ok(Outcome {
             expected: Hits::new(),
@@ -551,7 +614,7 @@ fn compare_text(c: &Corpus, rg: &str, q: &Query, fcs: &Hits) -> Result<Outcome> 
             note: "no text: fcs should return nothing".into(),
         });
     }
-    let expected = in_scope(c, q, rg_hits(c, rg, &parsed.text, flags, &q.globs)?)?;
+    let expected = in_scope(graph, q, rg_hits(c, rg, &text, flags, &q.globs)?)?;
     let (e, f) = (flatten(&expected), flatten(fcs));
     Ok(Outcome {
         missing: e.difference(&f).cloned().collect(),
@@ -562,16 +625,18 @@ fn compare_text(c: &Corpus, rg: &str, q: &Query, fcs: &Hits) -> Result<Outcome> 
 }
 
 /// rg's hits limited to the query's graph scope (all of them when it has
-/// none): the same as running rg over the scope's files.
-fn in_scope(c: &Corpus, q: &Query, mut hits: Hits) -> Result<Hits> {
-    let Some(scope) = q.scope(&c.engine)? else {
+/// none): the same as running rg over the scope's files. The scope comes
+/// from `graph`, an index built in one go: after a reload or the watcher,
+/// the graph under test would otherwise also decide what rg is held to.
+fn in_scope(graph: &SearchEngine, q: &Query, mut hits: Hits) -> Result<Hits> {
+    let Some(scope) = q.scope(graph)? else {
         return Ok(hits);
     };
     let mut allowed = std::collections::HashSet::new();
-    for id in 0..c.engine.file_store.len() as u32 {
+    for id in 0..graph.file_store.len() as u32 {
         if scope.allows(id) {
-            if let Some(f) = c.engine.file_store.get(id) {
-                allowed.insert(c.engine.make_display_path(&f.path));
+            if let Some(f) = graph.file_store.get(id) {
+                allowed.insert(graph.make_display_path(&f.path));
             }
         }
     }
@@ -617,6 +682,31 @@ fn main() -> Result<()> {
     let invariants = corpus.engine.check_invariants();
     anyhow::ensure!(invariants.is_clean(), "{invariants}");
 
+    // The graph that decides a `deps:`/`rdeps:` query's scope for rg: an
+    // index built in one go, also when the index under test was reloaded
+    // or filled by the watcher.
+    let scoped = |q: &Query| {
+        !q.deps.is_empty()
+            || !q.rdeps.is_empty()
+            || (q.mode == "text" && !q.parsed().graph.is_empty())
+    };
+    let fresh = if !matches!(args.history, History::Build) && set.query.iter().any(scoped) {
+        Some(Corpus::build_with(
+            &fast_code_search::config::IndexerConfig {
+                paths: roots
+                    .iter()
+                    .map(|r| r.to_string_lossy().into_owned())
+                    .collect(),
+                ..Default::default()
+            },
+            History::Build,
+            args.seed,
+        )?)
+    } else {
+        None
+    };
+    let graph = &fresh.as_ref().unwrap_or(&corpus).engine;
+
     let mut queries = set.query.clone();
     if args.generate > 0 {
         let made: Vec<Query> = generate(&corpus, args.generate, args.seed)
@@ -631,6 +721,9 @@ fn main() -> Result<()> {
                 word: t.word,
                 deps: Vec::new(),
                 rdeps: Vec::new(),
+                rg_text: None,
+                rg_case: false,
+                rg_word: false,
                 generated: true,
             })
             .collect();
@@ -650,6 +743,9 @@ fn main() -> Result<()> {
                 word: None,
                 deps: Vec::new(),
                 rdeps: Vec::new(),
+                rg_text: None,
+                rg_case: false,
+                rg_word: false,
                 generated: true,
             })
             .collect();
@@ -670,8 +766,8 @@ fn main() -> Result<()> {
         }
         let (fcs, filename_hits) = fcs_hits(&corpus.engine, q)?;
         let out = match q.mode.as_str() {
-            "regex" => compare_regex(&corpus, &args.rg, q, &fcs)?,
-            _ => compare_text(&corpus, &args.rg, q, &fcs)?,
+            "regex" => compare_regex(&corpus, graph, &args.rg, q, &fcs)?,
+            _ => compare_text(&corpus, graph, &args.rg, q, &fcs)?,
         };
         // Generated queries check the line sets only.
         let paging = if q.generated {

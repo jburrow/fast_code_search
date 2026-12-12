@@ -496,7 +496,7 @@ every place in the same PR, and say in the PR which you updated:
 | Fact | Where it appears |
 |---|---|
 | Benchmark numbers (build, memory, query p50/p95, scan-tool comparison) | Rendered, not typed: `scripts/docs/bench-tables.py` fills the `<!-- bench:... -->` blocks in `README.md`, `docs/book/src/benchmarks/latest.md`, `docs/book/src/benchmarks/comparison.md` and `docs/site/index.html` from `docs/bench/published.json`; the Lint job fails when a block is stale. Prose outside the blocks must not repeat a measured number |
-| Number of backtest queries | `README.md`, `docs/book/src/benchmarks/methodology.md` (count `[[query]]` in `benches/rg_backtest.toml`) |
+| Number of backtest queries | `README.md`, `docs/book/src/benchmarks/methodology.md`, `docs/book/src/benchmarks/correctness.md` (count `[[query]]` in `benches/rg_backtest.toml`) |
 | Search limits and defaults | `docs/book/src/benchmarks/search-limits.md`, `docs/book/src/reference/config-template.md`, the server's `--init` template |
 | Divergences from grep, ripgrep and git grep | `docs/book/src/reference/matching.md` |
 | Released version | `Cargo.toml`, `Cargo.lock`, `CHANGELOG.md`, `docs/book/src/start/install.md` |

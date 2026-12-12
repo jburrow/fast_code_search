@@ -49,6 +49,19 @@ jobs:
       - name: Build
         run: cargo build --verbose
 
+      # tests/search_properties.rs and tests/discovery_oracle.rs compare with
+      # ripgrep and skip without it; FCS_REQUIRE_RG below turns a missing rg
+      # into a failure, so they run on every OS instead of passing silently.
+      - name: Install ripgrep
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Linux) sudo apt-get update -q && sudo apt-get install -y -q ripgrep ;;
+            macOS) brew install ripgrep ;;
+            Windows) choco install ripgrep -y --no-progress ;;
+          esac
+          rg --version | head -1
+
       # Failed test names, panics and crashes are echoed as workflow
       # annotations so they show up in the checks API and the PR without
       # opening the (login-only) log. If nothing matched (e.g. a test binary
@@ -65,6 +78,8 @@ jobs:
             bash .github/scripts/annotate-test-log.sh test.log
           fi
           exit "$status"
+        env:
+          FCS_REQUIRE_RG: "1"
 
       # Fault points (src/faults.rs) are compiled in only with this feature:
       # failed reads and panics injected into the indexer and watcher.

@@ -9,7 +9,12 @@
 #
 # Fields: q (what a user types), mode (text | regex, default text), globs
 # (rg -g equivalents of file:/lang:, relative to each tree), known (an
-# accepted difference and why), why (what the query exercises).
+# accepted difference and why), why (what the query exercises), case /
+# word (the API's parameters; for a regex, case = false adds (?i)), deps /
+# rdeps (the API's graph parameters). A text query with operators must say
+# what rg searches for by hand: rg_text, and rg_case / rg_word for what
+# case:yes / word:yes should mean, so that fcs's own query parser never
+# tells the oracle what to look for.
 
 description = "tokio 1.45.0 + Django 5.2 + edge cases"
 
@@ -121,47 +126,76 @@ q = "\"use strict\""
 
 [[query]]
 q = "case:yes Runtime"
+rg_text = "Runtime"
+rg_case = true
 
 [[query]]
 q = "case:yes runtime"
+rg_text = "runtime"
+rg_case = true
 
 [[query]]
 q = "case:yes FOO"
+rg_text = "FOO"
+rg_case = true
 
 [[query]]
 q = "word:yes foo"
+rg_text = "foo"
+rg_word = true
 why = "foo_bar and food must not match; foo.bar and (foo) must"
 
 [[query]]
 q = "word:yes spawn"
+rg_text = "spawn"
+rg_word = true
 
 [[query]]
 q = "word:yes case:yes Foo"
+rg_text = "Foo"
+rg_case = true
+rg_word = true
 
 [[query]]
 q = "word:yes self"
+rg_text = "self"
+rg_word = true
 
 [[query]]
 q = "case:yes word:yes Ok"
+rg_text = "Ok"
+rg_case = true
+rg_word = true
 
 [[query]]
 q = "word:yes case:yes }}"
+rg_text = "}}"
+rg_case = true
+rg_word = true
 why = "found by --generate: in `field}}}` the first `}}` touches `d`; the next one starts one byte on, not after it"
 
 [[query]]
 q = "word:yes »»"
+rg_text = "»»"
+rg_word = true
 why = "the same overlap on the Unicode case-folding path"
 
 [[query]]
 q = "word:yes .\""
+rg_text = ".\""
+rg_word = true
 why = "found by --generate: a combining mark (the Malayalam virama) is a word character in \\w, so `.` after it is not a word start"
 
 [[query]]
 q = "word:yes टेम"
+rg_text = "टेम"
+rg_word = true
 why = "found by --generate: a Devanagari virama before the match is a word character"
 
 [[query]]
 q = "word:yes t\""
+rg_text = "t\""
+rg_word = true
 why = "found by --generate: a decomposed accent before `t` is a word character"
 
 # ---------------------------------------------------------------- Unicode
@@ -218,23 +252,28 @@ why = "the Greek symbol ϐ folds to β"
 
 [[query]]
 q = "needle file:src/"
+rg_text = "needle"
 globs = ["**/src/**"]
 
 [[query]]
 q = "needle -file:test"
+rg_text = "needle"
 globs = ["!*test*", "!**/*test*/**"]
 why = "bare word: any component below the tree root containing `test`"
 
 [[query]]
 q = "Runtime lang:rust"
+rg_text = "Runtime"
 globs = ["*.rs"]
 
 [[query]]
 q = "QuerySet lang:py -file:tests/"
+rg_text = "QuerySet"
 globs = ["*.{py,pyi,pyw}", "!**/tests/**", "!tests/**"]
 
 [[query]]
 q = "needle file:*.txt"
+rg_text = "needle"
 globs = ["*.txt"]
 
 [[query]]
@@ -243,11 +282,13 @@ why = "quotes are text, and `\"file:\"` is not an operator"
 
 [[query]]
 q = "file:notanoperator"
+rg_text = ""
 globs = ["*notanoperator*", "**/*notanoperator*/**"]
 why = "a file: filter with nothing to search: fcs returns nothing"
 
 [[query]]
 q = "needle file:src/ lang:rust"
+rg_text = "needle"
 globs = ["**/src/**/*.rs"]
 why = "file: and lang: both apply (they used to widen each other)"
 
@@ -256,18 +297,22 @@ why = "file: and lang: both apply (they used to widen each other)"
 
 [[query]]
 q = "QuerySet rdeps:django/db/models/query.py"
+rg_text = "QuerySet"
 why = "the module and the files importing it directly (through django.db.models' __init__)"
 
 [[query]]
 q = "QuerySet deps:django/db/models/query.py:2"
+rg_text = "QuerySet"
 why = "what the module imports, two hops deep"
 
 [[query]]
 q = "spawn_blocking rdeps:tokio/src/runtime/blocking/pool.rs:*"
+rg_text = "spawn_blocking"
 why = "Rust: everything that reaches the blocking pool, through mod.rs re-exports"
 
 [[query]]
 q = "spawn_blocking -rdeps:tokio/src/runtime/blocking/pool.rs lang:rust"
+rg_text = "spawn_blocking"
 globs = ["*.rs"]
 why = "a negated scope ANDed with a language"
 
@@ -433,6 +478,63 @@ why = "matches the empty string: every line once, none past the end"
 q = "(?m)^\\s*$"
 mode = "regex"
 
+# MATCH CASE off on a regex (the API's case=false, which adds (?i)), held to
+# rg -i. Upper-case patterns, so a regex that ignored the flag finds less.
+
+[[query]]
+q = "JOINHANDLE<"
+mode = "regex"
+case = false
+why = "case=false regex: a literal with upper-case letters (rg -i)"
+
+[[query]]
+q = "^\\s*CLASS\\s+QUERYSET\\b"
+mode = "regex"
+case = false
+why = "case=false regex: anchors and classes around upper-case words"
+
+[[query]]
+q = "fn\\s+SPAWN_\\w+"
+mode = "regex"
+case = false
+why = "case=false regex: the trigram prefilter must fold the literal part"
+
+[[query]]
+q = "ΟΔΟΣ|odos"
+mode = "regex"
+case = false
+why = "case=false regex: Greek capitals and sigma under (?i)"
+
+[[query]]
+q = "Runtime"
+mode = "regex"
+case = true
+why = "case=true regex is the default: unchanged pattern"
+
+# --------------------------------------------------------------- encodings
+# tests/fixtures/backtest/encodings: a Latin-1 file and UTF-16 with a byte
+# order mark (docs: matching.md, "Non-UTF-8 files are converted"). A NUL
+# past the first 8 KB is left out: rg drops every match in the buffer that
+# holds the NUL, so the file would make broad regexes differ for a reason
+# matching.md already documents.
+
+[[query]]
+q = "latinprobe"
+why = "ASCII text in a Latin-1 file: fcs converts the file to UTF-8, rg matches the raw bytes; the lines are the same"
+
+[[query]]
+q = "naïveprobe"
+known = "fcs converts Latin-1 to UTF-8 so ï matches; rg matches raw bytes, where ï is one byte (0xEF) and the UTF-8 query does not match (documented in matching.md)"
+why = "non-ASCII text in a Latin-1 file"
+
+[[query]]
+q = "utf16probe"
+why = "UTF-16 with a byte order mark: both fcs and rg convert it"
+
+[[query]]
+q = "déjà"
+why = "non-ASCII text in a UTF-16 file"
+
 # ------------------------------------------------------------ Greek sigma
 
 [[query]]
@@ -445,6 +547,8 @@ why = "word-final capital sigma lowercases to ς"
 
 [[query]]
 q = "case:yes ΟΣΑ"
+rg_text = "ΟΣΑ"
+rg_case = true
 
 [[query]]
 q = "(?i)ΟΣ"
@@ -462,6 +566,8 @@ mode = "regex"
 
 [[query]]
 q = "case:yes x"
+rg_text = "x"
+rg_case = true
 why = "rg #128: one-byte term, last byte of a file with no newline, vertical tabs are not line breaks"
 
 [[query]]
