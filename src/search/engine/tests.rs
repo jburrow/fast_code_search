@@ -3473,6 +3473,21 @@ fn path_regex_ranks_name_hits_first() {
     assert_eq!(names[0], "repo/tests/web_api_tests.rs", "{names:?}");
 }
 
+/// A limit equal to the number of matches lists them all.
+#[test]
+fn path_search_limit_equal_to_the_matches() {
+    let (_t, engine) = path_search_engine();
+    let all = engine
+        .search_paths(PathQuery::Regex("web"), "", "", 10, None, None)
+        .unwrap();
+    let n = all.matches.len();
+    assert!(n > 1);
+    let exact = engine
+        .search_paths(PathQuery::Regex("web"), "", "", n, None, None)
+        .unwrap();
+    assert_eq!((exact.matches.len(), exact.total), (n, n));
+}
+
 /// A deadline that has not passed changes nothing (found by mutation
 /// testing: no test searched paths with a deadline, which every server
 /// request has).

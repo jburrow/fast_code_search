@@ -487,6 +487,12 @@ mod tests {
             "{:?}",
             q.include_globs
         );
+        // `lang:js` covers every JavaScript extension.
+        for js in ["js", "javascript"] {
+            let globs = parse(&format!("x lang:{js}")).lang_globs;
+            assert!(globs.contains(&"**/*.mjs".to_string()), "{globs:?}");
+            assert!(globs.contains(&"**/*.jsx".to_string()), "{globs:?}");
+        }
         // An empty quoted argument is not a quoted argument.
         let q = parse(r#"x file:"""#);
         assert!(
