@@ -342,7 +342,7 @@ fn compare(
         .filter(|m| m.line_number > 0)
         .map(|m| (m.file_path.replace('\\', "/"), m.line_number))
         .collect();
-    let want = rg_hits(&root, &files, word);
+    let want = rg_hits(root, &files, word);
     if got != want {
         let missing: Vec<_> = want.difference(&got).take(10).collect();
         let extra: Vec<_> = got.difference(&want).take(10).collect();
