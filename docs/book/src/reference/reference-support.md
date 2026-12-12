@@ -29,6 +29,15 @@ and `kind:` filters on it (see
 If fcs misses a form listed as found, that is a bug; if it misses one
 listed as not found, that is a known gap.
 
+**Files with no symbols or references at all.** A file with a line over
+100 KB (minified bundles such as `select2.full.min.js`, generated code) or
+brackets nested more than 500 deep is indexed for text and regex search,
+but not parsed: it has no definitions, references or imports, so symbol
+search, references and the dependency graph do not see it. Parsers can
+crash or take minutes on such files. The symbol search check in CI
+(`src/symbols/search_parity.rs`) leaves these files out for the same
+reason.
+
 ## At a glance
 
 | Language | Calls | Method calls | Type mentions | `new` / constructors | Base classes | Not found (main gaps) |
@@ -250,6 +259,38 @@ cargo run --release --example ref_oracle -- --oracle flask.json --drop-kind attr
 
 The report groups misses and extras by the syntax around the name, which
 says which row of the Python table each one is.
+
+### TypeScript, against the TypeScript compiler
+
+`src/check/oracle/ts_refs.mjs` asks the TypeScript compiler's type checker
+(TypeScript 5.9, pinned in `scripts/graph-oracle/`) what every identifier
+in a repository resolves to, with the repository's `tsconfig.json`. A use
+counts when it resolves to a function, class, method or function-valued
+`const` defined in the repository, other than the definition itself and
+import or export clauses. `examples/ref_oracle.rs` compares fcs with it as
+for Python.
+
+| Repository | Found | Precision |
+|---|---|---|
+| nestjs/nest v11.1.0 (`packages/`) | 77.7% | 88.2% |
+
+Most misses are the gaps in the table above: base classes
+(`extends HttpException`), functions and classes passed as values
+(`validateEach(.., isFilterValid)`, `pipes: [ParseIntPipe]`), the class in
+`Logger.staticInstanceRef`, and type arguments (`Type<HttpException>`).
+Most extras are method calls on other objects with the same name
+(`res.end()`).
+
+CI runs it on Nest (`.github/workflows/ref-oracle.yml`) against
+`benches/refs/nest.toml`, which lists every accepted miss and extra by
+position: a change that closes one gap and opens another fails too, and a
+fixed gap has to be removed from the list.
+
+```sh
+(cd scripts/graph-oracle && npm ci && node ../../src/check/oracle/ts_refs.mjs ../../bench-corpus/nest) > nest.json
+cargo run --release --example ref_oracle -- --oracle nest.json \
+    --root bench-corpus/nest --known benches/refs/nest.toml
+```
 
 ### Other languages
 

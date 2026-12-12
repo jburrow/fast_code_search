@@ -599,13 +599,16 @@ fn lex_rust(source: &str, out: &mut Vec<Tok>) -> Option<()> {
     Some(())
 }
 
-/// `default` and `union` are keywords only in one position each
-/// (`default fn` in a specialising impl, `union Name { .. }`). Everywhere
-/// else they are ordinary names: `fn default()` in every `impl Default`,
-/// `X::default()`, `fn union(..)`. Lexed as keywords there, those methods
-/// and the calls to them were lost from the index.
+/// `default`, `union` and `macro_rules` are keywords only in one position
+/// each (`default fn` in a specialising impl, `union Name { .. }`,
+/// `macro_rules! name`). Everywhere else they are ordinary names:
+/// `fn default()` in every `impl Default`, `X::default()`, `fn union(..)`,
+/// `fn macro_rules(..)`. Lexed as keywords there, those functions and the
+/// calls to them were lost from the index. Walked backwards, so that in
+/// `union union<'u>` the second `union` is already a name when the first
+/// is decided.
 fn demote_contextual_keywords(toks: &mut [Tok]) {
-    for i in 0..toks.len() {
+    for i in (0..toks.len()).rev() {
         let next = toks.get(i + 1).map(|t| t.kind);
         let keyword = match toks[i].kind {
             TokKind::Kw(RsKw::Default) => matches!(
@@ -621,6 +624,7 @@ fn demote_contextual_keywords(toks: &mut [Tok]) {
                 ))
             ),
             TokKind::Kw(RsKw::Union) => matches!(next, Some(TokKind::Ident)),
+            TokKind::Kw(RsKw::MacroRules) => matches!(next, Some(TokKind::Bang)),
             _ => continue,
         };
         if !keyword {
@@ -1162,7 +1166,21 @@ impl<'a> RsExtractor<'a> {
                 TokKind::Kw(RsKw::Type) => self.parse_type_alias(),
                 TokKind::Kw(RsKw::Const) => {
                     let next = self.peek_at(1).kind;
-                    if matches!(next, TokKind::Kw(RsKw::Fn | RsKw::Unsafe | RsKw::Extern)) {
+                    // `*const T` is a raw pointer type (`x as *const T`,
+                    // `let p: *const T`), not a `const` item: without this,
+                    // every cast to a raw pointer defined a constant named
+                    // after the pointee (found by the two-way parity check).
+                    // `&raw const x` (a raw borrow) is not one either.
+                    let prev = |back: usize| {
+                        self.pos
+                            .checked_sub(back)
+                            .map_or("", |i| self.toks[i].text(self.src))
+                    };
+                    let raw_pointer = prev(1) == "*" || (prev(1) == "raw" && prev(2) == "&");
+                    if raw_pointer {
+                        self.item_start = None;
+                        self.advance();
+                    } else if matches!(next, TokKind::Kw(RsKw::Fn | RsKw::Unsafe | RsKw::Extern)) {
                         self.note_item_start(t);
                         self.advance();
                     } else if next == TokKind::Ident {
@@ -2060,6 +2078,37 @@ pub(super) fn extract_rust_source(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A cast to a raw pointer is not a `const` item (tokio had 30 such
+    /// phantom constants, among them `Notify` and `Inner`).
+    #[test]
+    fn raw_pointer_types_define_nothing() {
+        let src = "pub const REAL: u8 = 1;\n\
+                   unsafe fn f(p: *const ()) -> u16 {\n\
+                       let q: *const u8 = p as *const u8;\n\
+                       let _ = &raw const REAL;\n\
+                       core::ptr::read(q as *const u16)\n\
+                   }\n";
+        let (syms, _, _) = extract_rust_source(src, true).expect("fast path");
+        let names: Vec<&str> = syms.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["REAL", "f"], "{syms:?}");
+    }
+
+    #[test]
+    fn contextual_keywords_as_function_names() {
+        let src = "fn macro_rules(p: u8) {}\n\
+                   macro_rules! m { () => {} }\n\
+                   fn union() {\n\
+                       union union<'u> { a: &'u u8 }\n\
+                   }\n";
+        let (syms, _, _) = extract_rust_source(src, true).expect("fast path");
+        let got: Vec<(&str, usize)> = syms.iter().map(|s| (s.name.as_str(), s.line)).collect();
+        assert_eq!(
+            got,
+            [("macro_rules", 0), ("m", 1), ("union", 2), ("union", 3)],
+            "{syms:?}"
+        );
+    }
 
     #[test]
     fn test_rs_fast_parity_with_tree_sitter() {

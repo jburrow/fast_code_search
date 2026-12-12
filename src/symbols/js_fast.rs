@@ -1389,7 +1389,17 @@ pub(super) fn extract_js_source(
                         if i > 0 && is_prop_name(toks[i - 1].kind) {
                             let lhs = toks[i - 1];
                             let is_member = i >= 2 && toks[i - 2].kind == TokKind::Dot;
-                            if is_member || is_ident_like(lhs.kind) {
+                            // `x = function x() {}`: the named function records
+                            // itself; recording `x` here too made a duplicate
+                            // that sat inside itself (`init.init`).
+                            let mut f = i + 1;
+                            if f < n && toks[f].kind == TokKind::Kw(JsKw::Async) {
+                                f += 1;
+                            }
+                            let same_named_fn = f + 1 < n
+                                && toks[f].kind == TokKind::Kw(JsKw::Function)
+                                && toks[f + 1].text(source) == lhs.text(source);
+                            if (is_member || is_ident_like(lhs.kind)) && !same_named_fn {
                                 if let Some(end_idx) = match_fn_or_arrow(&toks, &close_of, i + 1) {
                                     let decl_start = if i >= 2
                                         && matches!(
@@ -1583,6 +1593,28 @@ pub(super) fn extract_js_source(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `x = function x() {}` is one definition, not two nested in each
+    /// other (Express's `app.init = function init()` showed as `init.init`).
+    #[test]
+    fn same_named_function_expression_is_one_definition() {
+        let src = "app.init = function init() {\n  return 1;\n};\nvar isWindow = function isWindow(o) { return o; };\nvar other = function inner() {};\n";
+        let (syms, _, _) = extract_js_source(src, true).expect("fast path");
+        let got: Vec<(&str, Option<&str>)> = syms
+            .iter()
+            .map(|s| (s.name.as_str(), s.container.as_deref()))
+            .collect();
+        assert_eq!(
+            got.iter().filter(|(n, _)| *n == "init").count(),
+            1,
+            "{got:?}"
+        );
+        assert!(
+            got.contains(&("init", None)) && got.contains(&("isWindow", None)),
+            "{got:?}"
+        );
+        assert!(got.iter().any(|(n, _)| *n == "other"), "{got:?}");
+    }
     use crate::symbols::SymbolExtractor;
     use std::path::Path;
 

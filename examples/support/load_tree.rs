@@ -33,6 +33,17 @@ pub const MIXED: &[(bool, &str)] = &[
     (false, "helpers.default_cobalt"),
 ];
 
+/// Symbol and reference searches for the same load: (references, name).
+/// `task_17_amber` is one definition, `default_cobalt` one per folder,
+/// `task_12` a prefix many definitions share, and `default_amber` is called
+/// from a tenth of the files.
+pub const SYMBOL_QUERIES: &[(bool, &str)] = &[
+    (false, "task_17_amber"),
+    (false, "default_cobalt"),
+    (false, "task_12"),
+    (true, "default_amber"),
+];
+
 /// Names this generator's output. Change it whenever `script`, `path_of`
 /// or `size_of` produce something different, so existing trees are
 /// regenerated rather than mixed with the new output.

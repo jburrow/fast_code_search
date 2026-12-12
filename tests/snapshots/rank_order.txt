@@ -1017,7 +1017,7 @@ snap/fixtures/file_hits/user2.ts:1
 snap/fixtures/file_hits/user3.ts:1
 snap/fixtures/mined/scattered.txt:1
 
-## Regex "\\d{3,}": 978
+## Regex "\\d{3,}": 979
 snap/py/gen/p1/p4/m0.py:11
 snap/py/gen/p1/p4/m0.py:18
 snap/py/gen/p1/p4/m0.py:12

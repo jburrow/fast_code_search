@@ -431,6 +431,10 @@ mod tests {
             Some(call | attr)
         );
         assert_eq!(parse("size -kind:attribute").ref_kinds, Some(all & !attr));
+        // Naming a kind twice keeps it (found by mutation testing: an
+        // exclusive-or here would drop it).
+        assert_eq!(parse("size kind:call kind:call").ref_kinds, Some(call));
+        assert_eq!(parse("size kind:call,call").ref_kinds, Some(call));
         // An unknown kind, or none, leaves the token as text.
         assert_eq!(parse("size kind:nope").text, "size kind:nope");
         assert_eq!(parse("size kind:").text, "size kind:");
@@ -463,6 +467,73 @@ mod tests {
         // Operators between pieces of text join them with one space.
         assert_eq!(parse("fn  file:src/  main").text, "fn main");
         assert_eq!(parse("case:yes fn main").text, "fn main");
+        // `no` turns an option off, also after a `yes` (found by mutation
+        // testing: nothing checked the "no" spellings).
+        let q = parse("case:yes word:on case:no word:off fn");
+        assert_eq!(q.text, "fn");
+        assert!(!q.options.case_sensitive && !q.options.whole_word);
+        for no in ["no", "n", "false", "0", "off", "NO"] {
+            let q = parse(&format!("case:yes case:{no} x"));
+            assert!(!q.options.case_sensitive, "case:{no}");
+            assert_eq!(q.text, "x");
+        }
+        // A quote that does not close before whitespace is an ordinary
+        // character of the argument.
+        let q = parse(r#"x file:"a"b"#);
+        assert_eq!(q.text, "x");
+        assert_eq!(q.include_globs.len(), 1);
+        assert!(
+            q.include_globs[0].contains(r#""a"b"#),
+            "{:?}",
+            q.include_globs
+        );
+        // Every language name in query-syntax.md ("Language names") picks
+        // exactly its extensions (found by mutation testing: only `rs` and
+        // `py` were checked).
+        let table: &[(&[&str], &str)] = &[
+            (&["rs", "rust"], "rs"),
+            (&["py", "python"], "py pyi pyw"),
+            (&["js", "javascript"], "js jsx mjs cjs"),
+            (&["ts", "typescript"], "ts tsx mts cts"),
+            (&["go", "golang"], "go"),
+            (&["c"], "c h"),
+            (&["cpp", "c++", "cxx"], "cpp cc cxx hpp hxx hh inl"),
+            (&["java"], "java"),
+            (&["cs", "csharp", "c#"], "cs"),
+            (&["rb", "ruby"], "rb rake gemspec"),
+            (&["php"], "php phtml"),
+            (&["sh", "bash", "shell"], "sh bash zsh"),
+            (&["md", "markdown"], "md markdown"),
+            (&["json"], "json jsonc"),
+            (&["yaml", "yml"], "yaml yml"),
+            (&["toml"], "toml"),
+            (&["html"], "html htm"),
+            (&["css"], "css scss"),
+        ];
+        for (names, exts) in table {
+            let want: Vec<String> = exts.split(' ').map(|e| format!("**/*.{e}")).collect();
+            for name in *names {
+                assert_eq!(
+                    parse(&format!("x lang:{name}")).lang_globs,
+                    want,
+                    "lang:{name}"
+                );
+                let upper = name.to_ascii_uppercase();
+                assert_eq!(
+                    parse(&format!("x lang:{upper}")).lang_globs,
+                    want,
+                    "lang:{upper}"
+                );
+            }
+        }
+        assert_eq!(parse("x lang:kt").lang_globs, vec!["**/*.kt"]);
+        assert_eq!(parse("x lang:c-sharp").text, "x lang:c-sharp");
+        // An empty quoted argument is not a quoted argument.
+        let q = parse(r#"x file:"""#);
+        assert_eq!(q.text, "x", "{q:?}");
+        assert!(q.include_globs.iter().any(|g| g.contains(r#""""#)), "{q:?}");
+        // Anything but a yes or a no is text.
+        assert_eq!(parse("word:count x").text, "word:count x");
     }
 
     /// `file:src/` selects everything under a `src` directory.

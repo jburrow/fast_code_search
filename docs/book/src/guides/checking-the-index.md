@@ -64,7 +64,12 @@ The same report is available as JSON from `GET /api/check`. It accepts
 `content`, `all`, `discovery` and `examples` parameters, and runs one
 check at a time. The check takes only read locks, so searches keep being
 answered. The longest lock is the invariant pass, about 0.6 s on
-200,000 files; the watcher waits for that, searches do not.
+200,000 files; the watcher waits for that, searches do not. The check
+reads files on a thread pool of its own with half the CPUs, so searches
+keep their speed while it runs: on tokio + Django under a search loop,
+search p95 was 4.8 ms during checks and 4.7 ms between them (it was
+224 ms during checks in 0.25.0 and earlier, when the check shared the search
+threads).
 
 ## The background scrub
 

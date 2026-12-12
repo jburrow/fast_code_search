@@ -4,7 +4,10 @@ name: reference oracle
 # examples/ref_oracle.rs compares the Python references fcs records with
 # Jedi's (src/check/oracle/py_refs.py) on pinned Flask and Click, and fails
 # when a change misses or adds more references than the recorded baseline.
-# Lower the baselines when a fix closes a gap. What the remaining misses
+# Lower the baselines when a fix closes a gap. TypeScript references are
+# compared with the TypeScript compiler's (src/check/oracle/ts_refs.mjs) on
+# pinned Nest, against benches/refs/nest.toml: every accepted miss and extra
+# by position, so a new gap fails even when another one closes. What the remaining misses
 # and extras are: docs/book/src/reference/reference-support.md.
 
 on:
@@ -15,6 +18,9 @@ on:
     paths:
       - "src/symbols/**"
       - "src/check/oracle/py_refs.py"
+      - "src/check/oracle/ts_refs.mjs"
+      - "benches/refs/**"
+      - "scripts/graph-oracle/package*.json"
       - "examples/ref_oracle.rs"
       - "Cargo.toml"
       - "Cargo.lock"
@@ -51,6 +57,14 @@ jobs:
           ref: 2247b35ea1c47c727d7a06e51fa280e12a863ff6
           path: bench-corpus/click
           fetch-depth: 1
+      - name: Check out nest (corpus)
+        uses: actions/checkout@v4
+        with:
+          repository: nestjs/nest
+          ref: v11.1.0
+          path: bench-corpus/nest
+          fetch-depth: 1
+          sparse-checkout: packages
 
       - name: Install Protoc
         run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
@@ -70,6 +84,13 @@ jobs:
       - name: Install the oracle
         run: python -m pip install jedi==0.20.1
 
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Install TypeScript (pinned in scripts/graph-oracle)
+        run: (cd scripts/graph-oracle && npm ci)
+
       - name: Build
         run: cargo build --release --example ref_oracle
 
@@ -85,6 +106,12 @@ jobs:
           ./target/release/examples/ref_oracle --oracle click.json \
             --max-missing 145 --max-extra 458 --markdown ref-click.md
 
+      - name: TypeScript (compiler API on Nest)
+        run: |
+          (cd scripts/graph-oracle && node ../../src/check/oracle/ts_refs.mjs ../../bench-corpus/nest) > nest.json
+          ./target/release/examples/ref_oracle --oracle nest.json \
+            --root bench-corpus/nest --known benches/refs/nest.toml --markdown ref-nest.md
+
       - name: Report
         if: always()
-        run: cat ref-flask.md ref-click.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+        run: cat ref-flask.md ref-click.md ref-nest.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true

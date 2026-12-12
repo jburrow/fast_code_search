@@ -17,7 +17,7 @@ included, is part of the text.
 | `-Wall` | Lines holding `-Wall`. A leading `-` is text too (`->`, `-1`, `--flag`). On the command line put such a query after `--`: `fcs -- -Wall`. |
 | `file:src/` | Only paths under a `src` directory. A bare word matches anywhere in the path (`file:parser`); globs are used as written (`file:*.rs`, `file:crates/**/tests/**`). |
 | `-file:vendor` | Never paths matching the pattern. |
-| `lang:rust`, `-lang:py` | Only / never files of that language (by extension: `rs`/`rust`, `py`/`python`, `ts`, `js`, `go`, `java`, …). |
+| `lang:rust`, `-lang:py` | Only / never files of that language, by extension (see [Language names](#language-names-lang)). |
 | `rdeps:src/search/ranking.rs` | Only that file and the files that import it. See [Search by imports](#search-by-imports-deps-and-rdeps). |
 | `deps:app/main.py` | Only that file and the files it imports. |
 | `branch:feature-1234` | Only the code as that branch folder sees it: its files plus the base's files it does not replace; `branch:*` for every branch. With a [branch layout](../guides/branches.md), a search without `branch:` or `changed:` covers the base only. |
@@ -25,6 +25,33 @@ included, is part of the text.
 | `case:yes` | Match case exactly (the default is case-insensitive). |
 | `word:yes` | Whole words only. |
 | `kind:call`, `-kind:attribute` | References only: keep / drop references of that kind (`call`, `type`, `value`, `attribute`). See [Reference kinds](#reference-kinds-kind). |
+
+### Language names (`lang:`)
+
+| Name | Extensions |
+|---|---|
+| `rs`, `rust` | `.rs` |
+| `py`, `python` | `.py` `.pyi` `.pyw` |
+| `js`, `javascript` | `.js` `.jsx` `.mjs` `.cjs` |
+| `ts`, `typescript` | `.ts` `.tsx` `.mts` `.cts` |
+| `go`, `golang` | `.go` |
+| `c` | `.c` `.h` |
+| `cpp`, `c++`, `cxx` | `.cpp` `.cc` `.cxx` `.hpp` `.hxx` `.hh` `.inl` |
+| `java` | `.java` |
+| `cs`, `csharp`, `c#` | `.cs` |
+| `rb`, `ruby` | `.rb` `.rake` `.gemspec` |
+| `php` | `.php` `.phtml` |
+| `sh`, `bash`, `shell` | `.sh` `.bash` `.zsh` |
+| `md`, `markdown` | `.md` `.markdown` |
+| `json` | `.json` `.jsonc` |
+| `yaml`, `yml` | `.yaml` `.yml` |
+| `toml` | `.toml` |
+| `html` | `.html` `.htm` |
+| `css` | `.css` `.scss` |
+
+Any other name made of letters and digits is taken as an extension:
+`lang:kt` is `*.kt`. Case does not matter (`lang:Rust`). Anything else
+(`lang:` alone, `lang:c-sharp`) is text.
 
 Operators can be combined: `Widget file:src/ -lang:ts case:yes`. Filters
 of different kinds narrow each other (`file:src/ lang:rust` is the Rust

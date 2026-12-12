@@ -15,9 +15,12 @@
 
 <!-- Required when indexing, search, persistence or the watcher change:
      paste the table from `scripts/bench/ab.sh` (same machine, base vs this
-     branch). For indexing, persistence or memory changes, add the
-     302k-file corpus (`--corpus small,real`). Name any metric that got
-     slower and what it buys; the same goes in the CHANGELOG entry.
+     branch). For indexing, search (text, regex, symbols, references),
+     persistence or memory changes, add the 302k-file corpus
+     (`--corpus small,real`): costs that grow with the tree are invisible
+     on tokio + Django (#283 made 302k symbol search 55% slower and
+     passed every small-corpus gate). Name any metric that got slower and
+     what it buys; the same goes in the CHANGELOG entry.
      Otherwise write "Not affected". -->
 
 ## Notes for the reviewer

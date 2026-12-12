@@ -37,6 +37,45 @@ the upgrade; an index saved by this version cannot be read by 0.25.0.
 
 ### Fixed
 
+- **The import graph links `use super::f;` in Rust.** An import of an
+  item that sits directly in a parent or grandparent module
+  (`use super::f;`, `use super::super::Config;`) drew no edge, so
+  `deps:`/`rdeps:` scopes and `fcs graph` missed that dependency. It now
+  links to the ancestor module's file, or to `lib.rs` (else `main.rs`)
+  when the ancestor is the crate root. Found by a new test that generates
+  Rust crates, has rustc check them, and compares the graph with the
+  generator's answer key.
+- **Symbol search no longer lists definitions that don't exist.** fcs's
+  own Rust parser took every cast to a raw pointer (`x as *const Notify`)
+  for a constant named after the type: tokio had 30 such phantom
+  constants, among them `Notify` and `Inner`. The TypeScript parser took
+  an anonymous `class implements X { .. }` for a class named
+  `implements`, and `return (x: T): R => { .. }` for a method named
+  `return` (Nest had 4). The JavaScript parser recorded
+  `app.init = function init() { .. }` twice, once inside the other. Found
+  by the parser check in CI, which now also fails on definitions only the
+  fast parser reports, on kind and container differences, on duplicates,
+  and when a fast parser refuses more than 1% of files.
+- **Symbol search finds definitions it missed in wider code.** Rust
+  functions named `macro_rules` or `union` (and `union union<'u>`), and
+  TypeScript methods named `const` (`static const<T>(..)`) or `with`
+  were lost; a TypeScript `case ('x'):` label was listed as a method
+  `case`, `&raw const x` in Rust as a constant, and
+  `const f: T = function f() {}` in TypeScript twice. A namespace
+  `declare namespace monaco.editor { .. }` was named `monaco`, so its
+  members had the wrong container. Found by running the parser check on
+  rust-analyzer and VS Code, which CI now does too, against pinned
+  counts of the differences left (`benches/parity/wide.toml`, mostly
+  macro templates such as `quote!`). A new CI step also checks that
+  symbol search, on a built and a reloaded index, returns every
+  definition tree-sitter finds for a sample of names.
+- **`GET /api/check` (and `fcs check --server`) no longer slows searches
+  while it runs.** The check read files on the same threads searches scan
+  with, so every search queued behind it: on tokio + Django a rare-word
+  search went from 4 ms to about 220 ms (p95) during a check, and up to
+  2 s under load. The check now uses a thread pool of its own with half
+  the CPUs; search p95 during a check is 4.8 ms, and the check takes
+  about as long as before.
 - Turning `respect_gitignore` off, or changing `extra_binary_extensions`,
   now makes the next restart scan every folder. Before, folders that had
   not changed were skipped, so files those settings newly allowed were not

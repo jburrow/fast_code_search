@@ -1,0 +1,141 @@
+name: Release smoke
+
+# The Linux release binaries, started on a public tree (tokio) the way a
+# user starts them: both print the right version, the server indexes the
+# tree, GET /api/check finds no problem, totals for a few words equal
+# `rg -F -i`, and `fcs search` reaches the server
+# (scripts/release/smoke.sh).
+#
+# The static musl build runs inside older distributions than the runner's
+# (Ubuntu 20.04, Debian 11, AlmaLinux 8, Amazon Linux 2, Alpine), because
+# it is the archive the release page tells older systems to use. The gnu
+# build runs on the runner, the only glibc it promises.
+#
+# The release workflow calls this with the archives it just built, before
+# the release is published (releases are immutable). Monthly and on pull
+# requests that touch the release path, it builds the binaries itself.
+
+on:
+  workflow_call:
+    inputs:
+      from_release:
+        description: "Use this run's release-* artifacts instead of building"
+        type: boolean
+        default: false
+  schedule:
+    - cron: "23 5 7 * *"
+  pull_request:
+    branches: [main, master]
+    paths:
+      - ".github/workflows/release.yml"
+      - ".github/workflows/release-smoke.yml"
+      - "scripts/release/**"
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Monthly and on pull requests: build the two Linux targets once, the way
+  # the release workflow does. Skipped when called from a release run.
+  build:
+    name: Build (${{ matrix.target }})
+    if: ${{ !inputs.from_release }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      matrix:
+        target: [x86_64-unknown-linux-gnu, x86_64-unknown-linux-musl]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Protoc and musl tools
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler musl-tools
+      - name: Setup Rust toolchain (pinned by rust-toolchain.toml)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.98.1"
+          targets: ${{ matrix.target }}
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Build release
+        run: |
+          cargo build --release --target ${{ matrix.target }}
+          mkdir -p bin
+          cp target/${{ matrix.target }}/release/fast_code_search_server \
+            target/${{ matrix.target }}/release/fcs bin/
+          tar -czf smoke-${{ matrix.target }}.tar.gz -C bin .
+      - uses: actions/upload-artifact@v7
+        with:
+          name: smoke-${{ matrix.target }}
+          path: smoke-${{ matrix.target }}.tar.gz
+          retention-days: 3
+
+  smoke:
+    name: Smoke (${{ matrix.target }}${{ matrix.image && format(' on {0}', matrix.image) || '' }})
+    needs: build
+    if: ${{ always() && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            image: ""
+          - target: x86_64-unknown-linux-musl
+            image: ""
+          - target: x86_64-unknown-linux-musl
+            image: public.ecr.aws/docker/library/ubuntu:20.04
+          - target: x86_64-unknown-linux-musl
+            image: public.ecr.aws/docker/library/debian:11
+          - target: x86_64-unknown-linux-musl
+            image: public.ecr.aws/docker/library/almalinux:8
+          - target: x86_64-unknown-linux-musl
+            image: public.ecr.aws/docker/library/amazonlinux:2
+          - target: x86_64-unknown-linux-musl
+            image: public.ecr.aws/docker/library/alpine:3.20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check out tokio (corpus)
+        uses: actions/checkout@v4
+        with:
+          repository: tokio-rs/tokio
+          ref: tokio-1.45.0
+          path: bench-corpus/tokio
+          fetch-depth: 1
+
+      - name: Install ripgrep and jq
+        run: sudo apt-get update && sudo apt-get install -y ripgrep jq
+
+      - name: Download the release archive
+        if: inputs.from_release
+        uses: actions/download-artifact@v8
+        with:
+          name: release-${{ matrix.target }}
+          path: archive
+      - name: Download the build
+        if: ${{ !inputs.from_release }}
+        uses: actions/download-artifact@v8
+        with:
+          name: smoke-${{ matrix.target }}
+          path: archive
+      - name: Unpack
+        run: |
+          mkdir -p bin
+          tar -xzf archive/*${{ matrix.target }}.tar.gz -C bin ./fast_code_search_server ./fcs 2>/dev/null \
+            || tar -xzf archive/*${{ matrix.target }}.tar.gz -C bin fast_code_search_server fcs
+          if [ "${{ inputs.from_release }}" = "true" ]; then
+            echo "EXPECT_VERSION=${GITHUB_REF#refs/tags/}" >> "$GITHUB_ENV"
+          fi
+
+      - name: Pull the image
+        if: matrix.image != ''
+        run: |
+          for i in 1 2 3; do docker pull -q "${{ matrix.image }}" && exit 0; sleep $((i * 10)); done
+          exit 1
+
+      - name: Smoke
+        run: scripts/release/smoke.sh bin bench-corpus/tokio "${{ matrix.image }}"

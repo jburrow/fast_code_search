@@ -17,6 +17,12 @@
 //! The engine lock is taken for reads only, in short pieces: the
 //! invariants under one read lock (about a second on a million files),
 //! file checks in small groups, the disk walk under none.
+//!
+//! The parallel parts (file checks, the disk walk's reads) run on a pool of
+//! their own with half the CPUs ([`check_pool`]), not rayon's global pool:
+//! searches scan on the global pool, and a check that filled it made every
+//! search queue behind its tasks (a rare-word search went from 4 ms to
+//! 201 ms at p95 while a check ran, soak probe of 2026-12-12).
 
 use crate::config::IndexerConfig;
 use crate::search::engine::{FileCheck, InvariantReport};
@@ -283,8 +289,30 @@ pub fn file_check_kind(check: FileCheck) -> Option<&'static str> {
     }
 }
 
-/// Run the check against a live engine.
+/// The thread pool checks run on: half the CPUs (at least one), so the
+/// global pool stays free for searches.
+pub fn check_pool() -> &'static rayon::ThreadPool {
+    static POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        let threads = (std::thread::available_parallelism().map_or(2, |n| n.get()) / 2).max(1);
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .thread_name(|i| format!("fcs-check-{i}"))
+            .build()
+            .expect("check thread pool")
+    })
+}
+
+/// Run the check against a live engine, on [`check_pool`].
 pub fn check(
+    engine: &Arc<RwLock<SearchEngine>>,
+    config: &IndexerConfig,
+    opts: &IntegrityOptions,
+) -> IntegrityReport {
+    check_pool().install(|| check_on_this_pool(engine, config, opts))
+}
+
+fn check_on_this_pool(
     engine: &Arc<RwLock<SearchEngine>>,
     config: &IndexerConfig,
     opts: &IntegrityOptions,
@@ -769,5 +797,44 @@ mod tests {
             },
         );
         assert_eq!((sampled.content_checked, sampled.on_disk), (5, None));
+    }
+
+    /// The check runs on a pool of its own: with every thread of rayon's
+    /// global pool busy, as under a search load, it still finishes. When
+    /// it shared the global pool, each search queued behind its tasks.
+    #[test]
+    fn check_does_not_wait_for_the_global_pool() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        for i in 0..50 {
+            std::fs::write(root.join(format!("m{i}.py")), format!("x = {i}\n")).unwrap();
+        }
+        let config = IndexerConfig {
+            paths: vec![root.to_string_lossy().to_string()],
+            watch: false,
+            ..Default::default()
+        };
+        let engine = build(&config);
+        let release = Arc::new(AtomicBool::new(false));
+        for _ in 0..rayon::current_num_threads() {
+            let release = release.clone();
+            rayon::spawn(move || {
+                while !release.load(Ordering::Acquire) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            });
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let opts = IntegrityOptions {
+            content_files: None,
+            ..Default::default()
+        };
+        std::thread::spawn(move || {
+            let _ = tx.send(check(&engine, &config, &opts).problems());
+        });
+        let got = rx.recv_timeout(Duration::from_secs(60));
+        release.store(true, Ordering::Release);
+        assert_eq!(got.expect("the check waited for rayon's global pool"), 0);
     }
 }

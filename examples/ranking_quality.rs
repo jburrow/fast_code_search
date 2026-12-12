@@ -11,7 +11,11 @@
 //!         [--set benches/ranking_quality.toml] [--markdown FILE] [--json FILE] [--min-p1 0.9] [--min-p5 1.0]
 //!
 //! With `--min-p1` / `--min-p5` the process exits 1 when the suite scores
-//! below the threshold, so CI can gate a ranking regression.
+//! below the threshold, so CI can gate a ranking regression. With
+//! `--strict` it exits 1 when any one query misses its own bar: its
+//! expected hit first (or within its `top`), unless the query carries a
+//! `known` reason. An average lets two regressions hide behind one fix;
+//! a per-query gate does not.
 
 use anyhow::{bail, Context, Result};
 use clap::Parser;
@@ -46,6 +50,10 @@ struct Args {
     /// Fail (exit 1) when precision@5 is below this.
     #[arg(long)]
     min_p5: Option<f64>,
+    /// Fail (exit 1) when any query without a `known` reason misses its
+    /// bar (first, or within its `top`).
+    #[arg(long)]
+    strict: bool,
     /// Instead of the suite, run this one query (mode via --explain-mode)
     /// and print the ranking info and the top ten hits.
     #[arg(long)]
@@ -81,6 +89,17 @@ struct LabelledQuery {
     /// Why this is the right answer (kept in the report).
     #[serde(default)]
     why: String,
+    /// The expected hit must be within the first `top` results under
+    /// `--strict` (default 1: first).
+    #[serde(default = "default_top")]
+    top: usize,
+    /// A miss that is understood, and why: reported, never fails `--strict`.
+    #[serde(default)]
+    known: Option<String>,
+}
+
+fn default_top() -> usize {
+    1
 }
 
 fn default_mode() -> String {
@@ -283,6 +302,29 @@ fn main() -> Result<()> {
                 "results": per_query,
             }))?,
         )?;
+    }
+    if args.strict {
+        let misses: Vec<String> = rows
+            .iter()
+            .filter(|(q, rank, _, _)| q.known.is_none() && !rank.is_some_and(|r| r < q.top))
+            .map(|(q, rank, first, _)| {
+                format!(
+                    "  {} {:?}: expected within {}, got {}; first: {first}",
+                    q.mode,
+                    q.q,
+                    q.top,
+                    rank.map_or("a miss".to_string(), |r| format!("rank {}", r + 1))
+                )
+            })
+            .collect();
+        if !misses.is_empty() {
+            eprintln!(
+                "{} queries missed their bar (mark a deliberate change with `known`):\n{}",
+                misses.len(),
+                misses.join("\n")
+            );
+            std::process::exit(1);
+        }
     }
     if let Some(min) = args.min_p1 {
         if precision_1 < min {

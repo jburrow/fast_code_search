@@ -1,0 +1,4 @@
+Latin-1 (ISO-8859-1): é is one byte, not UTF-8.
+latinprobe one: résumé
+plain latinprobe row
+naïveprobe latinprobe

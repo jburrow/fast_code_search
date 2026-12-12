@@ -80,6 +80,40 @@ struct Query {
     /// The right answer where the generator knows it (references), as
     /// (display path, line).
     key: Option<BTreeSet<Hit>>,
+    /// How a line scan of the disk answers a text or regex query, written
+    /// out by hand (operators in `text` are fcs syntax).
+    disk: Option<Disk>,
+}
+
+/// A line-scan oracle: the lines of files under `under` that `pattern`
+/// matches.
+#[derive(Debug, Clone)]
+struct Disk {
+    pattern: String,
+    regex: bool,
+    case: bool,
+    word: bool,
+    under: &'static str,
+}
+
+impl Disk {
+    /// A plain search: case-insensitive, anywhere.
+    fn text(pattern: &str) -> Option<Self> {
+        Some(Disk {
+            pattern: pattern.into(),
+            regex: false,
+            case: false,
+            word: false,
+            under: "",
+        })
+    }
+    fn regex(pattern: &str) -> Option<Self> {
+        Some(Disk {
+            regex: true,
+            case: true,
+            ..Disk::text(pattern).unwrap()
+        })
+    }
 }
 
 impl Query {
@@ -120,24 +154,66 @@ fn queries() -> Vec<Query> {
             text: "needle".into(),
             mode: SearchMode::Text,
             key: None,
+            disk: Disk::text("needle"),
         },
         Query {
             name: "regex",
             text: r"needle_\d+".into(),
             mode: SearchMode::Regex,
             key: None,
+            disk: Disk::regex(r"needle_\d+"),
+        },
+        // Operators every surface passes through in the query text.
+        Query {
+            name: "text with a path filter",
+            text: "needle file:notes/".into(),
+            mode: SearchMode::Text,
+            key: None,
+            disk: Some(Disk {
+                under: "notes/",
+                ..Disk::text("needle").unwrap()
+            }),
+        },
+        Query {
+            name: "text, match case",
+            text: "case:yes Needle".into(),
+            mode: SearchMode::Text,
+            key: None,
+            disk: Some(Disk {
+                case: true,
+                ..Disk::text("Needle").unwrap()
+            }),
+        },
+        Query {
+            name: "text, whole word",
+            text: "word:yes needle".into(),
+            mode: SearchMode::Text,
+            key: None,
+            disk: Some(Disk {
+                word: true,
+                ..Disk::text("needle").unwrap()
+            }),
+        },
+        Query {
+            name: "regex, case-insensitive on upper-case lines",
+            text: r"(?i)NEEDLE\b".into(),
+            mode: SearchMode::Regex,
+            key: None,
+            disk: Disk::regex(r"(?i)NEEDLE\b"),
         },
         Query {
             name: "symbols",
             text: "fn_".into(),
             mode: SearchMode::Symbols,
             key: None,
+            disk: None,
         },
         Query {
             name: "references",
             text: name.clone(),
             mode: SearchMode::References,
             key: Some(key),
+            disk: None,
         },
     ]
 }
@@ -187,17 +263,23 @@ fn write_corpus(root: &Path) {
     }
 }
 
-/// The lines a text query should find, from the files on disk: (display
-/// path, line). Case-insensitive, as plain text searches are by default.
-fn disk_hits(root: &Path, needle: &str, regex: bool) -> BTreeSet<Hit> {
-    let re = if regex {
-        regex::Regex::new(needle).unwrap()
+/// The lines a text or regex query should find, from the files on disk:
+/// (display path, line).
+fn disk_hits(root: &Path, d: &Disk) -> BTreeSet<Hit> {
+    let pattern = if d.regex {
+        d.pattern.clone()
     } else {
-        regex::RegexBuilder::new(&regex::escape(needle))
-            .case_insensitive(true)
-            .build()
-            .unwrap()
+        regex::escape(&d.pattern)
     };
+    let pattern = if d.word {
+        format!(r"\b{pattern}\b")
+    } else {
+        pattern
+    };
+    let re = regex::RegexBuilder::new(&pattern)
+        .case_insensitive(!d.case)
+        .build()
+        .unwrap();
     let mut out = BTreeSet::new();
     for entry in walkdir::WalkDir::new(root).into_iter().flatten() {
         if !entry.file_type().is_file() {
@@ -209,6 +291,9 @@ fn disk_hits(root: &Path, needle: &str, regex: bool) -> BTreeSet<Hit> {
             .unwrap()
             .to_string_lossy()
             .replace('\\', "/");
+        if !rel.starts_with(d.under) {
+            continue;
+        }
         let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
         for (i, line) in text.lines().enumerate() {
             if re.is_match(line) {
@@ -790,8 +875,8 @@ async fn every_surface_shows_the_whole_list_in_order() -> Result<()> {
         let want = hits(&items);
 
         // The list against the disk, for the queries a line scan answers.
-        if matches!(q.mode, SearchMode::Text | SearchMode::Regex) {
-            let disk = disk_hits(&s.root, &q.text, matches!(q.mode, SearchMode::Regex));
+        if let Some(d) = &q.disk {
+            let disk = disk_hits(&s.root, d);
             let listed: BTreeSet<Hit> = want.iter().filter(|h| h.1 > 0).cloned().collect();
             let capped: BTreeSet<&str> = items
                 .iter()

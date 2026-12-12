@@ -20,11 +20,17 @@ on:
       - "scripts/graph-oracle/**"
       - "benches/graph/**"
       - "tests/python_codebase.rs"
+      - "tests/rust_codebase.rs"
       - "tests/support/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/graph-oracle.yml"
   workflow_dispatch:
+    inputs:
+      seed:
+        description: "Replay a seed (a failed run's id) instead of a new one"
+        required: false
+        default: ""
 
 env:
   CARGO_TERM_COLOR: always
@@ -127,10 +133,23 @@ jobs:
         run: |
           # Fixed seeds on pull requests; new ones on main.
           first=1
-          if [ "${{ github.event_name }}" != pull_request ]; then first=$(( GITHUB_RUN_ID % 1000000 )); fi
+          if [ "${{ github.event_name }}" != pull_request ]; then first=$(( ${SEED:-$GITHUB_RUN_ID} % 1000000 )); fi
           FCS_PYGEN_SEEDS=$(seq -s, "$first" $(( first + 39 ))) cargo test --release --test python_codebase
         env:
           FCS_REQUIRE_PYTHON_ORACLES: "1"
+          SEED: ${{ github.event.inputs.seed }}
+
+      # Seeded generated Rust crates whose generator knows every edge
+      # (tests/rust_codebase.rs); rustc compiles each crate first, so every
+      # path in the key resolves. Graph after a build, a reload and the
+      # watcher.
+      - name: Rust (generated crates with an answer key)
+        run: |
+          first=1
+          if [ "${{ github.event_name }}" != pull_request ]; then first=$(( ${SEED:-$GITHUB_RUN_ID} % 1000000 )); fi
+          FCS_RSGEN_SEEDS=$(seq -s, "$first" $(( first + 199 ))) cargo test --release --test rust_codebase
+        env:
+          SEED: ${{ github.event.inputs.seed }}
 
       - name: TypeScript (resolveModuleName on Vite)
         run: |

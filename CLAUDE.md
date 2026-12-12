@@ -37,7 +37,12 @@ profiler found in an hour.
   scripts/bench/ab.sh            # base origin/main vs this tree, tokio + Django
   ```
 
-  Paste its table into the PR's **Performance** section. Numbers from
+  Paste its table into the PR's **Performance** section. When the change
+  touches indexing, search (text, regex, symbols, references) or
+  persistence hot paths, also run `scripts/bench/ab.sh --corpus small,real`
+  (302k files) before merging: #283 made symbol search 55% slower at
+  302k while every small-corpus gate passed. A hot-path PR is not merged
+  within minutes of opening without that table. Numbers from
   different machines, or from GitHub runners on different days, are not
   comparable; only an A/B from one machine in one sitting is.
 - **A slowdown is a decision, not an accident.** If the script marks a
@@ -65,6 +70,17 @@ profiler found in an hour.
   is a bug report.
 - A flaky test gets an issue with its measured failure rate and a fix at
   the root, not retries until green.
+- **A seeded failure is a bug until a replay says otherwise.** Generated
+  queries, proptest cases, generated trees and chaos kills use the run id
+  as their seed on `main`. When one fails, main-health labels the issue
+  `seeded` and keeps it open through later green runs; replay the seed
+  (`gh workflow run <workflow> -f seed=<run id>`, or locally with
+  `PROPTEST_RNG_SEED` / `--seed`), fix it, and add the seed to the fixed
+  set before closing.
+- **Gates must be able to fail.** A time or memory target far above what
+  `main` measures catches nothing; re-baseline targets from recent runs
+  when a speed-up lands (the scoreboard's were 3-4x slack by December
+  2026).
 
 ## Docs stay true
 

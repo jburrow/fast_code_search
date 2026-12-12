@@ -22,6 +22,7 @@ on:
       - "tests/search_properties.rs"
       - "tests/discovery_oracle.rs"
       - "benches/rg_backtest.toml"
+      - "benches/parity/**"
       - "tests/fixtures/backtest/**"
       - "Cargo.toml"
       - "Cargo.lock"
@@ -29,6 +30,11 @@ on:
   schedule:
     - cron: "17 4 * * 1"
   workflow_dispatch:
+    inputs:
+      seed:
+        description: "Replay a seed (a failed run's id) instead of a new one"
+        required: false
+        default: ""
 
 env:
   CARGO_TERM_COLOR: always
@@ -89,6 +95,27 @@ jobs:
           fetch-depth: 1
           sparse-checkout: pkg
 
+      # Wider Rust and TypeScript for the pinned-baseline parser check below:
+      # macro-heavy Rust (rust-analyzer) and a large TypeScript code base.
+      - name: Check out rust-analyzer (corpus)
+        uses: actions/checkout@v4
+        with:
+          repository: rust-lang/rust-analyzer
+          ref: "2024-12-09"
+          path: bench-corpus/rust-analyzer
+          fetch-depth: 1
+          sparse-checkout: crates
+      - name: Check out vscode (corpus)
+        uses: actions/checkout@v4
+        with:
+          repository: microsoft/vscode
+          ref: "1.96.0"
+          path: bench-corpus/vscode
+          fetch-depth: 1
+          sparse-checkout: |
+            src/vs/base
+            src/vs/platform
+
       - name: Install Protoc and ripgrep
         run: sudo apt-get update && sudo apt-get install -y protobuf-compiler ripgrep
 
@@ -108,7 +135,7 @@ jobs:
             --check-paging --check-defaults --generate 500 --generate-regex 500 \
             --seed "$SEED" --markdown backtest.md --json backtest.json
         env:
-          SEED: ${{ github.event_name == 'pull_request' && '1' || github.run_id }}
+          SEED: ${{ github.event.inputs.seed || (github.event_name == 'pull_request' && '1' || github.run_id) }}
 
       # Rust, Python, JavaScript, TypeScript and Go symbols come from fcs's own
       # single-pass parsers (src/symbols/*_fast.rs). On these corpora, they must
@@ -118,6 +145,25 @@ jobs:
         run: cargo test --release --lib symbols::corpus_parity -- --ignored --nocapture
         env:
           FCS_PARITY_CORPUS: bench-corpus/tokio:bench-corpus/django:bench-corpus/express:bench-corpus/nest:bench-corpus/kubernetes/pkg
+
+      # On wider code the parsers still differ from tree-sitter (macro DSLs,
+      # TypeScript containers). Those differences are counted and pinned in
+      # benches/parity/wide.toml: a count that rises is a regression, one
+      # that falls must be lowered in the file so the gain is kept.
+      - name: Symbol parsers against tree-sitter (wide corpora, pinned)
+        run: cargo test --release --lib symbols::corpus_parity -- --ignored --nocapture
+        env:
+          FCS_PARITY_CORPUS: bench-corpus/rust-analyzer/crates:bench-corpus/vscode/src
+          FCS_PARITY_BASELINE: benches/parity/wide.toml
+
+      # Every definition tree-sitter finds must come back from symbol search
+      # (the engine, not just the parser): a seeded sample of names, on a
+      # built and on a saved-and-reloaded index (src/symbols/search_parity.rs).
+      - name: Symbol search against tree-sitter
+        run: cargo test --release --lib symbols::search_parity -- --ignored --nocapture
+        env:
+          FCS_PARITY_CORPUS: bench-corpus/tokio:bench-corpus/django:bench-corpus/express:bench-corpus/nest:bench-corpus/kubernetes/pkg
+          FCS_SEED: ${{ github.event.inputs.seed || (github.event_name == 'pull_request' && '1' || github.run_id) }}
 
       # The same backtest on an index that got there another way: built by
       # the server's indexer, saved and loaded again as a restart does; and
@@ -132,7 +178,18 @@ jobs:
               --history "$history" --markdown "backtest-$history.md"
           done
         env:
-          SEED: ${{ github.event_name == 'pull_request' && '1' || github.run_id }}
+          SEED: ${{ github.event.inputs.seed || (github.event_name == 'pull_request' && '1' || github.run_id) }}
+
+      # Ranking quality on every pull request that changes the code, not only
+      # on main: does each labelled query still put its answer first? Per
+      # query (--strict), so a fix cannot hide a regression in an average.
+      # A query with `known` is reported and does not fail.
+      - name: Ranking quality (every labelled query)
+        run: |
+          cargo run --release --example ranking_quality -- \
+            bench-corpus/tokio bench-corpus/django --strict \
+            --markdown ranking_quality.md
+          cat ranking_quality.md >> "$GITHUB_STEP_SUMMARY"
 
       # Which files are indexed, against `rg --files`, on random trees of
       # ignore files (tests/discovery_oracle.rs).
@@ -141,7 +198,7 @@ jobs:
         env:
           FCS_REQUIRE_RG: "1"
           PROPTEST_CASES: "1000"
-          PROPTEST_RNG_SEED: ${{ github.event_name == 'pull_request' && '1' || github.run_id }}
+          PROPTEST_RNG_SEED: ${{ github.event.inputs.seed || (github.event_name == 'pull_request' && '1' || github.run_id) }}
 
       # Random text (case-folding oddities, multi-byte characters) and
       # random literal and regex queries through the engine and rg; a fixed
@@ -151,7 +208,7 @@ jobs:
         env:
           FCS_REQUIRE_RG: "1"
           PROPTEST_CASES: "2000"
-          PROPTEST_RNG_SEED: ${{ github.event_name == 'pull_request' && '1' || github.run_id }}
+          PROPTEST_RNG_SEED: ${{ github.event.inputs.seed || (github.event_name == 'pull_request' && '1' || github.run_id) }}
 
       - name: Report
         if: always()

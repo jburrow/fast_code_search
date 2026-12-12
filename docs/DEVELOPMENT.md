@@ -496,7 +496,7 @@ every place in the same PR, and say in the PR which you updated:
 | Fact | Where it appears |
 |---|---|
 | Benchmark numbers (build, memory, query p50/p95, scan-tool comparison) | Rendered, not typed: `scripts/docs/bench-tables.py` fills the `<!-- bench:... -->` blocks in `README.md`, `docs/book/src/benchmarks/latest.md`, `docs/book/src/benchmarks/comparison.md` and `docs/site/index.html` from `docs/bench/published.json`; the Lint job fails when a block is stale. Prose outside the blocks must not repeat a measured number |
-| Number of backtest queries | `README.md`, `docs/book/src/benchmarks/methodology.md` (count `[[query]]` in `benches/rg_backtest.toml`) |
+| Number of backtest queries | `README.md`, `docs/book/src/benchmarks/methodology.md`, `docs/book/src/benchmarks/correctness.md` (count `[[query]]` in `benches/rg_backtest.toml`) |
 | Search limits and defaults | `docs/book/src/benchmarks/search-limits.md`, `docs/book/src/reference/config-template.md`, the server's `--init` template |
 | Divergences from grep, ripgrep and git grep | `docs/book/src/reference/matching.md` |
 | Released version | `Cargo.toml`, `Cargo.lock`, `CHANGELOG.md`, `docs/book/src/start/install.md` |
@@ -583,7 +583,12 @@ immutable, so a mistake means a new patch version, not an edit.
      list there) in a follow-up PR.
    - A smoke run indexes a public tree (for example tokio), `GET
      /api/check` reports no problems, and a plain search returns the same
-     count as `rg -F` on that tree.
+     count as `rg -F` on that tree. The release workflow now does this
+     itself before it publishes (job "Release smoke",
+     `scripts/release/smoke.sh`: the gnu archive on the runner, the musl
+     archive on the runner and on Ubuntu 20.04, Debian 11, AlmaLinux 8,
+     Amazon Linux 2 and Alpine); a failure stops the release before it
+     exists. Run the script by hand on another tree when in doubt.
    - `ghcr.io/jburrow/fast_code_search` has `X.Y.Z`, `X.Y` and (for a
      non-pre-release) `latest`.
 

@@ -143,9 +143,19 @@ jobs:
             fast_code_search-*.${{ matrix.archive }}
             fast_code_search-*.${{ matrix.archive }}.sha256
 
+  # The Linux archives just built, started on tokio on the runner and (musl)
+  # on older distributions, before anything is published: a release cannot
+  # be changed once it exists.
+  smoke:
+    name: Release smoke
+    needs: build
+    uses: ./.github/workflows/release-smoke.yml
+    with:
+      from_release: true
+
   release:
     name: Create Release
-    needs: build
+    needs: [build, smoke]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

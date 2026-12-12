@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [main, master]
   workflow_dispatch:
+    inputs:
+      seed:
+        description: "Replay a seed (a failed run's id) instead of a new one"
+        required: false
+        default: ""
 
 env:
   CARGO_TERM_COLOR: always
@@ -44,6 +49,19 @@ jobs:
       - name: Build
         run: cargo build --verbose
 
+      # tests/search_properties.rs and tests/discovery_oracle.rs compare with
+      # ripgrep and skip without it; FCS_REQUIRE_RG below turns a missing rg
+      # into a failure, so they run on every OS instead of passing silently.
+      - name: Install ripgrep
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Linux) sudo apt-get update -q && sudo apt-get install -y -q ripgrep ;;
+            macOS) brew install ripgrep ;;
+            Windows) choco install ripgrep -y --no-progress ;;
+          esac
+          rg --version | head -1
+
       # Failed test names, panics and crashes are echoed as workflow
       # annotations so they show up in the checks API and the PR without
       # opening the (login-only) log. If nothing matched (e.g. a test binary
@@ -60,6 +78,8 @@ jobs:
             bash .github/scripts/annotate-test-log.sh test.log
           fi
           exit "$status"
+        env:
+          FCS_REQUIRE_RG: "1"
 
       # Fault points (src/faults.rs) are compiled in only with this feature:
       # failed reads and panics injected into the indexer and watcher.
@@ -81,13 +101,32 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         shell: bash
         env:
-          PROPTEST_RNG_SEED: ${{ github.event_name == 'pull_request' && '1' || github.run_id }}
+          PROPTEST_RNG_SEED: ${{ github.event.inputs.seed || (github.event_name == 'pull_request' && '1' || github.run_id) }}
         run: |
           set -o pipefail
           status=0
           PROPTEST_CASES=600 cargo test --release --test lifecycle_model --no-fail-fast 2>&1 | tee test-model.log || status=$?
           if [ "$status" -ne 0 ]; then
             bash .github/scripts/annotate-test-log.sh test-model.log
+          fi
+          exit "$status"
+
+      # Branch views (tests/branch_oracle.rs) against rg: more random
+      # layouts than the default run, and the live-rescan history on a
+      # seed of its own; fixed seeds on pull requests.
+      - name: Branch views against ripgrep
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        env:
+          PROPTEST_RNG_SEED: ${{ github.event.inputs.seed || (github.event_name == 'pull_request' && '1' || github.run_id) }}
+          FCS_SEED: ${{ github.event.inputs.seed || (github.event_name == 'pull_request' && '1' || github.run_id) }}
+          FCS_REQUIRE_RG: "1"
+        run: |
+          set -o pipefail
+          status=0
+          PROPTEST_CASES=1000 cargo test --release --test branch_oracle --no-fail-fast 2>&1 | tee test-branches.log || status=$?
+          if [ "$status" -ne 0 ]; then
+            bash .github/scripts/annotate-test-log.sh test-branches.log
           fi
           exit "$status"
 

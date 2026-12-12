@@ -22,7 +22,10 @@ is marked `known` with a written reason.
 The translation to `rg` flags comes from the query alone, never from fcs's
 own matching code, so a bug in fcs cannot hide by also being in the oracle.
 Where fcs syntax has no rg equivalent (`file:`, `lang:`), the query states
-what it means in rg terms, as `-g` globs written by hand.
+what it means in rg terms, as `-g` globs written by hand. A query with
+operators also states the text rg looks for (`rg_text`) and what `case:yes`
+or `word:yes` should mean (`rg_case`, `rg_word`), so fcs's own query parser
+never tells the oracle what to search for.
 
 ripgrep was chosen over grep and git grep because it shares fcs's regex
 engine and Unicode case folding, so any difference is a real difference.
@@ -92,11 +95,13 @@ checked against regex-syntax's tables for every character).
 
 | fcs query | ripgrep run | Compared how |
 |---|---|---|
-| Text (`Runtime`, `fn main`, `"x":`, `-Wall`) | `rg -F -i -e TEXT`, the text as typed minus operators | the same lines exactly |
-| `case:yes` | drops `-i` | the same lines exactly |
-| `word:yes` | adds `-w` | the same lines exactly |
+| Text (`Runtime`, `fn main`, `"x":`, `-Wall`) | `rg -F -i -e TEXT`, the text as typed; with operators in the query, the query's own `rg_text` | the same lines exactly |
+| `case:yes` | drops `-i` (`rg_case = true` in the query) | the same lines exactly |
+| `word:yes` | adds `-w` (`rg_word = true`) | the same lines exactly |
 | `file:` / `lang:` | the query's own `globs` (`-g`) | the same lines exactly |
+| `deps:` / `rdeps:` | rg over the files in the scope, the scope taken from an index built in one go (also when the index under test was reloaded or filled by the watcher) | the same lines exactly |
 | Regex | `rg -e PATTERN`, plus `-U` when the pattern spans lines | the line where each match starts |
+| Regex with MATCH CASE off (`case = false`, which adds `(?i)`) | adds `-i` | the line where each match starts |
 
 rg always runs with `--no-config -uu --crlf`, one tree at a time. Only files
 fcs indexed are compared, so differences in which files get searched (size
@@ -111,7 +116,8 @@ differences. File-name hits have no rg counterpart and are left out.
   repositories rarely contain. They include CRLF line endings, a file with
   no final newline, a file with 250 matches, a very long line, Unicode
   (Greek, German, Japanese, emoji), quotes, operator-like text, a byte order
-  mark and a vertical tab.
+  mark and a vertical tab. `encodings/` holds a Latin-1 file and a UTF-16
+  file with a byte order mark, each with its own probe word.
 - **Cases borrowed from other tools:** `tests/fixtures/backtest/mined`
   holds 37 cases adapted from ripgrep's regression tests
   (`tests/regression.rs`, named after the issue they fixed) and Zoekt's
@@ -122,7 +128,7 @@ differences. File-name hits have no rg counterpart and are left out.
   changed mid-pattern, word boundaries next to punctuation, and matches that
   start on a newline.
 
-The query set, `benches/rg_backtest.toml`, has 126 queries. Each one says
+The query set, `benches/rg_backtest.toml`, has 153 queries. Each one says
 what it exercises (`why`). They cover literals, short terms, quotes, case
 and whole-word options, Unicode, path and language filters, phrases,
 leading dashes and regex.
@@ -180,7 +186,8 @@ The report appears in the job summary.
   ripgrep](../reference/matching.md). The backtest still reports it and
   says when it stops differing, so a stale `known` is noticed.
 - **The oracle stays independent.** Never derive rg flags or globs from fcs
-  code. Write them out in the query.
+  code. Write them out in the query: the backtest refuses a query with
+  operators that has no `rg_text`.
 
 ## What it has caught
 
@@ -200,7 +207,11 @@ fixed too.
 
 ## What it does not cover
 
-- **Symbol and reference searches.** They have no grep equivalent.
+- **Symbol and reference searches.** They have no grep equivalent. Symbol
+  search is held to the tree-sitter parser instead
+  (`src/symbols/search_parity.rs`, see [How fcs is
+  tested](../how-it-works/testing.md)); references to language tools
+  (`examples/ref_oracle.rs`).
 - **Ranking order.** That is the [ranking-quality
   suite](ranking-quality.md).
 - **API `offset` paging below 1000 results across a search that hit its
