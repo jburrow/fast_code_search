@@ -1,0 +1,30 @@
+# Pinned parser differences on the wide corpora (rust-analyzer 2024-12-09
+# crates/, VS Code 1.96.0 src/vs/base + src/vs/platform), checked by
+# src/symbols/corpus_parity.rs with FCS_PARITY_BASELINE set (ripgrep backtest
+# workflow). Every count must match exactly: a higher count is a regression,
+# a lower one is a gain to keep, so lower the number here in the same PR.
+# Run with FCS_PARITY_VERBOSE=1 to list each difference.
+#
+# What is left, as of the PR that added this file:
+# - rust: almost all in macro DSLs, not Rust: `quote!` templates
+#   (`impl Clone for #name`: tree-sitter names it `name`, the fast path
+#   `#name`), salsa query_group, bitflags `impl Name: u16`,
+#   rust-analyzer's own parser test data (deliberately broken files) and
+#   test-utils/minicore.rs (where tree-sitter loses the enclosing `mod`).
+#   refused = files the fast path hands to tree-sitter (macro-heavy code);
+#   they are still indexed, only slower.
+# - typescript: two `h(..)` calls in a class field's array read as methods,
+#   two object literals on one line both defining `dispose`, a few
+#   containers of definitions nested inside a function's local type.
+
+[rust]
+lost = 25
+phantom = 17
+container = 62
+refused = 69
+
+[typescript]
+phantom = 2
+container = 7
+duplicates = 2
+refused = 1

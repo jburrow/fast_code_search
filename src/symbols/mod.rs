@@ -8,6 +8,8 @@ mod py_fast;
 mod python_locals;
 mod rs_fast;
 mod scope;
+#[cfg(test)]
+mod search_parity;
 pub mod store;
 mod ts_fast;
 

@@ -22,8 +22,10 @@
 //! - refuses more than 1% of a language's files (the fallback is
 //!   tree-sitter, ten times slower).
 //!
-//! Known differences: Rust `fn`s in a `mod` block are methods to
-//! tree-sitter and functions to the fast path; members of a TypeScript
+//! Known differences: Rust `fn`s in a `mod` block and TypeScript
+//! `function`s in a `namespace` are methods to tree-sitter and functions
+//! to the fast path, and some TypeScript namespaces are classes to
+//! tree-sitter; members of a TypeScript
 //! type alias's object literal have no container on the fast path;
 //! tree-sitter records `x = function x() {}` twice, one inside the other.
 //! For Go the definitions must be identical. Minified files (a line over
@@ -87,6 +89,23 @@ struct LangStats {
     container_diff: usize,
     container_known: usize,
     duplicates: usize,
+    lost: usize,
+    other: usize,
+}
+
+impl LangStats {
+    /// The counts a wide-corpus baseline pins (`benches/parity/wide.toml`).
+    fn counts(&self) -> [(&'static str, usize); 7] {
+        [
+            ("lost", self.lost),
+            ("phantom", self.extra),
+            ("kind", self.kind_diff),
+            ("container", self.container_diff),
+            ("duplicates", self.duplicates),
+            ("refused", self.fallback),
+            ("other", self.other),
+        ]
+    }
 }
 
 /// A tree-sitter container without its doubled segments: `init` for the
@@ -111,7 +130,7 @@ fn declares(lang: &str, line: &str, name: &str) -> bool {
     let patterns: Vec<String> = match lang {
         "rust" => vec![
             format!(r"\b(fn|type|struct|enum|union|trait|mod)\s+r?#?{n}\b"),
-            format!(r"\b(const|static)\s+(mut\s+)?{n}\s*:"),
+            format!(r"\b(const|static)\s+(mut\s+)?{n}\s*[:=]"),
             format!(r"macro_rules!\s*{n}\b"),
         ],
         "javascript" | "typescript" => vec![
@@ -155,6 +174,15 @@ fn fast_extractors_lose_no_definitions() {
         !files.is_empty(),
         "no .rs/.py/.js/.ts/.go files under {roots}"
     );
+    // `FCS_PARITY_BASELINE=benches/parity/wide.toml`: compare per-language
+    // counts with a pinned baseline instead of requiring zero.
+    type Baseline = std::collections::BTreeMap<String, std::collections::BTreeMap<String, usize>>;
+    let baseline: Option<(String, Baseline)> =
+        std::env::var("FCS_PARITY_BASELINE").ok().map(|path| {
+            let text = std::fs::read_to_string(&path).expect("read FCS_PARITY_BASELINE");
+            let table: Baseline = toml::from_str(&text).expect("parse FCS_PARITY_BASELINE");
+            (path, table)
+        });
     let (mut fast, mut fallback) = (0usize, 0usize);
     let mut stats: std::collections::BTreeMap<&'static str, LangStats> = Default::default();
     let mut failures = Vec::new();
@@ -191,15 +219,16 @@ fn fast_extractors_lose_no_definitions() {
                     .any(|(suffix, n)| n == name && display.ends_with(suffix))
             })
             .collect();
+        let lang = lang_of(ext);
+        let st = stats.entry(lang).or_default();
         if !lost.is_empty() {
+            st.lost += lost.len();
             failures.push(format!("{display}: lost defs {lost:?}"));
         }
         // Definitions the fast path finds that tree-sitter does not
         // (phantoms), and kind or container differences on the same
         // (name, line).
         let want = keys(&ts_syms);
-        let lang = lang_of(ext);
-        let st = stats.entry(lang).or_default();
         st.files += 1;
         st.defs += want.len();
         // Minified files (a line over 1,000 bytes) are checked for lost
@@ -273,12 +302,17 @@ fn fast_extractors_lose_no_definitions() {
             };
             if format!("{:?}", t.symbol_type) != format!("{:?}", f.symbol_type) {
                 // tree-sitter's Rust tags call every `fn` in a block a
-                // method, `mod tests { fn .. }` included.
-                let rust_mod_fn = lang == "rust"
+                // method, `mod tests { fn .. }` included; its TypeScript
+                // tags do the same to a `function` in a `namespace`.
+                let mod_fn = matches!(lang, "rust" | "typescript")
                     && matches!(t.symbol_type, SymbolType::Method)
                     && matches!(f.symbol_type, SymbolType::Function)
                     && modules.contains(last(&t.container).as_str());
-                if rust_mod_fn {
+                // ...and call some namespaces classes.
+                let namespace = lang == "typescript"
+                    && matches!(t.symbol_type, SymbolType::Class)
+                    && matches!(f.symbol_type, SymbolType::Module);
+                if mod_fn || namespace {
                     st.kind_known += 1;
                 } else {
                     st.kind_diff += 1;
@@ -330,6 +364,7 @@ fn fast_extractors_lose_no_definitions() {
             if want != have {
                 let extra: Vec<_> = have.difference(&want).take(3).collect();
                 let lost: Vec<_> = want.difference(&have).take(3).collect();
+                st.other += 1;
                 failures.push(format!(
                     "{display}: Go defs differ: lost {lost:?} extra {extra:?}"
                 ));
@@ -339,6 +374,7 @@ fn fast_extractors_lose_no_definitions() {
             let have_imps: BTreeSet<&str> = fast_imps.iter().map(|i| i.path.as_str()).collect();
             let want_imps: BTreeSet<&str> = ts_imps.iter().map(|i| i.path.as_str()).collect();
             if have_imps != want_imps {
+                st.other += 1;
                 failures.push(format!(
                     "{display}: import diff fast={have_imps:?} ts={want_imps:?}"
                 ));
@@ -353,7 +389,7 @@ fn fast_extractors_lose_no_definitions() {
         eprintln!(
             "{lang}: {} files ({} minified, {} by tree-sitter after a refusal), {} definitions; \
              fast-only {} (declared on their line {}), kind differences {} (known {}), \
-             container differences {} (known {}), duplicates {}",
+             container differences {} (known {}), duplicates {}, lost {}, other {}",
             st.files + st.fallback,
             st.minified,
             st.fallback,
@@ -364,12 +400,14 @@ fn fast_extractors_lose_no_definitions() {
             st.kind_known,
             st.container_diff + st.container_known,
             st.container_known,
-            st.duplicates
+            st.duplicates,
+            st.lost,
+            st.other
         );
         // A fast parser that refuses many files is a slow parser: the
         // fallback is tree-sitter (Kubernetes: 1.0 s against 10.6 s).
         let refused = st.fallback as f64 / (st.files + st.fallback).max(1) as f64;
-        if refused > 0.01 {
+        if refused > 0.01 && baseline.is_none() {
             failures.push(format!(
                 "{lang}: the fast path refused {} of {} files ({:.1}%, over 1%)",
                 st.fallback,
@@ -377,6 +415,53 @@ fn fast_extractors_lose_no_definitions() {
                 refused * 100.0
             ));
         }
+    }
+    // `FCS_PARITY_VERBOSE=1` lists every difference, not just the first.
+    if std::env::var_os("FCS_PARITY_VERBOSE").is_some() {
+        for f in &failures {
+            eprintln!("  {f}");
+        }
+    }
+    if let Some((path, baseline)) = &baseline {
+        // Wide corpora: the differences are pinned, not zero. Any count
+        // that moves fails, up (a regression) or down (tighten the
+        // baseline so the gain is kept).
+        let mut moved = Vec::new();
+        for (lang, st) in &stats {
+            for (what, have) in st.counts() {
+                let want = baseline
+                    .get(*lang)
+                    .and_then(|t| t.get(what))
+                    .copied()
+                    .unwrap_or(0);
+                match have.cmp(&want) {
+                    std::cmp::Ordering::Greater => moved.push(format!(
+                        "{lang}.{what}: {have}, baseline {want} (a regression)"
+                    )),
+                    std::cmp::Ordering::Less => moved.push(format!(
+                        "{lang}.{what}: {have}, baseline {want} (better: lower it in {path})"
+                    )),
+                    std::cmp::Ordering::Equal => {}
+                }
+            }
+        }
+        for lang in baseline.keys() {
+            if !stats.contains_key(lang.as_str()) {
+                moved.push(format!("{lang}: in {path} but no files of it were read"));
+            }
+        }
+        if !moved.is_empty() {
+            eprintln!("first differences:");
+            for f in failures.iter().take(40) {
+                eprintln!("  {f}");
+            }
+        }
+        assert!(
+            moved.is_empty(),
+            "parity counts differ from {path}:\n{}",
+            moved.join("\n")
+        );
+        return;
     }
     assert!(
         failures.is_empty(),

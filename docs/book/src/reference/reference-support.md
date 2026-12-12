@@ -29,6 +29,15 @@ and `kind:` filters on it (see
 If fcs misses a form listed as found, that is a bug; if it misses one
 listed as not found, that is a known gap.
 
+**Files with no symbols or references at all.** A file with a line over
+100 KB (minified bundles such as `select2.full.min.js`, generated code) or
+brackets nested more than 500 deep is indexed for text and regex search,
+but not parsed: it has no definitions, references or imports, so symbol
+search, references and the dependency graph do not see it. Parsers can
+crash or take minutes on such files. The symbol search check in CI
+(`src/symbols/search_parity.rs`) leaves these files out for the same
+reason.
+
 ## At a glance
 
 | Language | Calls | Method calls | Type mentions | `new` / constructors | Base classes | Not found (main gaps) |

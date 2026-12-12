@@ -43,6 +43,19 @@ the upgrade; an index saved by this version cannot be read by 0.25.0.
   by the parser check in CI, which now also fails on definitions only the
   fast parser reports, on kind and container differences, on duplicates,
   and when a fast parser refuses more than 1% of files.
+- **Symbol search finds definitions it missed in wider code.** Rust
+  functions named `macro_rules` or `union` (and `union union<'u>`), and
+  TypeScript methods named `const` (`static const<T>(..)`) or `with`
+  were lost; a TypeScript `case ('x'):` label was listed as a method
+  `case`, `&raw const x` in Rust as a constant, and
+  `const f: T = function f() {}` in TypeScript twice. A namespace
+  `declare namespace monaco.editor { .. }` was named `monaco`, so its
+  members had the wrong container. Found by running the parser check on
+  rust-analyzer and VS Code, which CI now does too, against pinned
+  counts of the differences left (`benches/parity/wide.toml`, mostly
+  macro templates such as `quote!`). A new CI step also checks that
+  symbol search, on a built and a reloaded index, returns every
+  definition tree-sitter finds for a sample of names.
 - **`GET /api/check` (and `fcs check --server`) no longer slows searches
   while it runs.** The check read files on the same threads searches scan
   with, so every search queued behind it: on tokio + Django a rare-word

@@ -398,10 +398,16 @@ fn demote_keyword_names(toks: &mut [Tok], close_of: &[u32]) {
                     | TsKw::Do
                     | TsKw::Switch
                     | TsKw::Catch
-                    | TsKw::With
                     | TsKw::Case
                     | TsKw::New
             );
+            // `with` is no statement in TypeScript (modules are strict), so
+            // `{ with() { .. } }` is a method. A generic method
+            // (`static const<T>(v: T)`) has its `(` after the `<..>`.
+            let paren = match toks.get(i + 1).map(|t| t.kind) {
+                Some(TokKind::Lt) if after_modifier => skip_angles(toks, close_of, i + 1),
+                _ => Some(i + 1),
+            };
             let method_start = after_modifier
                 || matches!(
                     prev,
@@ -410,9 +416,9 @@ fn demote_keyword_names(toks: &mut [Tok], close_of: &[u32]) {
             method_start
                 && !matches!(kw, TsKw::Function)
                 && (after_modifier || !statement_kw)
-                && toks.get(i + 1).is_some_and(|t| t.kind == TokKind::LParen)
-                && close_of
-                    .get(i + 1)
+                && paren.is_some_and(|p| toks.get(p).is_some_and(|t| t.kind == TokKind::LParen))
+                && paren
+                    .and_then(|p| close_of.get(p))
                     .map(|&c| c as usize + 1)
                     .is_some_and(|after| match toks.get(after).map(|t| t.kind) {
                         Some(TokKind::LBrace) => true,
@@ -1639,6 +1645,15 @@ pub(super) fn extract_ts_source(
             let mut interface_bodies: FxHashSet<usize> = FxHashSet::default();
             // `type Name = { .. }`: like an interface, its members are signatures.
             let mut type_literal_bodies: FxHashSet<usize> = FxHashSet::default();
+            // `switch (..) { .. }`: a `case (x):` there is a case label, not
+            // a method `case` with a return type.
+            let switch_bodies: FxHashSet<usize> = (0..n.saturating_sub(1))
+                .filter(|&j| {
+                    toks[j].kind == TokKind::Kw(TsKw::Switch) && toks[j + 1].kind == TokKind::LParen
+                })
+                .map(|j| close_of[j + 1] as usize + 1)
+                .filter(|&b| b < n && toks[b].kind == TokKind::LBrace)
+                .collect();
             // Variable declarators marked as `const`/`let`/`var` name -> decl_start_idx
             // (handled directly at `const`/`let`/`var` so `const x: Type = () => {}` works!).
 
@@ -1993,8 +2008,15 @@ pub(super) fn extract_ts_source(
                             }
                             if j < n && toks[j].kind == TokKind::LBrace {
                                 let end_brace = close_of[j] as usize;
+                                // `namespace monaco.editor { .. }` is one
+                                // namespace named `monaco.editor`, as
+                                // tree-sitter has it.
+                                let mut name_tok = toks[nt];
+                                name_tok.end = toks[j - 1].end;
+                                name_tok.end_line = toks[j - 1].end_line;
+                                name_tok.end_col = toks[j - 1].end_col;
                                 record_def!(
-                                    &toks[nt],
+                                    &name_tok,
                                     SymbolType::Module,
                                     span_between(&toks[ns_start], &toks[end_brace])
                                 );
@@ -2021,8 +2043,16 @@ pub(super) fn extract_ts_source(
                             }
                             if j < n && toks[j].kind == TokKind::LParen {
                                 let rp = close_of[j] as usize;
+                                // `const x: T = function x() {}` is one
+                                // definition, already recorded at `x`.
+                                let same_named = i > 0
+                                    && toks[i - 1].kind == TokKind::Eq
+                                    && symbols
+                                        .last()
+                                        .is_some_and(|s| s.name == toks[nt].text(source));
                                 if let Some(body) =
                                     find_body_brace_after_params(&toks, &close_of, rp + 1)
+                                        .filter(|_| !same_named)
                                 {
                                     let end_brace = close_of[body] as usize;
                                     record_def!(
@@ -2517,11 +2547,15 @@ pub(super) fn extract_ts_source(
                         // Inside a class/interface body, object type literal (`m(): T`),
                         // or after a member modifier, even keywords like `import`/`delete`/`default`
                         // are valid method names.
+                        let in_switch_body = open_braces
+                            .last()
+                            .is_some_and(|b_idx| switch_bodies.contains(b_idx));
                         let disallowed_kw = is_control_kw(tok.kind)
-                            && !(in_class_body
-                                || in_interface_body
-                                || has_modifier
-                                || has_return_colon);
+                            && (in_switch_body
+                                || !(in_class_body
+                                    || in_interface_body
+                                    || has_modifier
+                                    || has_return_colon));
 
                         let body_brace = find_body_brace_after_params(&toks, &close_of, rp + 1);
                         // In an interface every member is a signature: `{ .. }` after
@@ -2913,6 +2947,55 @@ export async function run(runner: { import(id: string): Promise<void> }) {\n\
     fn has_call(v: &[SymbolRef], name: &str, line: u32) -> bool {
         v.iter()
             .any(|r| r.name == name && r.line == line && r.kind == RefKind::Call)
+    }
+
+    /// `namespace a.b { }` is one namespace named `a.b`, its members inside
+    /// it (tree-sitter's reading; found by the wide-corpus parity check).
+    #[test]
+    fn test_ts_fast_dotted_namespace() {
+        let src = "declare namespace monaco.editor {\n\
+                   \texport function create(): void;\n\
+                   }\n";
+        let (syms, _, _) = extract_ts_source(src, false, true).expect("fast path");
+        let got: Vec<(&str, Option<&str>)> = syms
+            .iter()
+            .map(|s| (s.name.as_str(), s.container.as_deref()))
+            .collect();
+        assert_eq!(
+            got,
+            [("monaco.editor", None), ("create", Some("monaco.editor"))],
+            "{syms:?}"
+        );
+    }
+
+    /// Keyword-named members and case labels (found by the wide-corpus
+    /// parity check on VS Code).
+    #[test]
+    fn test_ts_fast_keyword_members_and_case_labels() {
+        let src = "export class V<T> {\n\
+                   \tpublic static const<T>(value: T): V<T> { return new V(); }\n\
+                   \tmode(x: string) {\n\
+                   \t\tswitch (x) {\n\
+                   \t\t\tcase ('classic'):\n\
+                   \t\t\t\tbreak;\n\
+                   \t\t}\n\
+                   \t}\n\
+                   }\n\
+                   const u = { query: '', with() { return this; } };\n\
+                   export const add: Sig = function add(a: number): number { return a; };\n";
+        let (syms, _, _) = extract_ts_source(src, false, true).expect("fast path");
+        let got: Vec<(&str, usize)> = syms.iter().map(|s| (s.name.as_str(), s.line)).collect();
+        assert_eq!(
+            got,
+            [
+                ("V", 0),
+                ("const", 1),
+                ("mode", 2),
+                ("with", 9),
+                ("add", 10)
+            ],
+            "{syms:?}"
+        );
     }
 
     /// Anonymous class expressions and returned arrow functions with a
