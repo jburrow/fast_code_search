@@ -477,6 +477,16 @@ mod tests {
             assert!(!q.options.case_sensitive, "case:{no}");
             assert_eq!(q.text, "x");
         }
+        // A quote that does not close before whitespace is an ordinary
+        // character of the argument.
+        let q = parse(r#"x file:"a"b"#);
+        assert_eq!(q.text, "x");
+        assert_eq!(q.include_globs.len(), 1);
+        assert!(
+            q.include_globs[0].contains(r#""a"b"#),
+            "{:?}",
+            q.include_globs
+        );
         // Anything but a yes or a no is text.
         assert_eq!(parse("word:count x").text, "word:count x");
     }

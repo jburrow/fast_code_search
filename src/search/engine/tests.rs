@@ -3443,6 +3443,39 @@ fn path_hits(engine: &SearchEngine, q: &str) -> Vec<String> {
         .collect()
 }
 
+/// A deadline that has not passed changes nothing (found by mutation
+/// testing: no test searched paths with a deadline, which every server
+/// request has).
+#[test]
+fn path_search_with_a_future_deadline_is_complete() {
+    let (_t, engine) = path_search_engine();
+    let parsed = crate::search::parse_query("api");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
+    let with = engine
+        .search_paths(PathQuery::Terms(&parsed), "", "", 50, Some(deadline), None)
+        .unwrap();
+    assert!(!with.truncated);
+    let names: Vec<String> = with.matches.into_iter().map(|m| m.file_path).collect();
+    assert_eq!(names, path_hits(&engine, "api"));
+    assert!(!names.is_empty());
+    // A deadline already passed stops the scan and says so.
+    let past = engine
+        .search_paths(
+            PathQuery::Terms(&parsed),
+            "",
+            "",
+            50,
+            Some(
+                std::time::Instant::now()
+                    .checked_sub(std::time::Duration::from_secs(1))
+                    .unwrap_or_else(std::time::Instant::now),
+            ),
+            None,
+        )
+        .unwrap();
+    assert!(past.truncated && past.matches.is_empty());
+}
+
 #[test]
 fn path_search_finds_a_typed_path() {
     let (_t, engine) = path_search_engine();
