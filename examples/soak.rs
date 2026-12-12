@@ -176,6 +176,11 @@ struct Shared {
     apis: BTreeMap<&'static str, ApiStats>,
     /// Latencies of the current minute, every API together.
     minute: Vec<Duration>,
+    /// Page walks during which the index changed and that listed a hit
+    /// twice or ended off `total_matches`: offset paging is only stable
+    /// while the index stands still (a documented limitation).
+    walks_moved: u64,
+    walks_moved_samples: Vec<String>,
 }
 
 /// A change the canary checker waits for: `present` after a write, gone
@@ -239,6 +244,9 @@ struct Report {
     canary_p99_secs: f64,
     canary_max_secs: f64,
     canaries_late: Vec<String>,
+    /// Page walks that moved because the index changed between pages.
+    walks_moved: u64,
+    walks_moved_samples: Vec<String>,
     settles: Vec<Settle>,
     rss_anon_start_mb: Option<f64>,
     rss_anon_end_mb: Option<f64>,
@@ -465,8 +473,18 @@ fn client_loop(run: Arc<Run>, seed: u64) {
             ),
             "rest_walk" => {
                 let q = pick(&mut rng, &TEXT[..5]);
+                let before = index_updated_at(&http, base);
                 match walk(&http, base, q, "text", 200) {
                     Ok((_, None)) => Ok(200),
+                    // The index changed between pages: report apart.
+                    Ok((_, Some(p))) if index_updated_at(&http, base) != before => {
+                        let mut s = run.shared.lock().unwrap();
+                        s.walks_moved += 1;
+                        if s.walks_moved_samples.len() < 5 {
+                            s.walks_moved_samples.push(p);
+                        }
+                        Ok(200)
+                    }
                     Ok((_, Some(p))) => Err(p),
                     Err(e) => Err(e.to_string()),
                 }
@@ -586,12 +604,25 @@ impl Editor {
         } else {
             let i = self.rng.below(self.created.len());
             let from = self.created[i].clone();
+            // A fresh number: two renames in a row must not pick the same
+            // name, or the second overwrites the first's file.
+            self.next += 1;
             let to = from.with_file_name(format!("r{}.rs", self.next));
             std::fs::rename(&from, &to)?;
             self.created[i] = to;
         }
         Ok(out)
     }
+}
+
+/// When the watcher last changed the index (`/api/status`), to tell
+/// whether the index changed during a page walk.
+fn index_updated_at(http: &reqwest::blocking::Client, base: &str) -> Option<u64> {
+    http.get(format!("{base}/api/status"))
+        .send()
+        .and_then(|r| r.json::<Value>())
+        .ok()
+        .and_then(|v| v["index"]["updated_at_ms"].as_u64())
 }
 
 /// `/api/status`'s count of watcher changes not applied yet. The field is
@@ -1016,6 +1047,8 @@ fn main() -> Result<()> {
         canary_p99_secs: pct(&c.seen, 99.0) / 1000.0,
         canary_max_secs: pct(&c.seen, 100.0) / 1000.0,
         canaries_late: late,
+        walks_moved: shared.walks_moved,
+        walks_moved_samples: shared.walks_moved_samples.clone(),
         settles,
         rss_anon_start_mb: rss.first().map(|p| p.1),
         rss_anon_end_mb: rss.last().map(|p| p.1),
@@ -1080,6 +1113,18 @@ fn markdown(r: &Report) -> String {
         r.canary_max_secs,
         r.canaries_late.len()
     ));
+    let walks = r
+        .apis
+        .iter()
+        .find(|a| a.api == "rest_walk")
+        .map_or(0, |a| a.calls);
+    s.push_str(&format!(
+        "Page walks the index changed under: {} of {walks} listed a hit twice or ended off the total (offset paging is stable only while the index stands still; not counted as errors).\n",
+        r.walks_moved
+    ));
+    for w in &r.walks_moved_samples {
+        s.push_str(&format!("  - {w}\n"));
+    }
     let mb = |v: Option<f64>| v.map_or("–".into(), |m| format!("{m:.0} MB"));
     s.push_str(&format!(
         "Server memory (RssAnon): start {}, end {}, max {}, slope over the second half {}.\n\n",

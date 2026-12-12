@@ -37,6 +37,14 @@ the upgrade; an index saved by this version cannot be read by 0.25.0.
 
 ### Fixed
 
+- **The import graph links `use super::f;` in Rust.** An import of an
+  item that sits directly in a parent or grandparent module
+  (`use super::f;`, `use super::super::Config;`) drew no edge, so
+  `deps:`/`rdeps:` scopes and `fcs graph` missed that dependency. It now
+  links to the ancestor module's file, or to `lib.rs` (else `main.rs`)
+  when the ancestor is the crate root. Found by a new test that generates
+  Rust crates, has rustc check them, and compares the graph with the
+  generator's answer key.
 - **Symbol search no longer lists definitions that don't exist.** fcs's
   own Rust parser took every cast to a raw pointer (`x as *const Notify`)
   for a constant named after the type: tokio had 30 such phantom

@@ -22,7 +22,7 @@ saves after every `--save-after-updates` changes (2,000 by default).
 
 | Part | What it does |
 |---|---|
-| Clients (`--clients`, 8) | Call a weighted mix of APIs and time each call. REST: `/api/search` as text, as a common word (`self`, `return`, `test`, `the`), as regex, symbols and references, plus `/api/symbols` and `/api/file`, and a search walked page by page to its last hit. MCP over HTTP: `search_code` in every mode, `read_file` and `index_status`. Any answer other than 200 is an error. A 429 "busy" is counted on its own. A page walk must not list a hit twice and must end where `total_matches` says. |
+| Clients (`--clients`, 8) | Call a weighted mix of APIs and time each call. REST: `/api/search` as text, as a common word (`self`, `return`, `test`, `the`), as regex, symbols and references, plus `/api/symbols` and `/api/file`, and a search walked page by page to its last hit. MCP over HTTP: `search_code` in every mode, `read_file` and `index_status`. Any answer other than 200 is an error. A 429 "busy" is counted on its own. A page walk must not list a hit twice and must end where `total_matches` says, unless the index changed during the walk: offset paging is only stable while the index stands still (see [How matching compares](../reference/matching.md)), so those walks are counted apart and do not fail the run. The settle walks run with the editor paused, and there any repeat fails. |
 | Editor (`--edits-per-sec`, 5) | Appends a line to an existing `.rs` or `.py` file, creates a new file under `_soak/`, or deletes or renames a file it created. Every change carries a unique made-up word, called a canary. |
 | Canary checker | Searches for each canary until it shows up, or until it is gone after a delete, and records how long that took. A canary that has not shown up after `--max-canary-secs` (30) is late. |
 | Sampler | Every 5 seconds: the server's `RssAnon`, the changes it has not applied yet, and the latency of the calls made since the last sample. |
@@ -61,6 +61,15 @@ clients, 5 edits a second, settles at 80 s and at the end:
 - Both settles: nothing pending within 1 s, 12 searches with 0 differences
   from `rg`, and `/api/check` clean in 3.3 s. Client p99 during the check
   was 73 ms, the same as without it.
+
+A 30-minute run the same day (seed 30, settles every 10 minutes, with
+other builds running on the same 4 cores, so its latencies are high):
+about 488,000 calls and 0 errors. 8,098 canaries showed up with a median
+of 0.48 s (max 1.92 s), and none were late. All three settles found 0
+differences from `rg` and a clean check. Memory went from 176 to 241 MB
+(max 254 MB), and grew by 79 MB/hour over the second half. One page walk
+listed a hit twice while files were changing. That run is what led to
+counting such walks apart and documenting the limitation.
 
 ## Known gaps
 

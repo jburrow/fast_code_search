@@ -1254,7 +1254,31 @@ impl DependencyIndex {
                     idx += 1;
                     dir = parent_fast(dir)?;
                 }
-                self.resolve_rust_segments_id(dir, &segments[idx..], buf)
+                if let Some(id) = self.resolve_rust_segments_id(dir, &segments[idx..], buf) {
+                    return Some(id);
+                }
+                // `use super::f;`: no module file below the ancestor is
+                // named, so `f` is an item of the ancestor module itself
+                // (as rustc resolves it): its file, `dir.rs` or
+                // `dir/mod.rs`, or `lib.rs` (else `main.rs`) when the
+                // ancestor is the crate root.
+                if idx < segments.len() {
+                    if let Some(id) = self.resolve_rust_segments_id(dir, &[], buf) {
+                        return Some(id);
+                    }
+                }
+                let dir = dir.to_path_buf();
+                if dir.as_path() == ctx.crate_src(self) {
+                    for root in ["lib.rs", "main.rs"] {
+                        buf.clear();
+                        buf.push(&dir);
+                        buf.push(root);
+                        if let Some(id) = self.indexed_id(buf) {
+                            return Some(id);
+                        }
+                    }
+                }
+                None
             }
             // `mod foo;` or `use foo::bar` naming a sibling module, the
             // crate's own library by name (`use my_crate::x` from `main.rs`,

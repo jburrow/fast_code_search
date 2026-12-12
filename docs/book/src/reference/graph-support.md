@@ -42,6 +42,7 @@ have symbols, but get no import edges.
 |---|---|
 | `use crate::a::b;` | yes, from the nearest `Cargo.toml`'s `src/` |
 | `use self::a;`, `use super::super::a;` | yes, relative to the module's directory (`foo/` for `foo.rs`; the file's directory for `mod.rs`, `lib.rs`, `main.rs`) |
+| `use super::f;`, `use super::super::Config;` (an item of an ancestor module) | yes, to that module's file (`lib.rs`, else `main.rs`, at the crate root) |
 | `use a::b;` where `a` is a sibling module | yes |
 | `use my_crate::a;` inside `my_crate` | yes (`[lib] name`, else `[package] name` with `-` as `_`) |
 | `use a::{b, c};`, `use a::*;`, `use a as b;` | yes, to the longest module path that exists (`a/b.rs`, then `a/b/mod.rs`) |

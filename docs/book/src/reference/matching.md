@@ -96,7 +96,12 @@ These follow from fcs being a code search server rather than a line filter.
   each range ranks the same sample, paging with `offset` (MCP's
   `search_code`, `fcs --offset`, the API) returns each hit once, with no
   repeats or gaps; only the switch at result 1000 can differ, and only for
-  a search that hit its budget. When a limit is reached, the total is
+  a search that hit its budget. This holds while the index stands still.
+  If the watcher applies a change between two page requests, and a
+  changed file holds hits of the search, the hits after it can move by
+  that file's count: a hit can then show up on two pages or on none.
+  Start again from offset 0 to be sure. The [soak](../benchmarks/soak.md)
+  measured this in 1 of 25,723 page walks made while files were changing. When a limit is reached, the total is
   shown as "N+" rather than as a count, and the response names the limit
   (`limits_hit`: `match_budget`, `per_file_cap`, `timeout`, `max_files`
   or `indexing`; `fcs` prints it, MCP adds a "Results capped" line, gRPC
