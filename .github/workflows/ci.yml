@@ -111,6 +111,25 @@ jobs:
           fi
           exit "$status"
 
+      # Branch views (tests/branch_oracle.rs) against rg: more random
+      # layouts than the default run, and the live-rescan history on a
+      # seed of its own; fixed seeds on pull requests.
+      - name: Branch views against ripgrep
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        env:
+          PROPTEST_RNG_SEED: ${{ github.event.inputs.seed || (github.event_name == 'pull_request' && '1' || github.run_id) }}
+          FCS_SEED: ${{ github.event.inputs.seed || (github.event_name == 'pull_request' && '1' || github.run_id) }}
+          FCS_REQUIRE_RG: "1"
+        run: |
+          set -o pipefail
+          status=0
+          PROPTEST_CASES=1000 cargo test --release --test branch_oracle --no-fail-fast 2>&1 | tee test-branches.log || status=$?
+          if [ "$status" -ne 0 ]; then
+            bash .github/scripts/annotate-test-log.sh test-branches.log
+          fi
+          exit "$status"
+
       # The contract walk (tests/contract_walk.rs) runs in the step above
       # without its browser leg; here with it: the web page in headless
       # Chromium, LOAD MORE and "Show N more hits" pressed to the end, must

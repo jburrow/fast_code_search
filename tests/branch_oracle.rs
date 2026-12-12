@@ -17,20 +17,28 @@
 //! | `-changed:NAME` | every file but the matching branches' files: the base, the other branches, and files directly in the branch root (the guide's "Files directly in the branch root") |
 //!
 //! The file list comes from the layout the test wrote, never from fcs, and
-//! rg decides which lines match. Needs `rg` on PATH; without it the test
+//! rg decides which lines match.
+//!
+//! A second test changes the layout while the real watch loop runs: each
+//! step rewrites the tree into a new random layout (base files changed,
+//! added and deleted through the watcher; branch files and whole branch
+//! folders through the timed branch rescan, every second here). After each
+//! step every word under every filter must converge to rg's answer. Seeded
+//! by `FCS_SEED` (default 1); the seed is printed on failure. Needs `rg` on PATH; without it the test
 //! prints a note and passes, unless `FCS_REQUIRE_RG=1` is set.
 
 use fast_code_search::config::{BranchesConfig, IndexerConfig};
 use fast_code_search::search::{
-    create_progress_broadcaster, run_background_indexer, BackgroundIndexerConfig, IndexingProgress,
-    SearchEngine, SearchMode, SearchRequest, SearchSettings,
+    create_progress_broadcaster, run_background_indexer, watch_loop, BackgroundIndexerConfig,
+    IndexingProgress, SearchEngine, SearchMode, SearchRequest, SearchSettings, WatchLoopConfig,
 };
 use proptest::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
 
 /// Paths a base file or a branch file can have.
 const PATHS: &[&str] = &[
@@ -284,26 +292,31 @@ fn rg_available() -> bool {
     ok
 }
 
-fn check(layout: &Layout, word: &str, filter: &Filter) -> Result<(), TestCaseError> {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap();
-    write(layout, &root);
+fn layout_config(root: &Path, watch: bool, rescan_secs: u64) -> IndexerConfig {
     let main = root.join("main").to_string_lossy().into_owned();
     let mut config = IndexerConfig {
         paths: vec![main.clone()],
-        watch: false,
+        watch,
         branches: Some(BranchesConfig {
             root: root.join("branches").to_string_lossy().into_owned(),
             base: Some(main),
             symbols: false,
-            rescan_secs: 0,
+            rescan_secs,
         }),
         ..Default::default()
     };
     config.include_branch_roots();
-    let engine = index(&config);
-    let engine = engine.read().unwrap();
+    config
+}
 
+/// Compare one search with rg: `Err` describes the difference.
+fn compare(
+    engine: &SearchEngine,
+    root: &Path,
+    layout: &Layout,
+    word: &str,
+    filter: &Filter,
+) -> Result<(), String> {
     let query = format!("{word}{}", filter.text());
     let req = SearchRequest {
         query: query.clone(),
@@ -314,14 +327,15 @@ fn check(layout: &Layout, word: &str, filter: &Filter) -> Result<(), TestCaseErr
     let limits = req.limits(&SearchSettings::default(), None).unwrap();
     let result = engine.run(&req, limits);
     let Some(files) = covered(layout, filter) else {
-        prop_assert!(
-            result.is_err(),
-            "{query:?} names no branch and must be an error, got {:?}",
-            result.map(|o| o.matches.len())
-        );
-        return Ok(());
+        return match result {
+            Err(_) => Ok(()),
+            Ok(o) => Err(format!(
+                "{query:?} names no branch and must be an error, got {} hits",
+                o.matches.len()
+            )),
+        };
     };
-    let out = result.map_err(|e| TestCaseError::fail(format!("{query:?}: {e}")))?;
+    let out = result.map_err(|e| format!("{query:?}: {e}"))?;
     let got: BTreeSet<(String, usize)> = out
         .matches
         .iter()
@@ -332,19 +346,29 @@ fn check(layout: &Layout, word: &str, filter: &Filter) -> Result<(), TestCaseErr
     if got != want {
         let missing: Vec<_> = want.difference(&got).take(10).collect();
         let extra: Vec<_> = got.difference(&want).take(10).collect();
-        return Err(TestCaseError::fail(format!(
+        return Err(format!(
             "{query:?}: {} hits, rg {}; missing {missing:?}; extra {extra:?}\nfiles covered: {files:?}",
             got.len(),
             want.len()
-        )));
+        ));
     }
-    prop_assert_eq!(
-        out.info.total_matches,
-        Some(got.len()),
-        "total for {:?}",
-        query
-    );
+    if out.info.total_matches != Some(got.len()) {
+        return Err(format!(
+            "{query:?}: total {:?}, listed {}",
+            out.info.total_matches,
+            got.len()
+        ));
+    }
     Ok(())
+}
+
+fn check(layout: &Layout, word: &str, filter: &Filter) -> Result<(), TestCaseError> {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    write(layout, &root);
+    let engine = index(&layout_config(&root, false, 0));
+    let engine = engine.read().unwrap();
+    compare(&engine, &root, layout, word, filter).map_err(TestCaseError::fail)
 }
 
 proptest! {
@@ -364,5 +388,135 @@ proptest! {
             return Ok(());
         }
         check(&layout, word, &filter)?;
+    }
+}
+
+/// Every filter worth asking about `layout`: none, all, and each branch
+/// (existing or gone) by name in each view, plus a glob.
+fn filters(layout: &Layout) -> Vec<Filter> {
+    let mut out = vec![
+        Filter::None,
+        Filter::Branch(vec!["*".into()]),
+        Filter::Changed("*".into()),
+        Filter::Branch(vec!["feat-*".into()]),
+    ];
+    let _ = layout;
+    for b in BRANCHES {
+        out.push(Filter::Branch(vec![b.to_string()]));
+        out.push(Filter::Changed(b.to_string()));
+        out.push(Filter::NotChanged(b.to_string()));
+    }
+    out
+}
+
+/// Rewrite the tree under `root` from `old` into `new`: delete files `new`
+/// lacks (and branch folders it lacks), write files whose text changed.
+fn rewrite(root: &Path, old: &Layout, new: &Layout) {
+    let paths = |l: &Layout| -> BTreeMap<String, String> {
+        let mut m: BTreeMap<String, String> = l
+            .base
+            .iter()
+            .map(|(p, b)| (format!("main/{p}"), b.clone()))
+            .collect();
+        for (b, files) in &l.branches {
+            for (p, body) in files {
+                m.insert(format!("branches/{b}/{p}"), body.clone());
+            }
+        }
+        m.insert("branches/stray.txt".into(), l.stray.clone());
+        m
+    };
+    let (before, after) = (paths(old), paths(new));
+    for rel in before.keys().filter(|r| !after.contains_key(*r)) {
+        std::fs::remove_file(root.join(rel)).unwrap();
+    }
+    for b in old
+        .branches
+        .keys()
+        .filter(|b| !new.branches.contains_key(*b))
+    {
+        std::fs::remove_dir_all(root.join("branches").join(b)).unwrap();
+    }
+    for (rel, body) in &after {
+        if before.get(rel) != Some(body) {
+            let p = root.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, body).unwrap();
+        }
+    }
+}
+
+#[test]
+fn branch_views_follow_rescans_and_watched_base_changes() {
+    use proptest::strategy::ValueTree;
+    use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+    if !rg_available() {
+        return;
+    }
+    let seed: u64 = std::env::var("FCS_SEED")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(1);
+    let mut bytes = [0u8; 32];
+    bytes[..8].copy_from_slice(&seed.to_le_bytes());
+    let mut runner = TestRunner::new_with_rng(
+        Config::default(),
+        TestRng::from_seed(RngAlgorithm::ChaCha, &bytes),
+    );
+    let mut next = || layout().new_tree(&mut runner).unwrap().current();
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let mut current = next();
+    write(&current, &root);
+    let config = layout_config(&root, true, 1);
+    let engine = index(&config);
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let watcher = watch_loop::start_watcher(&config).expect("watcher");
+    let cfg = WatchLoopConfig {
+        indexer: config.clone(),
+        engine: engine.clone(),
+        shutdown: shutdown.clone(),
+        batch_window: watch_loop::DEFAULT_BATCH_WINDOW,
+    };
+    let watch = std::thread::spawn(move || watch_loop::run(watcher, cfg));
+
+    let mut failure = None;
+    for step in 0..8 {
+        if step > 0 {
+            let new = next();
+            rewrite(&root, &current, &new);
+            current = new;
+        }
+        // Converge: the rescan runs every second, the watcher within its
+        // batch window; macOS can deliver events seconds late.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let last = loop {
+            let differences: Vec<String> = {
+                let e = engine.read().unwrap();
+                WORDS
+                    .iter()
+                    .flat_map(|w| filters(&current).into_iter().map(move |f| (w, f)))
+                    .filter_map(|(w, f)| compare(&e, &root, &current, w, &f).err())
+                    .collect()
+            };
+            if differences.is_empty() || Instant::now() > deadline {
+                break differences;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        };
+        if !last.is_empty() {
+            failure = Some(format!(
+                "seed {seed}, step {step}: {} searches still differ after 30 s, first: {}\nlayout: {current:#?}",
+                last.len(),
+                last[0]
+            ));
+            break;
+        }
+    }
+    shutdown.store(true, Ordering::Relaxed);
+    let _ = watch.join();
+    if let Some(f) = failure {
+        panic!("{f}");
     }
 }
