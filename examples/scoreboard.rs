@@ -341,6 +341,17 @@ impl Run<'_> {
                 score.listen_secs = Some(listen.as_secs_f64());
                 score.ready_secs = Some(ready.as_secs_f64());
                 std::thread::sleep(Duration::from_secs(5));
+                // Keep searching until both p99s rest on enough searches
+                // (a short restart gave 38-86, and a p99 of those is the
+                // slowest one: the target flapped on 4 of 27 nights).
+                let deadline = Instant::now() + Duration::from_secs(120);
+                while Instant::now() < deadline {
+                    let (text, symbol) = load.samples();
+                    if text >= MIN_P99_SAMPLES && symbol >= MIN_P99_SAMPLES {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(200));
+                }
             }
             _ => {
                 // The restart's own check of the tree runs first: changes
@@ -610,6 +621,9 @@ impl Outcome {
 /// Fewest latencies a p99 target is checked on: with fewer, the 99th
 /// percentile is the maximum, and one slow search out of 50 flapped the
 /// warm-restart target on 4 of 27 nights with no code change (Nov 2026).
+/// The cold-build and warm-restart scenarios search until they have this
+/// many of each kind (at most two minutes past ready), so their p99 is
+/// still checked.
 const MIN_P99_SAMPLES: u64 = 100;
 
 impl Load {
@@ -710,6 +724,12 @@ impl Load {
             threads,
             outcome,
         }
+    }
+
+    /// Answered (text and regex, symbol and reference) searches so far.
+    fn samples(&self) -> (u64, u64) {
+        let o = self.outcome.lock().unwrap();
+        (o.latencies.len() as u64, o.symbol_latencies.len() as u64)
     }
 
     fn stop(self) -> Outcome {

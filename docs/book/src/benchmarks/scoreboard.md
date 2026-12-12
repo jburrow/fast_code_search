@@ -56,7 +56,9 @@ The searchers cycle through cheap and expensive queries (`task_17_`,
 | `turned_away` | Searches answered 503 ("index is being updated") | 0 |
 | `refused`, `errors` | No connection after the server first answered; any other failure | 0 |
 | `incomplete` | Answered while the index was still being built or checked (the answer says so) | reported |
-| `p50_ms`, `p99_ms`, `max_ms` | Search time as the client sees it, HTTP included | per scenario |
+| `p50_ms`, `p99_ms`, `max_ms` | Search time of text and regex searches as the client sees it, HTTP included. A p99 target is checked only on 100 searches or more (fewer, and the 99th percentile is the slowest one); the start-up scenarios keep searching until they have 100 of each kind, at most two minutes past ready | per scenario |
+| `symbol_p50_ms`, `symbol_p99_ms`, `symbol_max_ms` | The same for symbol and reference searches, which the searchers mix in | reported |
+| `latency_samples`, `symbol_samples` | How many searches of each kind the percentiles rest on | reported |
 | `listen_secs`, `ready_secs` | From start until the server answers anything, and until `/api/ready` | per scenario |
 | `fresh_secs` | From the last change until the index matches the disk: nothing pending, and 100 of the changed files checked against the disk with `/api/status?paths=` | per scenario |
 | `not_settled` | The index never matched the disk within `--settle-seconds` | 0 |
@@ -148,8 +150,14 @@ and its files cost what real files cost to parse.
 
 ## Known gaps
 
-- **The overflow scenario fails its zero target** (one `backlog`
-  capture) until indexing throughput improves; see above.
+- **The table above is from October.** The perf work since then made
+  most of these 3-4x faster; the nightly's own table is in its job
+  summary and, since December 2026, in a `Scoreboard` annotation on the
+  run (readable through the checks API). The targets are re-baselined
+  from two nightly runs.
+- The overflow scenario's `backlog` capture (issue #205) has not
+  happened on a nightly run since 30 October 2026, after the indexing
+  speed-ups; its zero target holds.
 
 - **After a restart, answers say the index is incomplete for a while.**
   Loading takes 2 to 3 s at 200,000 files. After that the server walks
