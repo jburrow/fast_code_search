@@ -20,6 +20,11 @@ name: Scale scoreboard
 # build, a load, a stream of edits, a burst, a shutdown save), starts it
 # again and checks the index comes back right (examples/chaos.rs). Pull
 # requests use a fixed seed; other runs a new one, printed in the log.
+#
+# The third job is the soak (examples/soak.rs): REST and MCP clients search
+# tokio and Django while an editor keeps changing files; every change must
+# become searchable, and at each settle point searches must match rg and
+# /api/check must be clean. 20 minutes nightly, 4 on pull requests.
 
 on:
   schedule:
@@ -42,6 +47,7 @@ on:
       - "src/index_lock.rs"
       - "examples/scoreboard.rs"
       - "examples/chaos.rs"
+      - "examples/soak.rs"
       - "examples/support/**"
       - "benches/scoreboard/**"
       - ".github/workflows/scoreboard.yml"
@@ -167,4 +173,72 @@ jobs:
             chaos.md
             chaos.json
             ${{ runner.temp }}/chaos/run/failed-*.log
+          if-no-files-found: ignore
+
+  soak:
+    name: Soak
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check out tokio (corpus)
+        uses: actions/checkout@v4
+        with:
+          repository: tokio-rs/tokio
+          ref: tokio-1.45.0
+          path: bench-corpus/tokio
+          fetch-depth: 1
+      - name: Check out django (corpus)
+        uses: actions/checkout@v4
+        with:
+          repository: django/django
+          ref: "5.2"
+          path: bench-corpus/django
+          fetch-depth: 1
+
+      - name: Install Protoc and ripgrep
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler ripgrep
+
+      - name: Setup Rust toolchain (pinned by rust-toolchain.toml)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.98.1"
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build the server and the harness
+        run: cargo build --release --bins --example soak
+
+      - name: Soak
+        run: |
+          target/release/examples/soak --dir "$RUNNER_TEMP/soak" \
+            --minutes "$MINUTES" --settle-every "$SETTLE" --clients 4 \
+            --edits-per-sec 5 --seed "$SEED" \
+            --markdown soak.md --json soak.json \
+            bench-corpus/tokio bench-corpus/django
+        env:
+          MINUTES: ${{ github.event_name == 'pull_request' && '4' || '20' }}
+          SETTLE: ${{ github.event_name == 'pull_request' && '1.5' || '5' }}
+          SEED: ${{ github.event.inputs.seed || (github.event_name == 'pull_request' && '1' || github.run_id) }}
+
+      - name: Report
+        if: always()
+        run: |
+          test -f soak.md || exit 0
+          cat soak.md >> "$GITHUB_STEP_SUMMARY"
+          # One line as an annotation, readable through the REST API.
+          grep -E '^(Canaries|Server memory)' soak.md | tr '\n' ' ' \
+            | sed 's/^/::notice title=Soak::/' || true
+
+      - name: Keep the report and the server log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: soak
+          path: |
+            soak.md
+            soak.json
+            ${{ runner.temp }}/soak/server.log
           if-no-files-found: ignore
