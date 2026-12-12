@@ -30,6 +30,16 @@ the upgrade; an index saved by this version cannot be read by 0.25.0.
   itself is the same size, the extra is working memory the allocator keeps
   after the faster build. tokio + Django: +4%, within noise.
 
+### Fixed
+
+- **`GET /api/check` (and `fcs check --server`) no longer slows searches
+  while it runs.** The check read files on the same threads searches scan
+  with, so every search queued behind it: on tokio + Django a rare-word
+  search went from 4 ms to about 220 ms (p95) during a check, and up to
+  2 s under load. The check now uses a thread pool of its own with half
+  the CPUs; search p95 during a check is 4.8 ms, and the check takes
+  about as long as before.
+
 ## [0.25.0] - 2026-12-10
 
 Speed. Indexing, updates and almost every search are much faster than in

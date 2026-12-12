@@ -37,7 +37,7 @@ mod server;
 
 use anyhow::{bail, Context, Result};
 use clap::Parser;
-use load_tree::{generate, path_of, script, MIXED};
+use load_tree::{generate, path_of, script, MIXED, SYMBOL_QUERIES};
 use rayon::prelude::*;
 use serde::Serialize;
 use server::{client, free_port, Server};
@@ -115,9 +115,21 @@ struct Score {
     /// No connection after the server had answered once.
     refused: u64,
     errors: u64,
+    /// Latency of answered text and regex searches.
     p50_ms: f64,
     p99_ms: f64,
     max_ms: f64,
+    /// How many latencies `p50_ms`/`p99_ms` come from. Below
+    /// `MIN_P99_SAMPLES` a p99 is just the largest value, so a `p99_ms`
+    /// target is not checked (the `max_ms` target is).
+    latency_samples: u64,
+    /// The same for symbol and reference searches (`symbols=true`,
+    /// `references=true`), which take other code paths: a symbol-search
+    /// slowdown at scale (#283) passed every text-only gate.
+    symbol_p50_ms: f64,
+    symbol_p99_ms: f64,
+    symbol_max_ms: f64,
+    symbol_samples: u64,
     /// Seconds from start until the server answered any request.
     #[serde(skip_serializing_if = "Option::is_none")]
     listen_secs: Option<f64>,
@@ -371,9 +383,14 @@ impl Run<'_> {
         score.busy = outcome.busy;
         score.refused = outcome.refused;
         score.errors = outcome.errors;
-        score.p50_ms = outcome.percentile_ms(0.50);
-        score.p99_ms = outcome.percentile_ms(0.99);
-        score.max_ms = outcome.percentile_ms(1.0);
+        score.p50_ms = outcome.percentile_ms(false, 0.50);
+        score.p99_ms = outcome.percentile_ms(false, 0.99);
+        score.max_ms = outcome.percentile_ms(false, 1.0);
+        score.latency_samples = outcome.samples(false);
+        score.symbol_p50_ms = outcome.percentile_ms(true, 0.50);
+        score.symbol_p99_ms = outcome.percentile_ms(true, 0.99);
+        score.symbol_max_ms = outcome.percentile_ms(true, 1.0);
+        score.symbol_samples = outcome.samples(true);
 
         score.check_problems = match server.check() {
             Ok(r) => {
@@ -543,8 +560,9 @@ fn sample(items: &[usize], n: usize) -> Vec<usize> {
     items.iter().step_by(step).take(n).copied().collect()
 }
 
-/// Threads searching back to back over HTTP, with `MIXED` queries, plus
-/// (with `sweeper`) one regex that reads every file, every 3 s.
+/// Threads searching back to back over HTTP, with `MIXED` text and regex
+/// queries and `SYMBOL_QUERIES` symbol and reference searches in turn,
+/// plus (with `sweeper`) one regex that reads every file, every 3 s.
 struct Load {
     stop: Arc<AtomicBool>,
     threads: Vec<std::thread::JoinHandle<()>>,
@@ -560,19 +578,39 @@ struct Outcome {
     busy: u64,
     refused: u64,
     errors: u64,
+    /// Answered text and regex searches.
     latencies: Vec<Duration>,
+    /// Answered symbol and reference searches.
+    symbol_latencies: Vec<Duration>,
 }
 
 impl Outcome {
-    fn percentile_ms(&self, p: f64) -> f64 {
-        let mut l = self.latencies.clone();
+    fn percentile_ms(&self, symbols: bool, p: f64) -> f64 {
+        let mut l = if symbols {
+            self.symbol_latencies.clone()
+        } else {
+            self.latencies.clone()
+        };
         if l.is_empty() {
             return 0.0;
         }
         l.sort();
         l[((l.len() - 1) as f64 * p).round() as usize].as_secs_f64() * 1000.0
     }
+
+    fn samples(&self, symbols: bool) -> u64 {
+        if symbols {
+            self.symbol_latencies.len() as u64
+        } else {
+            self.latencies.len() as u64
+        }
+    }
 }
+
+/// Fewest latencies a p99 target is checked on: with fewer, the 99th
+/// percentile is the maximum, and one slow search out of 50 flapped the
+/// warm-restart target on 4 of 27 nights with no code change (Nov 2026).
+const MIN_P99_SAMPLES: u64 = 100;
 
 impl Load {
     fn start(base: &str, searchers: usize, sweeper: bool) -> Self {
@@ -595,17 +633,28 @@ impl Load {
                 let mut n = t;
                 while !stop.load(Ordering::Relaxed) {
                     n += 1;
-                    let (regex, text) = if is_sweeper {
+                    // Text and regex queries in turn with symbol and
+                    // reference searches; the sweeper only its regex.
+                    let turn = n % (MIXED.len() + SYMBOL_QUERIES.len());
+                    let (param, text, symbol) = if is_sweeper {
                         // No trigram to narrow it down and no match: every
                         // file is read.
-                        (true, r"[qxz]{4}\d")
+                        ("regex", r"[qxz]{4}\d", false)
+                    } else if turn < MIXED.len() {
+                        let (regex, text) = MIXED[turn];
+                        (if regex { "regex" } else { "text" }, text, false)
                     } else {
-                        MIXED[n % MIXED.len()]
+                        let (refs, name) = SYMBOL_QUERIES[turn - MIXED.len()];
+                        (if refs { "references" } else { "symbols" }, name, true)
                     };
                     let t0 = Instant::now();
+                    let mut query = vec![("q", text), ("max", "50")];
+                    if param != "text" {
+                        query.push((param, "true"));
+                    }
                     let r = http
                         .get(format!("{base}/api/search"))
-                        .query(&[("q", text), ("max", "50"), ("regex", &regex.to_string())])
+                        .query(&query)
                         .send()
                         .and_then(|r| {
                             let status = r.status();
@@ -622,7 +671,11 @@ impl Load {
                                 200 => {
                                     o.answered += 1;
                                     o.incomplete += u64::from(incomplete);
-                                    o.latencies.push(took);
+                                    if symbol {
+                                        o.symbol_latencies.push(took);
+                                    } else {
+                                        o.latencies.push(took);
+                                    }
                                 }
                                 503 => o.turned_away += 1,
                                 429 => o.busy += 1,
@@ -815,10 +868,10 @@ fn render_markdown(scores: &[Score]) -> String {
     let files = scores.first().map(|s| s.files).unwrap_or(0);
     let _ = writeln!(out, "Scoreboard, {files} files\n");
     out.push_str(
-        "| Scenario | Searches | Incomplete | Turned away | Busy | Refused | Errors | p50 | p99 | Max | Listening | Ready | Changed | Fresh after | Max pending | Rescans | Peak own memory | Peak RSS | CPU | Captures | Crashes | Check problems |\n",
+        "| Scenario | Searches | Incomplete | Turned away | Busy | Refused | Errors | p50 | p99 | Max | Symbol p99 | Symbol max | Listening | Ready | Changed | Fresh after | Max pending | Rescans | Peak own memory | Peak RSS | CPU | Captures | Crashes | Check problems |\n",
     );
     out.push_str(
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n",
     );
     for s in scores {
         let fresh = match (s.changed, s.fresh_secs) {
@@ -827,7 +880,7 @@ fn render_markdown(scores: &[Score]) -> String {
         };
         let _ = writeln!(
             out,
-            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
             s.scenario,
             s.searches,
             s.incomplete,
@@ -838,6 +891,8 @@ fn render_markdown(scores: &[Score]) -> String {
             ms(s.p50_ms),
             ms(s.p99_ms),
             ms(s.max_ms),
+            ms(s.symbol_p99_ms),
+            ms(s.symbol_max_ms),
             opt_secs(s.listen_secs),
             opt_secs(s.ready_secs),
             s.changed.map(|c| c.to_string()).unwrap_or_else(|| "–".into()),
@@ -890,6 +945,18 @@ fn check_targets(scores: &[Score], path: &Path, files: usize) -> Result<Vec<Stri
             }
         }
         for (k, limit) in targets {
+            let samples = match k.as_str() {
+                "p99_ms" => Some(s.latency_samples),
+                "symbol_p99_ms" => Some(s.symbol_samples),
+                _ => None,
+            };
+            if let Some(n) = samples.filter(|&n| n < MIN_P99_SAMPLES) {
+                eprintln!(
+                    "note: {}: {k} not checked, from {n} searches (under {MIN_P99_SAMPLES} it is the maximum; the max target applies)",
+                    s.scenario
+                );
+                continue;
+            }
             match value.get(&k).and_then(|v| v.as_f64()) {
                 Some(v) if v > limit => {
                     misses.push(format!("{}: {k} = {v} (target {limit})", s.scenario));

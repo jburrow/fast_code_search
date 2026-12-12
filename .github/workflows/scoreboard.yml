@@ -53,6 +53,10 @@ on:
       stream_seconds:
         description: "How long the stream scenario changes files"
         default: "600"
+      seed:
+        description: "Replay a chaos seed (a failed run's id) instead of a new one"
+        required: false
+        default: ""
 
 env:
   CARGO_TERM_COLOR: always
@@ -139,7 +143,7 @@ jobs:
             --markdown chaos.md --json chaos.json
         env:
           ROUNDS: ${{ github.event_name == 'pull_request' && '40' || '100' }}
-          SEED: ${{ github.event_name == 'pull_request' && '1' || github.run_id }}
+          SEED: ${{ github.event.inputs.seed || (github.event_name == 'pull_request' && '1' || github.run_id) }}
 
       - name: Report
         if: always()

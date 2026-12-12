@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [main, master]
   workflow_dispatch:
+    inputs:
+      seed:
+        description: "Replay a seed (a failed run's id) instead of a new one"
+        required: false
+        default: ""
 
 env:
   CARGO_TERM_COLOR: always
@@ -81,7 +86,7 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         shell: bash
         env:
-          PROPTEST_RNG_SEED: ${{ github.event_name == 'pull_request' && '1' || github.run_id }}
+          PROPTEST_RNG_SEED: ${{ github.event.inputs.seed || (github.event_name == 'pull_request' && '1' || github.run_id) }}
         run: |
           set -o pipefail
           status=0

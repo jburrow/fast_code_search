@@ -5,6 +5,15 @@ name: main health
 # Benchmarks workflow failed on every push and nobody noticed; a red run on
 # main should be as loud as a red check on a PR. Pull request runs are
 # ignored: their checks already show on the PR.
+#
+# Seeded failures stay open. Steps that draw random cases (generated
+# backtest queries, proptest, generated Python trees, chaos kills) use the
+# run id as their seed on main, so the next run tries different cases and
+# usually passes whether or not the bug was fixed. In October 2026 a CRLF
+# regex bug found by a random seed was closed this way and sat for 22 hours.
+# When a step in SEEDED fails, the issue is labelled `seeded`, names the
+# seed and how to replay it, and is closed by hand once the seed replays
+# green or a fix lands, never by the next green run.
 on:
   workflow_run:
     workflows:
@@ -22,6 +31,7 @@ on:
 
 permissions:
   issues: write
+  actions: read
 
 concurrency:
   group: main-health-${{ github.event.workflow_run.name }}
@@ -45,6 +55,7 @@ jobs:
           CONCLUSION: ${{ github.event.workflow_run.conclusion }}
           RUN_URL: ${{ github.event.workflow_run.html_url }}
           SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
           BRANCH: ${{ github.event.workflow_run.head_branch }}
           TRIGGER: ${{ github.event.workflow_run.event }}
         run: |
@@ -54,15 +65,40 @@ jobs:
             --description "A workflow is failing on main" 2>/dev/null || true
           open=$(gh issue list --label main-red --state open --limit 100 \
             --json number,title --jq ".[] | select(.title == \"$title\") | .number" | head -1)
+          gh label create seeded --color FBCA04 \
+            --description "Failed on a random seed: replay the seed before closing" 2>/dev/null || true
           line="\`$WORKFLOW\` $CONCLUSION on \`$BRANCH\` at ${SHA:0:7} ($TRIGGER): $RUN_URL"
+          # Steps whose cases come from the run id on main (see the top).
+          SEEDED='^(Run the lifecycle model longer|Run the backtest|Run the backtest on a reloaded and a watched index|Discovery against ripgrep|Search properties against ripgrep|Symbol search against tree-sitter|Python \(generated codebases with an answer key\)|Kill and restart)$'
           if [ "$CONCLUSION" = success ]; then
             if [ -n "$open" ]; then
-              gh issue close "$open" --comment "Green again: $line"
-            fi
-          elif [ -n "$open" ]; then
-            gh issue comment "$open" --body "Still red: $line"
-          else
-            gh issue create --title "$title" --label main-red --body "$line
+              labels=$(gh issue view "$open" --json labels --jq '[.labels[].name] | join(",")')
+              case ",$labels," in
+                *,seeded,*)
+                  gh issue comment "$open" --body "Green on a new seed: $line
 
-          Fix it or explain it before merging more work (see CLAUDE.md, \"Keeping main healthy\"). This issue closes itself when \`$WORKFLOW\` next succeeds."
+          This does not show the failure is fixed: the failing seed has not been replayed. Close this issue by hand once a fix lands or the seed replays green (see the first message)." ;;
+                *) gh issue close "$open" --comment "Green again: $line" ;;
+              esac
+            fi
+            exit 0
+          fi
+          failed=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/jobs?per_page=100" \
+            --jq '.jobs[].steps[]? | select(.conclusion == "failure") | .name' || true)
+          seeded=$(printf '%s\n' "$failed" | grep -E "$SEEDED" | sort -u | paste -sd, - || true)
+          replay=""
+          if [ -n "$seeded" ]; then
+            replay="
+
+          Seeded steps failed: $seeded. Their seed was the run id, **$RUN_ID** (\`graph oracle\`: seeds from $((RUN_ID % 1000000))). Replay it: \`gh workflow run \"$WORKFLOW\" -f seed=$RUN_ID\` (or locally, \`PROPTEST_RNG_SEED=$RUN_ID\` for proptest steps, \`--seed $RUN_ID\` for the backtest and chaos). Add the seed to the fixed-seed list with the fix. This issue does not close itself on the next green run."
+          fi
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body "Still red: $line$replay"
+            if [ -n "$seeded" ]; then gh issue edit "$open" --add-label seeded; fi
+          else
+            labels=main-red
+            if [ -n "$seeded" ]; then labels=main-red,seeded; fi
+            gh issue create --title "$title" --label "$labels" --body "$line$replay
+
+          Fix it or explain it before merging more work (see CLAUDE.md, \"Keeping main healthy\"). Unless a seeded step failed, this issue closes itself when \`$WORKFLOW\` next succeeds."
           fi

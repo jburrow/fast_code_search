@@ -25,6 +25,11 @@ on:
       - "Cargo.lock"
       - ".github/workflows/graph-oracle.yml"
   workflow_dispatch:
+    inputs:
+      seed:
+        description: "Replay a seed (a failed run's id) instead of a new one"
+        required: false
+        default: ""
 
 env:
   CARGO_TERM_COLOR: always
@@ -127,10 +132,11 @@ jobs:
         run: |
           # Fixed seeds on pull requests; new ones on main.
           first=1
-          if [ "${{ github.event_name }}" != pull_request ]; then first=$(( GITHUB_RUN_ID % 1000000 )); fi
+          if [ "${{ github.event_name }}" != pull_request ]; then first=$(( ${SEED:-$GITHUB_RUN_ID} % 1000000 )); fi
           FCS_PYGEN_SEEDS=$(seq -s, "$first" $(( first + 39 ))) cargo test --release --test python_codebase
         env:
           FCS_REQUIRE_PYTHON_ORACLES: "1"
+          SEED: ${{ github.event.inputs.seed }}
 
       - name: TypeScript (resolveModuleName on Vite)
         run: |

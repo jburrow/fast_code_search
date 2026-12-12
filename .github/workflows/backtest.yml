@@ -29,6 +29,11 @@ on:
   schedule:
     - cron: "17 4 * * 1"
   workflow_dispatch:
+    inputs:
+      seed:
+        description: "Replay a seed (a failed run's id) instead of a new one"
+        required: false
+        default: ""
 
 env:
   CARGO_TERM_COLOR: always
@@ -108,7 +113,7 @@ jobs:
             --check-paging --check-defaults --generate 500 --generate-regex 500 \
             --seed "$SEED" --markdown backtest.md --json backtest.json
         env:
-          SEED: ${{ github.event_name == 'pull_request' && '1' || github.run_id }}
+          SEED: ${{ github.event.inputs.seed || (github.event_name == 'pull_request' && '1' || github.run_id) }}
 
       # Rust, Python, JavaScript, TypeScript and Go symbols come from fcs's own
       # single-pass parsers (src/symbols/*_fast.rs). On these corpora, they must
@@ -132,7 +137,7 @@ jobs:
               --history "$history" --markdown "backtest-$history.md"
           done
         env:
-          SEED: ${{ github.event_name == 'pull_request' && '1' || github.run_id }}
+          SEED: ${{ github.event.inputs.seed || (github.event_name == 'pull_request' && '1' || github.run_id) }}
 
       # Which files are indexed, against `rg --files`, on random trees of
       # ignore files (tests/discovery_oracle.rs).
@@ -141,7 +146,7 @@ jobs:
         env:
           FCS_REQUIRE_RG: "1"
           PROPTEST_CASES: "1000"
-          PROPTEST_RNG_SEED: ${{ github.event_name == 'pull_request' && '1' || github.run_id }}
+          PROPTEST_RNG_SEED: ${{ github.event.inputs.seed || (github.event_name == 'pull_request' && '1' || github.run_id) }}
 
       # Random text (case-folding oddities, multi-byte characters) and
       # random literal and regex queries through the engine and rg; a fixed
@@ -151,7 +156,7 @@ jobs:
         env:
           FCS_REQUIRE_RG: "1"
           PROPTEST_CASES: "2000"
-          PROPTEST_RNG_SEED: ${{ github.event_name == 'pull_request' && '1' || github.run_id }}
+          PROPTEST_RNG_SEED: ${{ github.event.inputs.seed || (github.event_name == 'pull_request' && '1' || github.run_id) }}
 
       - name: Report
         if: always()
