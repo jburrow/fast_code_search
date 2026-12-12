@@ -3473,6 +3473,69 @@ fn path_regex_ranks_name_hits_first() {
     assert_eq!(names[0], "repo/tests/web_api_tests.rs", "{names:?}");
 }
 
+/// The FILES box ranks a word by where it lands: the whole file name, then
+/// the name without its extension, the start of the name, inside the name,
+/// the start of a folder, and last inside a folder name. Found by mutation
+/// testing: no test pinned these classes, so swapping them went unnoticed.
+#[test]
+fn path_words_rank_by_where_they_land() {
+    let temp_dir = TempDir::new().unwrap();
+    let root = temp_dir.path().join("repo");
+    let files = [
+        "rapid/notes.md",   // inside a folder name
+        "api/readme.md",    // start of a folder
+        "w/my_api_tool.rs", // inside the file name
+        "z/apiary.rs",      // start of the file name
+        "y/api.rs",         // the name without its extension
+        "x/api",            // the whole file name
+    ];
+    for rel in files {
+        let p = root.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, "text\n").unwrap();
+    }
+    let root = root.canonicalize().unwrap();
+    let mut engine = SearchEngine::new();
+    engine.add_root_path(&root);
+    for rel in files {
+        engine.index_file(root.join(rel)).unwrap();
+    }
+    engine.finalize();
+    let parsed = crate::search::parse_query("api");
+    let got: Vec<(String, f64)> = engine
+        .search_paths(PathQuery::Terms(&parsed), "", "", 50, None, None)
+        .unwrap()
+        .matches
+        .into_iter()
+        .map(|m| (m.file_path, m.score))
+        .collect();
+    let want: Vec<(String, f64)> = [
+        ("repo/x/api", 10.0),
+        ("repo/y/api.rs", 9.0),
+        ("repo/z/apiary.rs", 6.0),
+        ("repo/w/my_api_tool.rs", 4.0),
+        ("repo/api/readme.md", 3.0),
+        ("repo/rapid/notes.md", 2.0),
+    ]
+    .into_iter()
+    .map(|(p, s)| (p.to_string(), s))
+    .collect();
+    assert_eq!(got, want);
+
+    // A term with a `/` that ends the path ranks as a path suffix.
+    let parsed = crate::search::parse_query("y/api.rs");
+    let hits = engine
+        .search_paths(PathQuery::Terms(&parsed), "", "", 50, None, None)
+        .unwrap()
+        .matches;
+    assert_eq!(
+        hits.iter()
+            .map(|m| (m.file_path.as_str(), m.score))
+            .collect::<Vec<_>>(),
+        vec![("repo/y/api.rs", 8.0)]
+    );
+}
+
 /// A limit equal to the number of matches lists them all.
 #[test]
 fn path_search_limit_equal_to_the_matches() {
