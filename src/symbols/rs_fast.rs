@@ -1162,7 +1162,15 @@ impl<'a> RsExtractor<'a> {
                 TokKind::Kw(RsKw::Type) => self.parse_type_alias(),
                 TokKind::Kw(RsKw::Const) => {
                     let next = self.peek_at(1).kind;
-                    if matches!(next, TokKind::Kw(RsKw::Fn | RsKw::Unsafe | RsKw::Extern)) {
+                    // `*const T` is a raw pointer type (`x as *const T`,
+                    // `let p: *const T`), not a `const` item: without this,
+                    // every cast to a raw pointer defined a constant named
+                    // after the pointee (found by the two-way parity check).
+                    let raw_pointer = self.pos > 0 && self.toks[self.pos - 1].text(self.src) == "*";
+                    if raw_pointer {
+                        self.item_start = None;
+                        self.advance();
+                    } else if matches!(next, TokKind::Kw(RsKw::Fn | RsKw::Unsafe | RsKw::Extern)) {
                         self.note_item_start(t);
                         self.advance();
                     } else if next == TokKind::Ident {
@@ -2060,6 +2068,20 @@ pub(super) fn extract_rust_source(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A cast to a raw pointer is not a `const` item (tokio had 30 such
+    /// phantom constants, among them `Notify` and `Inner`).
+    #[test]
+    fn raw_pointer_types_define_nothing() {
+        let src = "pub const REAL: u8 = 1;\n\
+                   unsafe fn f(p: *const ()) -> u16 {\n\
+                       let q: *const u8 = p as *const u8;\n\
+                       core::ptr::read(q as *const u16)\n\
+                   }\n";
+        let (syms, _, _) = extract_rust_source(src, true).expect("fast path");
+        let names: Vec<&str> = syms.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["REAL", "f"], "{syms:?}");
+    }
 
     #[test]
     fn test_rs_fast_parity_with_tree_sitter() {

@@ -413,13 +413,45 @@ fn demote_keyword_names(toks: &mut [Tok], close_of: &[u32]) {
                 && toks.get(i + 1).is_some_and(|t| t.kind == TokKind::LParen)
                 && close_of
                     .get(i + 1)
-                    .and_then(|&c| toks.get(c as usize + 1))
-                    .is_some_and(|t| matches!(t.kind, TokKind::LBrace | TokKind::Colon))
+                    .map(|&c| c as usize + 1)
+                    .is_some_and(|after| match toks.get(after).map(|t| t.kind) {
+                        Some(TokKind::LBrace) => true,
+                        // `return (x): T => { .. }` is a statement returning
+                        // an arrow function, not a method `return` with a
+                        // return type: a method's type is followed by `{`.
+                        Some(TokKind::Colon) => !arrow_follows_type(toks, close_of, after + 1),
+                        _ => false,
+                    })
         };
         if name {
             toks[i].kind = TokKind::Ident;
         }
     }
+}
+
+/// Whether the type annotation starting at `j` ends in `=>` (an arrow
+/// function's return type) rather than `{` (a method body). A `=>` right
+/// after `)` belongs to a function type (`publish(..): () => void { .. }`)
+/// and the scan goes on to its return type.
+fn arrow_follows_type(toks: &[Tok], close_of: &[u32], mut j: usize) -> bool {
+    while j < toks.len() {
+        match toks[j].kind {
+            TokKind::Arrow if j > 0 && toks[j - 1].kind == TokKind::RParen => j += 1,
+            TokKind::Arrow => return true,
+            TokKind::LBrace | TokKind::Semi | TokKind::RBrace | TokKind::Comma | TokKind::Eof => {
+                return false
+            }
+            TokKind::LParen | TokKind::LBracket => {
+                j = close_of
+                    .get(j)
+                    .map_or(j + 1, |&c| c as usize + 1)
+                    .max(j + 1);
+            }
+            TokKind::Lt => j = skip_angles(toks, close_of, j).unwrap_or(j + 1),
+            _ => j += 1,
+        }
+    }
+    false
 }
 
 #[inline]
@@ -1795,7 +1827,12 @@ pub(super) fn extract_ts_source(
                     TokKind::Kw(TsKw::Class) => {
                         let class_start = decl_start_back(&toks, i);
                         let mut j = i + 1;
-                        let name_tok = if j < n && is_ident_like(toks[j].kind) {
+                        // `class implements X { .. }` is an anonymous class
+                        // expression, not a class named `implements`.
+                        let name_tok = if j < n
+                            && is_ident_like(toks[j].kind)
+                            && toks[j].kind != TokKind::Kw(TsKw::Implements)
+                        {
                             let t = j;
                             j += 1;
                             Some(t)
@@ -2472,6 +2509,11 @@ pub(super) fn extract_ts_source(
                             && toks[rp + 1].kind == TokKind::Colon
                             && ternary_depth == 0
                             && !open_braces.is_empty();
+                        // `x(args): T => { .. }` (as in `return (b: T): R => ..`)
+                        // is an arrow function's return type, never a method.
+                        let arrow_after_type =
+                            has_return_colon && arrow_follows_type(&toks, &close_of, rp + 2);
+                        let has_return_colon = has_return_colon && !arrow_after_type;
                         // Inside a class/interface body, object type literal (`m(): T`),
                         // or after a member modifier, even keywords like `import`/`delete`/`default`
                         // are valid method names.
@@ -2490,6 +2532,7 @@ pub(super) fn extract_ts_source(
                         let body_brace =
                             body_brace.filter(|_| !in_interface_body && !in_type_literal);
                         let is_method_def = body_brace.is_some()
+                            && !arrow_after_type
                             && !optional_call
                             && !is_member_access
                             && !disallowed_kw
@@ -2870,6 +2913,42 @@ export async function run(runner: { import(id: string): Promise<void> }) {\n\
     fn has_call(v: &[SymbolRef], name: &str, line: u32) -> bool {
         v.iter()
             .any(|r| r.name == name && r.line == line && r.kind == RefKind::Call)
+    }
+
+    /// Anonymous class expressions and returned arrow functions with a
+    /// return type define nothing extra (found on Nest by the two-way
+    /// parity check: phantom `implements` and `return` definitions).
+    #[test]
+    fn test_ts_fast_anonymous_classes_and_returned_arrows() {
+        let src = "export class Builder {\n\
+  private static readonly Proxy = class implements Config {\n\
+    run(): void {}\n\
+  };\n\
+}\n\
+export const Mixin = <T>(data: { [k: string]: any }) => {\n\
+  return (Base: T): any => {\n\
+    const Type = class extends Base {};\n\
+    return Type;\n\
+  };\n\
+};\n\
+class Store {\n\
+  delete(key: string): boolean { return true; }\n\
+  publish(packet: string): () => void { return () => {}; }\n\
+}\n";
+        let (syms, _, _) = extract_ts_source(src, false, true).expect("fast path");
+        let names: Vec<(&str, Option<&str>)> = syms
+            .iter()
+            .map(|s| (s.name.as_str(), s.container.as_deref()))
+            .collect();
+        assert!(
+            !names
+                .iter()
+                .any(|(n, _)| *n == "implements" || *n == "return"),
+            "{names:?}"
+        );
+        assert!(names.contains(&("delete", Some("Store"))), "{names:?}");
+        assert!(names.contains(&("publish", Some("Store"))), "{names:?}");
+        assert!(names.contains(&("run", Some("Builder"))), "{names:?}");
     }
 
     /// Reserved-word method names and member calls, optional calls, tagged

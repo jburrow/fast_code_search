@@ -32,6 +32,17 @@ the upgrade; an index saved by this version cannot be read by 0.25.0.
 
 ### Fixed
 
+- **Symbol search no longer lists definitions that don't exist.** fcs's
+  own Rust parser took every cast to a raw pointer (`x as *const Notify`)
+  for a constant named after the type: tokio had 30 such phantom
+  constants, among them `Notify` and `Inner`. The TypeScript parser took
+  an anonymous `class implements X { .. }` for a class named
+  `implements`, and `return (x: T): R => { .. }` for a method named
+  `return` (Nest had 4). The JavaScript parser recorded
+  `app.init = function init() { .. }` twice, once inside the other. Found
+  by the parser check in CI, which now also fails on definitions only the
+  fast parser reports, on kind and container differences, on duplicates,
+  and when a fast parser refuses more than 1% of files.
 - **`GET /api/check` (and `fcs check --server`) no longer slows searches
   while it runs.** The check read files on the same threads searches scan
   with, so every search queued behind it: on tokio + Django a rare-word
