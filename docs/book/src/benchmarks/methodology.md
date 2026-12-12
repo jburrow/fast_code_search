@@ -1,5 +1,13 @@
 # Benchmark methodology
 
+<div class="fcs-callout">
+
+**Looking for the numbers?** [Open the trend charts](https://jburrow.github.io/fast_code_search/dev/bench/)
+(every measurement, per commit to `main`) or [the latest results](latest.md)
+(one table from the most recent run). This page explains how they are measured.
+
+</div>
+
 Every number this project publishes comes from a run you can open, on a
 machine whose specification is recorded with the result. Four tiers:
 

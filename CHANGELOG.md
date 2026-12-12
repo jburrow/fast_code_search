@@ -13,6 +13,11 @@ the upgrade; an index saved by this version cannot be read by 0.25.0.
 
 ### Changed
 
+- **Faster index loading.** On restart, files in folders whose ignore files
+  (`.gitignore`, `.ignore`, `.rgignore`, `.git/info/exclude`) have not
+  changed since the last full scan are no longer matched against those
+  rules again, which was about a third of loading. tokio + Django: 34 ms to
+  28 ms.
 - **Faster index save and load.** The large tables in the index file
   (symbols, references, the symbol name dictionary, dependency edges) and
   every file path are now stored as single blocks of bytes, so loading
@@ -63,6 +68,10 @@ the upgrade; an index saved by this version cannot be read by 0.25.0.
   2 s under load. The check now uses a thread pool of its own with half
   the CPUs; search p95 during a check is 4.8 ms, and the check takes
   about as long as before.
+- Turning `respect_gitignore` off, or changing `extra_binary_extensions`,
+  now makes the next restart scan every folder. Before, folders that had
+  not changed were skipped, so files those settings newly allowed were not
+  indexed until their folder changed.
 
 ## [0.25.0] - 2026-12-10
 

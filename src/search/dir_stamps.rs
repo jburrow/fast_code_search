@@ -280,6 +280,40 @@ pub(crate) fn plan_restart(
     Some(plan)
 }
 
+/// Folders whose ignore rules are what they were at the last complete
+/// walk: the folder's own ignore files and those of every folder above it,
+/// up to its root, are unchanged, and so is the global excludes file.
+/// Whether a file in such a folder is ignored has not changed since that
+/// walk found it eligible, so a load need not check it again (the caller
+/// also requires the same configuration). `None` when the global excludes
+/// file changed. A folder without a stamp (never walked, or not trusted)
+/// is never in the set, nor is anything below it.
+pub(crate) fn unchanged_ignore_dirs(
+    saved: &DirStamps,
+    roots: &[PathBuf],
+) -> Option<FxHashSet<PathBuf>> {
+    if saved.global != global_stamp() {
+        return None;
+    }
+    let same: Vec<bool> = saved
+        .dirs
+        .par_iter()
+        .map(|d| ignore_stamp(&d.path).0 == d.ignores)
+        .collect();
+    // Stamps are sorted by path, so a folder comes before those below it.
+    let mut clean: FxHashSet<PathBuf> = FxHashSet::default();
+    for (d, same) in saved.dirs.iter().zip(same) {
+        if !same {
+            continue;
+        }
+        let is_root = roots.iter().any(|r| r == &d.path);
+        if is_root || d.path.parent().is_some_and(|p| clean.contains(p)) {
+            clean.insert(d.path.clone());
+        }
+    }
+    Some(clean)
+}
+
 /// Benchmarks only: plan and run a restart walk, returning how many files
 /// it yielded (`None` when a full walk would be needed).
 #[doc(hidden)]
@@ -439,6 +473,32 @@ mod tests {
         assert_eq!(plan.subtrees, vec![root.join("a")]);
         let (files, _) = restart_walk(&root, &saved);
         assert!(files.contains(&root.join("a/b/y.rs")), "{files:?}");
+    }
+
+    #[test]
+    fn unchanged_ignore_dirs_drop_a_changed_folder_and_all_below_it() {
+        let (_t, root) = tree();
+        std::fs::write(root.join("a/.gitignore"), "*.tmp\n").unwrap();
+        let (_, saved) = full_walk(&root);
+        let roots = std::slice::from_ref(&root);
+        let all: FxHashSet<PathBuf> = saved.dirs.iter().map(|d| d.path.clone()).collect();
+        assert_eq!(unchanged_ignore_dirs(&saved, roots), Some(all));
+
+        // a/'s rules changed: a/ and a/b must be checked again, c/ need not.
+        tick();
+        std::fs::write(root.join("a/.gitignore"), "x.rs\n").unwrap();
+        let clean = unchanged_ignore_dirs(&saved, roots).unwrap();
+        assert!(clean.contains(&root) && clean.contains(&root.join("c")));
+        assert!(!clean.contains(&root.join("a")) && !clean.contains(&root.join("a/b")));
+
+        // A new ignore file in the root: nothing is clean.
+        std::fs::write(root.join(".ignore"), "c/\n").unwrap();
+        assert!(unchanged_ignore_dirs(&saved, roots).unwrap().is_empty());
+
+        // A folder outside the given roots is never clean on its own.
+        assert!(unchanged_ignore_dirs(&saved, &[root.join("elsewhere")])
+            .unwrap()
+            .is_empty());
     }
 
     #[test]

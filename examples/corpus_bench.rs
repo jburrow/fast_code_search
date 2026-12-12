@@ -471,8 +471,13 @@ fn main() -> Result<()> {
             respect_gitignore: config.respect_gitignore,
             ..Default::default()
         };
-        FileDiscoveryIterator::new(&discovery).collect::<Vec<PathBuf>>()
+        // Folder stamps, as the server's indexer records on its walk: a
+        // load uses them to skip the ignore checks of unchanged folders.
+        let mut walk = FileDiscoveryIterator::new(&discovery).recording_stamps();
+        let files = (&mut walk).collect::<Vec<PathBuf>>();
+        (files, walk.take_stamps())
     });
+    let (files, stamps) = files;
     // Index and measure the files in the same order on every machine.
     // Discovery returns them in the order the file system lists them, which
     // differs between machines and file systems. That order sets the
@@ -502,6 +507,7 @@ fn main() -> Result<()> {
     for r in &roots {
         engine.add_root_path(Path::new(r));
     }
+    engine.set_dir_stamps(stamps);
     let mut phases = BuildPhases::default();
     let (bytes, build_took) = counted("index_build", || {
         build(&mut engine, &files, &config, &mut phases)
