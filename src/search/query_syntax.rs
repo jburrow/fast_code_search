@@ -467,6 +467,18 @@ mod tests {
         // Operators between pieces of text join them with one space.
         assert_eq!(parse("fn  file:src/  main").text, "fn main");
         assert_eq!(parse("case:yes fn main").text, "fn main");
+        // `no` turns an option off, also after a `yes` (found by mutation
+        // testing: nothing checked the "no" spellings).
+        let q = parse("case:yes word:on case:no word:off fn");
+        assert_eq!(q.text, "fn");
+        assert!(!q.options.case_sensitive && !q.options.whole_word);
+        for no in ["no", "n", "false", "0", "off", "NO"] {
+            let q = parse(&format!("case:yes case:{no} x"));
+            assert!(!q.options.case_sensitive, "case:{no}");
+            assert_eq!(q.text, "x");
+        }
+        // Anything but a yes or a no is text.
+        assert_eq!(parse("word:count x").text, "word:count x");
     }
 
     /// `file:src/` selects everything under a `src` directory.
