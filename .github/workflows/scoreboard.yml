@@ -102,7 +102,16 @@ jobs:
 
       - name: Report
         if: always()
-        run: test -f scoreboard.md && cat scoreboard.md >> "$GITHUB_STEP_SUMMARY" || true
+        run: |
+          test -f scoreboard.md || exit 0
+          cat scoreboard.md >> "$GITHUB_STEP_SUMMARY"
+          # Also as an annotation: annotations can be read through the REST
+          # API (check-runs/<id>/annotations) for as long as the run is kept,
+          # where the summary and the artifact need a browser or blob access.
+          python3 - <<'PY'
+          t = open("scoreboard.md").read().replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+          print("::notice title=Scoreboard::" + t[:60000])
+          PY
 
       - name: Keep the numbers and the server log
         if: always()
