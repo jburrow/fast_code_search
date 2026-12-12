@@ -583,7 +583,12 @@ immutable, so a mistake means a new patch version, not an edit.
      list there) in a follow-up PR.
    - A smoke run indexes a public tree (for example tokio), `GET
      /api/check` reports no problems, and a plain search returns the same
-     count as `rg -F` on that tree.
+     count as `rg -F` on that tree. The release workflow now does this
+     itself before it publishes (job "Release smoke",
+     `scripts/release/smoke.sh`: the gnu archive on the runner, the musl
+     archive on the runner and on Ubuntu 20.04, Debian 11, AlmaLinux 8,
+     Amazon Linux 2 and Alpine); a failure stops the release before it
+     exists. Run the script by hand on another tree when in doubt.
    - `ghcr.io/jburrow/fast_code_search` has `X.Y.Z`, `X.Y` and (for a
      non-pre-release) `latest`.
 

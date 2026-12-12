@@ -32,7 +32,9 @@ binary may need `xattr -d com.apple.quarantine <file>` before it runs.
 **Use `x86_64-unknown-linux-musl` unless you know your glibc is new enough
 for the `gnu` archive.** The musl archive is statically linked: it has no
 glibc dependency and runs on any x86_64 Linux, old or new, including Alpine
-and containers.
+and containers. Before a release is published, its musl archive is started
+on Ubuntu 20.04, Debian 11, AlmaLinux 8, Amazon Linux 2 and Alpine, indexes
+a public tree and must answer like `rg` (workflow "Release smoke").
 
 The `gnu` archive links against the system glibc and needs one at least as
 new as the release runner's. For v0.22.0 that is **glibc 2.39** (the
