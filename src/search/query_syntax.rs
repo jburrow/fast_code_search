@@ -487,12 +487,47 @@ mod tests {
             "{:?}",
             q.include_globs
         );
-        // `lang:js` covers every JavaScript extension.
-        for js in ["js", "javascript"] {
-            let globs = parse(&format!("x lang:{js}")).lang_globs;
-            assert!(globs.contains(&"**/*.mjs".to_string()), "{globs:?}");
-            assert!(globs.contains(&"**/*.jsx".to_string()), "{globs:?}");
+        // Every language name in query-syntax.md ("Language names") picks
+        // exactly its extensions (found by mutation testing: only `rs` and
+        // `py` were checked).
+        let table: &[(&[&str], &str)] = &[
+            (&["rs", "rust"], "rs"),
+            (&["py", "python"], "py pyi pyw"),
+            (&["js", "javascript"], "js jsx mjs cjs"),
+            (&["ts", "typescript"], "ts tsx mts cts"),
+            (&["go", "golang"], "go"),
+            (&["c"], "c h"),
+            (&["cpp", "c++", "cxx"], "cpp cc cxx hpp hxx hh inl"),
+            (&["java"], "java"),
+            (&["cs", "csharp", "c#"], "cs"),
+            (&["rb", "ruby"], "rb rake gemspec"),
+            (&["php"], "php phtml"),
+            (&["sh", "bash", "shell"], "sh bash zsh"),
+            (&["md", "markdown"], "md markdown"),
+            (&["json"], "json jsonc"),
+            (&["yaml", "yml"], "yaml yml"),
+            (&["toml"], "toml"),
+            (&["html"], "html htm"),
+            (&["css"], "css scss"),
+        ];
+        for (names, exts) in table {
+            let want: Vec<String> = exts.split(' ').map(|e| format!("**/*.{e}")).collect();
+            for name in *names {
+                assert_eq!(
+                    parse(&format!("x lang:{name}")).lang_globs,
+                    want,
+                    "lang:{name}"
+                );
+                let upper = name.to_ascii_uppercase();
+                assert_eq!(
+                    parse(&format!("x lang:{upper}")).lang_globs,
+                    want,
+                    "lang:{upper}"
+                );
+            }
         }
+        assert_eq!(parse("x lang:kt").lang_globs, vec!["**/*.kt"]);
+        assert_eq!(parse("x lang:c-sharp").text, "x lang:c-sharp");
         // An empty quoted argument is not a quoted argument.
         let q = parse(r#"x file:"""#);
         assert!(
