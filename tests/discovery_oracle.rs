@@ -26,7 +26,9 @@
 //! the path matches beside the content hits): the paths it reports must be
 //! the indexed paths, as shown (`tree/a/f.py`), whose text matches the
 //! pattern, as `rg --files | rg -e PATTERN` decides, with `-i` when match
-//! case is off.
+//! case is off. A third does the same for plain words (the FILES box
+//! without regex): every word must be in the shown path, which is
+//! `rg -F` once per word over the path list, chained.
 //!
 //! Needs `rg` on PATH. Without it the test prints a note and passes, unless
 //! `FCS_REQUIRE_RG=1` is set (the "fcs vs ripgrep" CI job sets it).
@@ -350,6 +352,15 @@ fn rg_filter(list: &BTreeSet<String>, pattern: &str, case: bool) -> BTreeSet<Str
 }
 
 fn check_file_box(t: &Tree, pattern: &str, case: bool) -> Result<(), TestCaseError> {
+    check_file_box_in(t, pattern, case, SearchMode::Regex)
+}
+
+fn check_file_box_in(
+    t: &Tree,
+    pattern: &str,
+    case: bool,
+    mode: SearchMode,
+) -> Result<(), TestCaseError> {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap().join("tree");
     std::fs::create_dir_all(&root).unwrap();
@@ -367,18 +378,27 @@ fn check_file_box(t: &Tree, pattern: &str, case: bool) -> Result<(), TestCaseErr
         .filter_map(|id| engine.get_file_path(id))
         .map(|p| p.replace('\\', "/"))
         .collect();
-    let want = rg_filter(&shown, pattern, case);
+    let want = match mode {
+        SearchMode::Regex => rg_filter(&shown, pattern, case),
+        _ => pattern
+            .split_whitespace()
+            .fold(shown.clone(), |list, word| {
+                rg_filter(&list, &regex::escape(word), case)
+            }),
+    };
 
     let req = SearchRequest {
         query: pattern.to_string(),
-        mode: SearchMode::Regex,
+        mode,
         case_sensitive: Some(case),
         path_matches: 1000,
         ..Default::default()
     };
     let limits = req.limits(&SearchSettings::default(), None).unwrap();
     let out = engine.run(&req, limits).unwrap();
-    let paths = out.paths.expect("a regex search reports path matches");
+    let paths = out
+        .paths
+        .expect("a text or regex search reports path matches");
     let got: BTreeSet<String> = paths
         .matches
         .iter()
@@ -411,5 +431,37 @@ proptest! {
         // Patterns rg would reject are not the point here.
         prop_assume!(regex::Regex::new(&pattern).is_ok());
         check_file_box(&t, &pattern, case)?;
+    }
+}
+
+/// Words for the plain FILES box. None starts with `/`: a word with a `/`
+/// may also match the absolute path where the match reaches into the shown
+/// part (a pasted absolute path finds its file), which a list of shown
+/// paths cannot model.
+const WORD_PIECES: &[&str] = &[
+    "a", "b/", "c", "f", ".py", "py", "txt", "tree", "a/b", "y", "z", "x y", ".hid", "F", "K.MD",
+    "md", "dot", "log", "g.", "e/a", "c/", "h", "k",
+];
+
+fn path_words() -> impl Strategy<Value = (String, bool)> {
+    (
+        prop::collection::vec(prop::sample::select(WORD_PIECES), 1..4),
+        any::<bool>(),
+    )
+        .prop_map(|(w, case)| (w.join(" "), case))
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+
+    #[test]
+    fn word_file_box_matches_rg_on_the_path_list(t in tree(), (words, case) in path_words()) {
+        if !rg_available() {
+            return Ok(());
+        }
+        check_file_box_in(&t, &words, case, SearchMode::Text)?;
     }
 }
