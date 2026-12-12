@@ -3443,6 +3443,36 @@ fn path_hits(engine: &SearchEngine, q: &str) -> Vec<String> {
         .collect()
 }
 
+/// A file indexed after the last finalize (as the watcher adds one) is in
+/// the FILES box too (found by mutation testing).
+#[test]
+fn path_search_finds_files_added_since_finalize() {
+    let (t, mut engine) = path_search_engine();
+    let root = t.path().join("repo").canonicalize().unwrap();
+    let p = root.join("src/web/routes_new.rs");
+    fs::write(&p, "fn r() {}\n").unwrap();
+    engine.index_file(p).unwrap();
+    assert_eq!(
+        path_hits(&engine, "routes_new"),
+        vec!["repo/src/web/routes_new.rs"]
+    );
+}
+
+/// A regex that matches the file name ranks above one that matches only a
+/// folder, as for plain words (found by mutation testing).
+#[test]
+fn path_regex_ranks_name_hits_first() {
+    let (_t, engine) = path_search_engine();
+    let names: Vec<String> = engine
+        .search_paths(PathQuery::Regex("web"), "", "", 10, None, None)
+        .unwrap()
+        .matches
+        .into_iter()
+        .map(|m| m.file_path)
+        .collect();
+    assert_eq!(names[0], "repo/tests/web_api_tests.rs", "{names:?}");
+}
+
 /// A deadline that has not passed changes nothing (found by mutation
 /// testing: no test searched paths with a deadline, which every server
 /// request has).
@@ -3689,6 +3719,31 @@ fn text(q: &str) -> crate::search::SearchRequest {
         query: q.to_string(),
         ..Default::default()
     }
+}
+
+/// The FILES box keeps to a `deps:`/`rdeps:` scope like content hits do
+/// (found by mutation testing: no test combined the two).
+#[test]
+fn path_matches_keep_to_the_graph_scope() {
+    let (_dir, engine) = graph_scope_engine();
+    let mut req = text("py rdeps:pkg/core.py");
+    req.path_matches = 100;
+    let outcome = engine.run(&req, SearchLimits::new(50)).unwrap();
+    let mut paths: Vec<String> = outcome
+        .paths
+        .expect("path matches")
+        .matches
+        .into_iter()
+        .map(|m| m.file_path.replace('\\', "/"))
+        .collect();
+    paths.sort();
+    let tail = |p: &String| p.split('/').rev().take(2).collect::<Vec<_>>().join("<");
+    let tails: Vec<String> = paths.iter().map(tail).collect();
+    assert_eq!(
+        tails,
+        vec!["main.py<app", "__init__.py<pkg", "core.py<pkg"],
+        "{paths:?}"
+    );
 }
 
 #[test]
