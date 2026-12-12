@@ -1,0 +1,17 @@
+# Accepted missed mutants for src/search/engine/paths.rs (workflow
+# "Mutants"). Each one cannot change what a search returns, or only with a
+# timing no test can pin; say why.
+
+# `id % 1024 == 0` -> `id / 1024 == 0`: checks the deadline on each of the
+# first 1,024 files instead of every 1,024th. Results differ only when the
+# deadline passes during the scan of a tree over 1,024 files, a race no
+# test can set up reliably. A deadline already passed (tested) stops both
+# at the first file.
+src/search/engine/paths.rs: replace % with / in SearchEngine::search_paths
+# The cached root-qualified path is used when it is ready; with the guard
+# false every path is worked out again from scratch, giving the same text.
+src/search/engine/paths.rs: replace match guard m.is_computed() with false in SearchEngine::search_paths
+# The stem of a dot file (`.gitignore`) becomes empty instead of the whole
+# name. An empty stem only matters for an empty word at the start of the
+# name, and words are never empty (the text is split on whitespace).
+src/search/engine/paths.rs: replace > with >= in match_terms

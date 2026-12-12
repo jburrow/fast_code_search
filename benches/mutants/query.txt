@@ -1,0 +1,8 @@
+# Accepted missed mutants for src/search/query_syntax.rs (workflow
+# "Mutants"). Each one cannot change behaviour; say why.
+
+# Folding distinct kind bits: | and ^ agree.
+src/search/query_syntax.rs: replace | with ^ in apply_operator
+# `while i < raw.len()`: at i == len the next character is None and the
+# loop breaks, so <= behaves the same.
+src/search/query_syntax.rs: replace < with <= in tokenize
