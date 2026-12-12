@@ -309,9 +309,8 @@ fn main() -> Result<()> {
         std::fs::write(p, out)?;
     }
     if let Some(p) = &args.known {
-        let known: Known = toml::from_str(
-            &std::fs::read_to_string(p).with_context(|| format!("reading {p:?}"))?,
-        )?;
+        let known: Known =
+            toml::from_str(&std::fs::read_to_string(p).with_context(|| format!("reading {p:?}"))?)?;
         let mut problems = Vec::new();
         for (what, now, accepted) in [
             ("missing", &seen.missing, &known.missing),
