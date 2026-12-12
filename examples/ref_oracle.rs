@@ -7,11 +7,18 @@
 //! - `py_refs.py`: Jedi, which resolves each name in a Python file to its
 //!   definition; a use counts when it resolves to a function or class
 //!   defined in the tree (import lines excluded).
+//! - `ts_refs.mjs`: the TypeScript compiler's type checker, which resolves
+//!   each identifier in a TypeScript file; a use counts when it resolves
+//!   to a function, class, method or function-valued variable defined in
+//!   the tree (import and export clauses excluded).
 //!
 //! ```sh
 //! pip install jedi==0.20.1
 //! python3 src/check/oracle/py_refs.py TREE > py-refs.json
 //! cargo run --release --example ref_oracle -- --oracle py-refs.json
+//! (cd scripts/graph-oracle && npm ci && node ../../src/check/oracle/ts_refs.mjs ../../TREE) > ts-refs.json
+//! cargo run --release --example ref_oracle -- --oracle ts-refs.json --root TREE \
+//!     --known benches/refs/TREE.toml
 //! ```
 //!
 //! A reference the oracle lists and fcs does not is a **miss**. A
@@ -23,7 +30,11 @@
 //! grouped by the syntax around the name, which says which form of
 //! `docs/book/src/reference/reference-support.md` each one is.
 //! `--max-missing` and `--max-extra` fail the run above a count, so a
-//! baseline can only go down.
+//! baseline can only go down. `--known FILE` is stricter: it lists every
+//! accepted miss and extra by position (`path:line:column` under `--root`,
+//! both 1-based), so a change that fixes one gap and opens another fails
+//! too; an entry that no longer differs must be removed. `--write-known`
+//! writes that file from the current run.
 
 use anyhow::{bail, Context, Result};
 use clap::Parser;
@@ -57,6 +68,35 @@ struct Args {
     /// Write the markdown report here as well as to stderr.
     #[arg(long)]
     markdown: Option<PathBuf>,
+    /// The tree the oracle ran on: positions in `--known` are relative to
+    /// it.
+    #[arg(long)]
+    root: Option<PathBuf>,
+    /// Every accepted miss and extra, by position (see the module docs).
+    #[arg(long)]
+    known: Option<PathBuf>,
+    /// Write the misses and extras of this run as a `--known` file.
+    #[arg(long)]
+    write_known: Option<PathBuf>,
+}
+
+/// Accepted differences, by position.
+#[derive(Deserialize, Default)]
+struct Known {
+    #[serde(default)]
+    missing: Vec<String>,
+    #[serde(default)]
+    extra: Vec<String>,
+}
+
+/// The tree-sitter grammar for a file, for grouping by syntax.
+fn language(file: &str) -> tree_sitter::Language {
+    match file.rsplit('.').next().unwrap_or("") {
+        "ts" | "mts" | "cts" => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+        "tsx" => tree_sitter_typescript::LANGUAGE_TSX.into(),
+        "js" | "jsx" | "mjs" | "cjs" => tree_sitter_javascript::LANGUAGE.into(),
+        _ => tree_sitter_python::LANGUAGE.into(),
+    }
 }
 
 #[derive(Deserialize)]
@@ -148,8 +188,23 @@ fn main() -> Result<()> {
     let mut missing_groups = BTreeMap::new();
     let mut extra_groups = BTreeMap::new();
     let mut parser = tree_sitter::Parser::new();
-    parser.set_language(&tree_sitter_python::LANGUAGE.into())?;
+    let root = args
+        .root
+        .as_ref()
+        .map(|r| r.canonicalize())
+        .transpose()?
+        .map(|r| r.to_string_lossy().into_owned());
+    let at = |file: &str, line: u32, column: u32| {
+        let rel = root
+            .as_deref()
+            .and_then(|r| file.strip_prefix(r))
+            .map(|f| f.trim_start_matches('/'))
+            .unwrap_or(file);
+        format!("{rel}:{}:{}", line + 1, column + 1)
+    };
+    let mut seen = Known::default();
     for file in &oracle.files {
+        parser.set_language(&language(file))?;
         let Ok(source) = std::fs::read_to_string(file) else {
             continue;
         };
@@ -178,6 +233,7 @@ fn main() -> Result<()> {
                 found += 1;
             } else {
                 missing += 1;
+                seen.missing.push(at(file, line, column));
                 add(
                     &mut missing_groups,
                     shape(&tree, line, column),
@@ -201,6 +257,7 @@ fn main() -> Result<()> {
                 continue;
             }
             extra += 1;
+            seen.extra.push(at(file, r.line, r.column));
             add(
                 &mut extra_groups,
                 shape(&tree, r.line, r.column),
@@ -236,6 +293,46 @@ fn main() -> Result<()> {
     eprintln!("{out}");
     if let Some(p) = &args.markdown {
         std::fs::write(p, &out)?;
+    }
+    seen.missing.sort();
+    seen.extra.sort();
+    if let Some(p) = &args.write_known {
+        // One position per line, so a change shows as a readable diff.
+        let mut out = String::new();
+        for (what, list) in [("missing", &seen.missing), ("extra", &seen.extra)] {
+            out.push_str(&format!("{what} = [\n"));
+            for e in list {
+                out.push_str(&format!("  {},\n", toml::Value::String(e.clone())));
+            }
+            out.push_str("]\n");
+        }
+        std::fs::write(p, out)?;
+    }
+    if let Some(p) = &args.known {
+        let known: Known = toml::from_str(
+            &std::fs::read_to_string(p).with_context(|| format!("reading {p:?}"))?,
+        )?;
+        let mut problems = Vec::new();
+        for (what, now, accepted) in [
+            ("missing", &seen.missing, &known.missing),
+            ("extra", &seen.extra, &known.extra),
+        ] {
+            let now: std::collections::BTreeSet<&String> = now.iter().collect();
+            let accepted: std::collections::BTreeSet<&String> = accepted.iter().collect();
+            for n in now.difference(&accepted) {
+                problems.push(format!("new {what}: {n}"));
+            }
+            for g in accepted.difference(&now) {
+                problems.push(format!("no longer {what} (remove it from {p:?}): {g}"));
+            }
+        }
+        if !problems.is_empty() {
+            bail!(
+                "{} differences from {p:?}:\n{}",
+                problems.len(),
+                problems.join("\n")
+            );
+        }
     }
     if args.max_missing.is_some_and(|m| missing > m) {
         bail!(
