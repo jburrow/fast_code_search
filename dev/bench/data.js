@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797073951843,
+  "lastUpdate": 1797117724320,
   "repoUrl": "https://github.com/jburrow/fast_code_search",
   "entries": {
     "fast_code_search Benchmarks": [
@@ -58684,6 +58684,366 @@ window.BENCHMARK_DATA = {
           {
             "name": "compare/tokio+django/fcs_engine/case_insensitive",
             "value": 1839230,
+            "range": "± 0",
+            "unit": "ns/iter"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "jaburrow@gmail.com",
+            "name": "James Burrow",
+            "username": "jburrow"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "d5311080ed96d7db3a5413f58df127cb0c994cfe",
+          "message": "Test review: trustworthy alarms, accuracy oracles, REST/MCP soak, release smoke (#290)\n\n* WIP: trustworthy test alarms (seeded failures stay open, symbol searchers in scoreboard, /api/check own pool)\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nClaude-Session: https://claude.ai/code/session_01A9WrVZYqBdQessakitL4zJ\n\n* scoreboard: table as a readable annotation\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nClaude-Session: https://claude.ai/code/session_01A9WrVZYqBdQessakitL4zJ\n\n* ranking quality: per-query gate on every PR, 40 queries\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nClaude-Session: https://claude.ai/code/session_01A9WrVZYqBdQessakitL4zJ\n\n* Two-way parser parity; fix phantom Rust/TS definitions and duplicate JS ones it found\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nClaude-Session: https://claude.ai/code/session_01A9WrVZYqBdQessakitL4zJ\n\n* Wide-corpus parser parity (pinned) and a symbol-search oracle; fix the parser misses they found\n\n- corpus_parity: FCS_PARITY_BASELINE compares per-language counts with\n  benches/parity/wide.toml (rust-analyzer crates, VS Code base+platform);\n  FCS_PARITY_VERBOSE lists every difference; TS namespace kind rules.\n- search_parity: every tree-sitter definition for a seeded sample of names\n  comes back from search_symbols_parsed, on a built and a reloaded index.\n- Rust: fn macro_rules / fn union / union union<'u> lost; &raw const x\n  read as a const item.\n- TypeScript: case ('x'): read as a method; static const<T>() and\n  { with() {} } lost; const f: T = function f() twice; namespace a.b\n  named a.\n- backtest.yml: wide-corpus step and \"Symbol search against tree-sitter\".\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nClaude-Session: https://claude.ai/code/session_01A9WrVZYqBdQessakitL4zJ\n\n* Backtest: hand-written rg text for operator queries, independent deps scope, case-insensitive regex, encoding fixtures; rg on every CI OS\n\n- A text query with operators must give rg_text (and rg_case / rg_word):\n  fcs's own parser no longer tells the oracle what to search for.\n- deps:/rdeps: scope for rg comes from an index built in one go, also for\n  the reload and watch histories.\n- Regex rows can set case = false (the API's (?i)), held to rg -i; five\n  new rows with upper-case patterns.\n- Fixtures: Latin-1 and UTF-16 with BOM (probe words; the Latin-1\n  non-ASCII row is the documented divergence). Rank snapshot: one more\n  \\d{3,} hit from the new fixture.\n- ci.yml installs ripgrep on Linux/macOS/Windows and sets FCS_REQUIRE_RG,\n  so search_properties and discovery_oracle never skip silently.\n- Backtest count 144 -> 153 in README, methodology, correctness.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nClaude-Session: https://claude.ai/code/session_01A9WrVZYqBdQessakitL4zJ\n\n* Scoreboard: start-up scenarios search until each p99 rests on 100 searches (fixes #291); book: drop #205 gap, note stale table\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nClaude-Session: https://claude.ai/code/session_01A9WrVZYqBdQessakitL4zJ\n\n* TypeScript references oracle (compiler API, Nest, misses pinned by position); contract walk covers filters, case, word and case-insensitive regex\n\n- src/check/oracle/ts_refs.mjs: the type checker resolves every identifier;\n  a use counts when it resolves to a function, class, method or\n  function-valued const defined in the tree. Nest v11.1.0: 77.7% found,\n  88.2% precision.\n- ref_oracle: TypeScript/JavaScript grammars for grouping; --known lists\n  every accepted miss and extra by position (new ones and fixed ones both\n  fail); --write-known. benches/refs/nest.toml; CI step in ref-oracle.yml.\n- contract_walk: four more queries (file:, case:yes, word:yes, (?i) regex),\n  each with a hand-written line-scan oracle.\n- Docs: reference-support (TypeScript section), testing table.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nClaude-Session: https://claude.ai/code/session_01A9WrVZYqBdQessakitL4zJ\n\n* cargo fmt\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nClaude-Session: https://claude.ai/code/session_01A9WrVZYqBdQessakitL4zJ\n\n* Soak: REST and MCP load while the corpus changes, checked against rg\n\nexamples/soak.rs runs the server binary under a steady mix of REST and\nMCP calls while an editor appends, creates, deletes and renames files,\neach change carrying a canary word that must become searchable. At each\nsettle point searches are walked to their last hit and compared with rg,\nand /api/check must be clean. Nightly (20 min) and on PRs (4 min) as the\nSoak job of the Scale scoreboard workflow; book page benchmarks/soak.md.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nClaude-Session: https://claude.ai/code/session_01A9WrVZYqBdQessakitL4zJ\n\n* Branch views and the plain FILES box against rg\n\ntests/branch_oracle.rs: random branch layouts (replaced and added files,\na loose file in the branch root); branch:, changed: and -changed: hits\nmust be rg -F -i over exactly the files the branch guide says each filter\ncovers, and a name matching no branch must be an error.\ntests/discovery_oracle.rs: the FILES box with plain words must equal\nrg -F per word, chained, over the shown path list.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nClaude-Session: https://claude.ai/code/session_01A9WrVZYqBdQessakitL4zJ\n\n* Branch oracle: layouts rewritten under the live watch loop and rescan\n\nEach of eight steps rewrites the tree into a new random layout (base\nthrough the watcher, branch files and folders through the 1 s branch\nrescan); every word under every filter must converge to rg's answer.\nCI step \"Branch views against ripgrep\" runs 1,000 layouts and the live\nhistory, seeded by the run id on main (main-health keeps seeded failures\nopen).\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nClaude-Session: https://claude.ai/code/session_01A9WrVZYqBdQessakitL4zJ\n\n* branch_oracle: clippy\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nClaude-Session: https://claude.ai/code/session_01A9WrVZYqBdQessakitL4zJ\n\n* Release smoke: Linux binaries on tokio, musl on older distributions\n\nscripts/release/smoke.sh starts the server from release binaries on a\npublic tree (natively or inside a container image), checks versions,\n/api/check, totals against rg -F -i and fcs search. Workflow\n\"Release smoke\" runs it for the gnu build on the runner and the musl\nbuild on the runner, Ubuntu 20.04, Debian 11, AlmaLinux 8, Amazon Linux 2\nand Alpine; the release workflow calls it with the archives it built,\nbefore publishing. Monthly and on PRs touching the release path it\nbuilds the binaries itself.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nClaude-Session: https://claude.ai/code/session_01A9WrVZYqBdQessakitL4zJ\n\n* Rust graph oracle on generated crates; use super::f now links\n\ntests/rust_codebase.rs writes seeded crates (nested file and mod.rs\nmodules, a binary) using every Rust import form graph-support.md lists,\nhas rustc compile them, and compares fcs's graph with the generator's\nkey after a build, a reload and the watcher. It found that\nuse super::f (an item of an ancestor module) drew no edge: it now links\nto the ancestor's file, or lib.rs/main.rs at the crate root. CI runs 200\nseeds in the graph oracle workflow, seeded by the run id on main.\n\nSoak: a page walk that repeats a hit while the index changes is counted\napart (offset paging is only stable while the index stands still, now\ndocumented in matching.md); renames get fresh names; 30-minute run in\nthe soak page.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nClaude-Session: https://claude.ai/code/session_01A9WrVZYqBdQessakitL4zJ\n\n* Close test holes found by mutation testing\n\nbranch_oracle: layouts now sometimes have no loose file in the branch\nroot and sometimes no branch at all; before, a default search that let\nbranch files through when the root held no loose file went unnoticed.\nquery_syntax: kind: named twice must keep the kind.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nClaude-Session: https://claude.ai/code/session_01A9WrVZYqBdQessakitL4zJ\n\n* query_syntax: test the no spellings of case: and word:\n\nMutation testing found no test turned an option off.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nClaude-Session: https://claude.ai/code/session_01A9WrVZYqBdQessakitL4zJ\n\n* Tests for path search deadlines and unclosed quotes\n\nBoth found by mutation testing: no test searched paths with a deadline\n(every server request has one), and none checked that a quote that does\nnot close before whitespace stays part of an operator's argument.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nClaude-Session: https://claude.ai/code/session_01A9WrVZYqBdQessakitL4zJ\n\n* FILES box tests: graph scope, files added since finalize, regex rank\n\nFound by mutation testing: no test combined path matches with deps:/\nrdeps:, searched paths for a file indexed after the last finalize, or\nchecked that a regex hit in the file name outranks one in a folder.\nAlso an empty quoted operator argument.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nClaude-Session: https://claude.ai/code/session_01A9WrVZYqBdQessakitL4zJ\n\n* Tests: lang:js extensions, path search limit equal to the matches\n\nFound by mutation testing.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nClaude-Session: https://claude.ai/code/session_01A9WrVZYqBdQessakitL4zJ\n\n* Document every lang: name and test each against the list\n\nquery-syntax.md gains a Language names table; a unit test checks every\nname (and its upper case) picks exactly the listed extensions. Mutation\ntesting showed only rs and py were checked.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nClaude-Session: https://claude.ai/code/session_01A9WrVZYqBdQessakitL4zJ\n\n* query_syntax: pin how file:\"\" parses\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nClaude-Session: https://claude.ai/code/session_01A9WrVZYqBdQessakitL4zJ\n\n---------\n\nCo-authored-by: Claude <noreply@anthropic.com>",
+          "timestamp": "2026-12-12T23:10:51Z",
+          "tree_id": "15beb1a997d59adf5c8364b008f5491986f2129b",
+          "url": "https://github.com/jburrow/fast_code_search/commit/d5311080ed96d7db3a5413f58df127cb0c994cfe"
+        },
+        "date": 1797117723633,
+        "tool": "cargo",
+        "benches": [
+          {
+            "name": "corpus_bench/tokio+django/index_build",
+            "value": 266564879,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "corpus_bench/tokio+django/index_save",
+            "value": 114235912,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "corpus_bench/tokio+django/index_load",
+            "value": 31407513,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "corpus_bench/tokio+django/text/common",
+            "value": 6753975,
+            "range": "± 797936",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "corpus_bench/tokio+django/text/identifier",
+            "value": 1948662,
+            "range": "± 175703",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "corpus_bench/tokio+django/text/no_match",
+            "value": 531,
+            "range": "± 130",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "corpus_bench/tokio+django/text/short",
+            "value": 3498394,
+            "range": "± 929213",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "corpus_bench/tokio+django/text/full_rank",
+            "value": 6645813,
+            "range": "± 1058522",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "corpus_bench/tokio+django/text/filtered",
+            "value": 3182050,
+            "range": "± 147922",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "corpus_bench/tokio+django/regex/literal",
+            "value": 1960970,
+            "range": "± 150735",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "corpus_bench/tokio+django/regex/case_insensitive",
+            "value": 731567,
+            "range": "± 139629",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "corpus_bench/tokio+django/regex/no_literal",
+            "value": 9384268,
+            "range": "± 721301",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "corpus_bench/tokio+django/symbol/exact",
+            "value": 417626,
+            "range": "± 224417",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "corpus_bench/tokio+django/symbol/prefix",
+            "value": 672999,
+            "range": "± 114141",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "corpus_bench/tokio+django/symbol/references",
+            "value": 510215,
+            "range": "± 124146",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "corpus_bench/tokio+django/incremental/modify_file",
+            "value": 129224,
+            "range": "± 436834",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "corpus_bench/tokio+django/rss_after_build_bytes",
+            "value": 136953856,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "corpus_bench/tokio+django/memory_postings_bytes",
+            "value": 21650456,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "corpus_bench/tokio+django/memory_references_bytes",
+            "value": 6086496,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "corpus_bench/tokio+django/memory_symbols_bytes",
+            "value": 4249663,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "corpus_bench/tokio+django/memory_imports_bytes",
+            "value": 3462812,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "corpus_bench/tokio+django/memory_graph_paths_bytes",
+            "value": 1454049,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "corpus_bench/tokio+django/memory_file_table_bytes",
+            "value": 1353316,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "corpus_bench/tokio+django/memory_dir_index_bytes",
+            "value": 750864,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "corpus_bench/tokio+django/memory_file_metadata_bytes",
+            "value": 538163,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "corpus_bench/tokio+django/memory_graph_edges_bytes",
+            "value": 369174,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "corpus_bench/tokio+django/loaded_memory_postings_bytes",
+            "value": 2173310,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "corpus_bench/tokio+django/loaded_mapped_postings_bytes",
+            "value": 12531529,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "compare/tokio+django/ripgrep/common_word",
+            "value": 54672100,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "compare/tokio+django/ugrep/common_word",
+            "value": 66259000,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "compare/tokio+django/fcs_client/common_word",
+            "value": 15712900,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "compare/tokio+django/fcs_engine/common_word",
+            "value": 10065919,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "compare/tokio+django/ripgrep/identifier",
+            "value": 48330100,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "compare/tokio+django/ugrep/identifier",
+            "value": 61178000,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "compare/tokio+django/fcs_client/identifier",
+            "value": 10000000,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "compare/tokio+django/fcs_engine/identifier",
+            "value": 3251589,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "compare/tokio+django/ripgrep/rare_identifier",
+            "value": 45986100,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "compare/tokio+django/ugrep/rare_identifier",
+            "value": 65635999,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "compare/tokio+django/fcs_client/rare_identifier",
+            "value": 7311040,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "compare/tokio+django/fcs_engine/rare_identifier",
+            "value": 22442,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "compare/tokio+django/ripgrep/two_words",
+            "value": 47217000,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "compare/tokio+django/ugrep/two_words",
+            "value": 69429900,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "compare/tokio+django/fcs_client/two_words",
+            "value": 8718990,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "compare/tokio+django/fcs_engine/two_words",
+            "value": 1051729,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "compare/tokio+django/ripgrep/regex_with_literal",
+            "value": 52780000,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "compare/tokio+django/ugrep/regex_with_literal",
+            "value": 149131000,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "compare/tokio+django/fcs_client/regex_with_literal",
+            "value": 10167000,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "compare/tokio+django/fcs_engine/regex_with_literal",
+            "value": 3495553,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "compare/tokio+django/ripgrep/regex_no_literal",
+            "value": 64093999,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "compare/tokio+django/ugrep/regex_no_literal",
+            "value": 81070100,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "compare/tokio+django/fcs_client/regex_no_literal",
+            "value": 19900900,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "compare/tokio+django/fcs_engine/regex_no_literal",
+            "value": 14777289,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "compare/tokio+django/ripgrep/case_insensitive",
+            "value": 47025900,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "compare/tokio+django/ugrep/case_insensitive",
+            "value": 59429000,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "compare/tokio+django/fcs_client/case_insensitive",
+            "value": 8823970,
+            "range": "± 0",
+            "unit": "ns/iter"
+          },
+          {
+            "name": "compare/tokio+django/fcs_engine/case_insensitive",
+            "value": 1529299,
             "range": "± 0",
             "unit": "ns/iter"
           }
