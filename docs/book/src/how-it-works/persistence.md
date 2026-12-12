@@ -66,6 +66,13 @@ exits, however it exits.
 3. **Eligibility pass**: every surviving file is checked against the
    current configuration and `.gitignore` rules (gitignore matchers cached
    per directory), so a rule change takes effect without a rebuild.
+   The check is skipped for a file whose folder, and every folder above it
+   up to its root, has the same ignore files as at the last complete walk
+   (the folder stamps of step 5), when the configuration and the global
+   excludes file are unchanged too: nothing that decides whether the file
+   is ignored has changed since that walk found it eligible. Matching every
+   file's path against its ignore rules was about a third of a load; on
+   tokio + Django a load went from 34 to 28 ms.
 4. Register files lazily (no reads), restore symbols, references and
    edges — or re-extract them from content if the file was written by an
    older extractor — and rebuild the fast-ranking metadata. Every saved
@@ -109,7 +116,8 @@ exits, however it exits.
    a file that was too large and is then cut down rewrites its contents,
    not its folder. Such folders are read (one level) on every restart.
 
-   A full walk happens instead when the configuration changed, the user's
+   A full walk happens instead when the configuration changed (including
+   `respect_gitignore` and `extra_binary_extensions`), the user's
    global excludes file (`core.excludesFile`) changed, a root is new, or
    the index has no stamps yet: a fresh build saves them once its walk
    ends, and a checkpoint from a build that did not finish has none. A
