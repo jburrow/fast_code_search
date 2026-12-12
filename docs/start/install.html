@@ -36,10 +36,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-0b952634.js";
+            window.path_to_searchindex_js = "../searchindex-625c9333.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-cd9d5929.js"></script>
+        <script src="../toc-a766537b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -213,7 +213,9 @@ binary may need <code>xattr -d com.apple.quarantine &lt;file&gt;</code> before i
 <p><strong>Use <code>x86_64-unknown-linux-musl</code> unless you know your glibc is new enough
 for the <code>gnu</code> archive.</strong> The musl archive is statically linked: it has no
 glibc dependency and runs on any x86_64 Linux, old or new, including Alpine
-and containers.</p>
+and containers. Before a release is published, its musl archive is started
+on Ubuntu 20.04, Debian 11, AlmaLinux 8, Amazon Linux 2 and Alpine, indexes
+a public tree and must answer like <code>rg</code> (workflow “Release smoke”).</p>
 <p>The <code>gnu</code> archive links against the system glibc and needs one at least as
 new as the release runner’s. For v0.22.0 that is <strong>glibc 2.39</strong> (the
 binaries use <code>pidfd_spawnp</code> and <code>pidfd_getpid</code>, added in 2.39):</p>

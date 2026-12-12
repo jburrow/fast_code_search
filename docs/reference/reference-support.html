@@ -36,10 +36,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-0b952634.js";
+            window.path_to_searchindex_js = "../searchindex-625c9333.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-cd9d5929.js"></script>
+        <script src="../toc-a766537b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -208,6 +208,14 @@ and <code>kind:</code> filters on it (see
 <a href="query-syntax.html#reference-kinds-kind">Reference kinds</a>).</p>
 <p>If fcs misses a form listed as found, that is a bug; if it misses one
 listed as not found, that is a known gap.</p>
+<p><strong>Files with no symbols or references at all.</strong> A file with a line over
+100 KB (minified bundles such as <code>select2.full.min.js</code>, generated code) or
+brackets nested more than 500 deep is indexed for text and regex search,
+but not parsed: it has no definitions, references or imports, so symbol
+search, references and the dependency graph do not see it. Parsers can
+crash or take minutes on such files. The symbol search check in CI
+(<code>src/symbols/search_parity.rs</code>) leaves these files out for the same
+reason.</p>
 <h2 id="at-a-glance"><a class="header" href="#at-a-glance">At a glance</a></h2>
 <div class="table-wrapper">
 <table>
@@ -462,6 +470,38 @@ cargo run --release --example ref_oracle -- --oracle flask.json --drop-kind attr
 </code></pre>
 <p>The report groups misses and extras by the syntax around the name, which
 says which row of the Python table each one is.</p>
+<h3 id="typescript-against-the-typescript-compiler"><a class="header" href="#typescript-against-the-typescript-compiler">TypeScript, against the TypeScript compiler</a></h3>
+<p><code>src/check/oracle/ts_refs.mjs</code> asks the TypeScript compiler’s type checker
+(TypeScript 5.9, pinned in <code>scripts/graph-oracle/</code>) what every identifier
+in a repository resolves to, with the repository’s <code>tsconfig.json</code>. A use
+counts when it resolves to a function, class, method or function-valued
+<code>const</code> defined in the repository, other than the definition itself and
+import or export clauses. <code>examples/ref_oracle.rs</code> compares fcs with it as
+for Python.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Repository</th><th>Found</th><th>Precision</th></tr>
+</thead>
+<tbody>
+<tr><td>nestjs/nest v11.1.0 (<code>packages/</code>)</td><td>77.7%</td><td>88.2%</td></tr>
+</tbody>
+</table>
+</div>
+<p>Most misses are the gaps in the table above: base classes
+(<code>extends HttpException</code>), functions and classes passed as values
+(<code>validateEach(.., isFilterValid)</code>, <code>pipes: [ParseIntPipe]</code>), the class in
+<code>Logger.staticInstanceRef</code>, and type arguments (<code>Type&lt;HttpException&gt;</code>).
+Most extras are method calls on other objects with the same name
+(<code>res.end()</code>).</p>
+<p>CI runs it on Nest (<code>.github/workflows/ref-oracle.yml</code>) against
+<code>benches/refs/nest.toml</code>, which lists every accepted miss and extra by
+position: a change that closes one gap and opens another fails too, and a
+fixed gap has to be removed from the list.</p>
+<pre><code class="language-sh">(cd scripts/graph-oracle &amp;&amp; npm ci &amp;&amp; node ../../src/check/oracle/ts_refs.mjs ../../bench-corpus/nest) &gt; nest.json
+cargo run --release --example ref_oracle -- --oracle nest.json \
+    --root bench-corpus/nest --known benches/refs/nest.toml
+</code></pre>
 <h3 id="other-languages"><a class="header" href="#other-languages">Other languages</a></h3>
 <p>There is no oracle for the other languages yet. Each form above is checked
 with a small file per language. To give a sense of scale, a one-off count

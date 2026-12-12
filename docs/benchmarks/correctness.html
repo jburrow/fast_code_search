@@ -36,10 +36,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-0b952634.js";
+            window.path_to_searchindex_js = "../searchindex-625c9333.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-cd9d5929.js"></script>
+        <script src="../toc-a766537b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -201,7 +201,10 @@ is marked <code>known</code> with a written reason.</p>
 <p>The translation to <code>rg</code> flags comes from the query alone, never from fcs’s
 own matching code, so a bug in fcs cannot hide by also being in the oracle.
 Where fcs syntax has no rg equivalent (<code>file:</code>, <code>lang:</code>), the query states
-what it means in rg terms, as <code>-g</code> globs written by hand.</p>
+what it means in rg terms, as <code>-g</code> globs written by hand. A query with
+operators also states the text rg looks for (<code>rg_text</code>) and what <code>case:yes</code>
+or <code>word:yes</code> should mean (<code>rg_case</code>, <code>rg_word</code>), so fcs’s own query parser
+never tells the oracle what to search for.</p>
 <p>ripgrep was chosen over grep and git grep because it shares fcs’s regex
 engine and Unicode case folding, so any difference is a real difference.
 See <a href="../reference/matching.html">Matching compared with grep and ripgrep</a> for
@@ -260,11 +263,13 @@ checked against regex-syntax’s tables for every character).</p>
 <tr><th>fcs query</th><th>ripgrep run</th><th>Compared how</th></tr>
 </thead>
 <tbody>
-<tr><td>Text (<code>Runtime</code>, <code>fn main</code>, <code>"x":</code>, <code>-Wall</code>)</td><td><code>rg -F -i -e TEXT</code>, the text as typed minus operators</td><td>the same lines exactly</td></tr>
-<tr><td><code>case:yes</code></td><td>drops <code>-i</code></td><td>the same lines exactly</td></tr>
-<tr><td><code>word:yes</code></td><td>adds <code>-w</code></td><td>the same lines exactly</td></tr>
+<tr><td>Text (<code>Runtime</code>, <code>fn main</code>, <code>"x":</code>, <code>-Wall</code>)</td><td><code>rg -F -i -e TEXT</code>, the text as typed; with operators in the query, the query’s own <code>rg_text</code></td><td>the same lines exactly</td></tr>
+<tr><td><code>case:yes</code></td><td>drops <code>-i</code> (<code>rg_case = true</code> in the query)</td><td>the same lines exactly</td></tr>
+<tr><td><code>word:yes</code></td><td>adds <code>-w</code> (<code>rg_word = true</code>)</td><td>the same lines exactly</td></tr>
 <tr><td><code>file:</code> / <code>lang:</code></td><td>the query’s own <code>globs</code> (<code>-g</code>)</td><td>the same lines exactly</td></tr>
+<tr><td><code>deps:</code> / <code>rdeps:</code></td><td>rg over the files in the scope, the scope taken from an index built in one go (also when the index under test was reloaded or filled by the watcher)</td><td>the same lines exactly</td></tr>
 <tr><td>Regex</td><td><code>rg -e PATTERN</code>, plus <code>-U</code> when the pattern spans lines</td><td>the line where each match starts</td></tr>
+<tr><td>Regex with MATCH CASE off (<code>case = false</code>, which adds <code>(?i)</code>)</td><td>adds <code>-i</code></td><td>the line where each match starts</td></tr>
 </tbody>
 </table>
 </div>
@@ -280,7 +285,8 @@ speed benchmarks. About 6,000 files of Rust and Python.</li>
 repositories rarely contain. They include CRLF line endings, a file with
 no final newline, a file with 250 matches, a very long line, Unicode
 (Greek, German, Japanese, emoji), quotes, operator-like text, a byte order
-mark and a vertical tab.</li>
+mark and a vertical tab. <code>encodings/</code> holds a Latin-1 file and a UTF-16
+file with a byte order mark, each with its own probe word.</li>
 <li><strong>Cases borrowed from other tools:</strong> <code>tests/fixtures/backtest/mined</code>
 holds 37 cases adapted from ripgrep’s regression tests
 (<code>tests/regression.rs</code>, named after the issue they fixed) and Zoekt’s
@@ -291,7 +297,7 @@ files, optional groups and <code>{0}</code> repeats, character classes, flags
 changed mid-pattern, word boundaries next to punctuation, and matches that
 start on a newline.</li>
 </ul>
-<p>The query set, <code>benches/rg_backtest.toml</code>, has 126 queries. Each one says
+<p>The query set, <code>benches/rg_backtest.toml</code>, has 153 queries. Each one says
 what it exercises (<code>why</code>). They cover literals, short terms, quotes, case
 and whole-word options, Unicode, path and language filters, phrases,
 leading dashes and regex.</p>
@@ -343,7 +349,8 @@ list it under “Known differences” in <a href="../reference/matching.html">Ma
 ripgrep</a>. The backtest still reports it and
 says when it stops differing, so a stale <code>known</code> is noticed.</li>
 <li><strong>The oracle stays independent.</strong> Never derive rg flags or globs from fcs
-code. Write them out in the query.</li>
+code. Write them out in the query: the backtest refuses a query with
+operators that has no <code>rg_text</code>.</li>
 </ul>
 <h2 id="what-it-has-caught"><a class="header" href="#what-it-has-caught">What it has caught</a></h2>
 <p>When it was first run, the backtest found that a broad search returned a
@@ -360,7 +367,11 @@ of 17,717), because each deeper page ranked a different sample. That is
 fixed too.</p>
 <h2 id="what-it-does-not-cover"><a class="header" href="#what-it-does-not-cover">What it does not cover</a></h2>
 <ul>
-<li><strong>Symbol and reference searches.</strong> They have no grep equivalent.</li>
+<li><strong>Symbol and reference searches.</strong> They have no grep equivalent. Symbol
+search is held to the tree-sitter parser instead
+(<code>src/symbols/search_parity.rs</code>, see <a href="../how-it-works/testing.html">How fcs is
+tested</a>); references to language tools
+(<code>examples/ref_oracle.rs</code>).</li>
 <li><strong>Ranking order.</strong> That is the <a href="ranking-quality.html">ranking-quality
 suite</a>.</li>
 <li><strong>API <code>offset</code> paging below 1000 results across a search that hit its

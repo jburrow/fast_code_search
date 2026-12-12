@@ -37,10 +37,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "searchindex-0b952634.js";
+            window.path_to_searchindex_js = "searchindex-625c9333.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-cd9d5929.js"></script>
+        <script src="toc-a766537b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -283,7 +283,9 @@ binary may need <code>xattr -d com.apple.quarantine &lt;file&gt;</code> before i
 <p><strong>Use <code>x86_64-unknown-linux-musl</code> unless you know your glibc is new enough
 for the <code>gnu</code> archive.</strong> The musl archive is statically linked: it has no
 glibc dependency and runs on any x86_64 Linux, old or new, including Alpine
-and containers.</p>
+and containers. Before a release is published, its musl archive is started
+on Ubuntu 20.04, Debian 11, AlmaLinux 8, Amazon Linux 2 and Alpine, indexes
+a public tree and must answer like <code>rg</code> (workflow “Release smoke”).</p>
 <p>The <code>gnu</code> archive links against the system glibc and needs one at least as
 new as the release runner’s. For v0.22.0 that is <strong>glibc 2.39</strong> (the
 binaries use <code>pidfd_spawnp</code> and <code>pidfd_getpid</code>, added in 2.39):</p>
@@ -1407,7 +1409,12 @@ the output says so.</p>
 <code>content</code>, <code>all</code>, <code>discovery</code> and <code>examples</code> parameters, and runs one
 check at a time. The check takes only read locks, so searches keep being
 answered. The longest lock is the invariant pass, about 0.6 s on
-200,000 files; the watcher waits for that, searches do not.</p>
+200,000 files; the watcher waits for that, searches do not. The check
+reads files on a thread pool of its own with half the CPUs, so searches
+keep their speed while it runs: on tokio + Django under a search loop,
+search p95 was 4.8 ms during checks and 4.7 ms between them (it was
+224 ms during checks in 0.25.0 and earlier, when the check shared the search
+threads).</p>
 <h2 id="the-background-scrub"><a class="header" href="#the-background-scrub">The background scrub</a></h2>
 <p>The server also checks itself continuously, a few files at a time
 (<code>[diagnostics] scrub</code>, on by default):</p>
@@ -2497,7 +2504,7 @@ included, is part of the text.</p>
 <tr><td><code>-Wall</code></td><td>Lines holding <code>-Wall</code>. A leading <code>-</code> is text too (<code>-&gt;</code>, <code>-1</code>, <code>--flag</code>). On the command line put such a query after <code>--</code>: <code>fcs -- -Wall</code>.</td></tr>
 <tr><td><code>file:src/</code></td><td>Only paths under a <code>src</code> directory. A bare word matches anywhere in the path (<code>file:parser</code>); globs are used as written (<code>file:*.rs</code>, <code>file:crates/**/tests/**</code>).</td></tr>
 <tr><td><code>-file:vendor</code></td><td>Never paths matching the pattern.</td></tr>
-<tr><td><code>lang:rust</code>, <code>-lang:py</code></td><td>Only / never files of that language (by extension: <code>rs</code>/<code>rust</code>, <code>py</code>/<code>python</code>, <code>ts</code>, <code>js</code>, <code>go</code>, <code>java</code>, …).</td></tr>
+<tr><td><code>lang:rust</code>, <code>-lang:py</code></td><td>Only / never files of that language, by extension (see <a href="#language-names-lang">Language names</a>).</td></tr>
 <tr><td><code>rdeps:src/search/ranking.rs</code></td><td>Only that file and the files that import it. See <a href="#search-by-imports-deps-and-rdeps">Search by imports</a>.</td></tr>
 <tr><td><code>deps:app/main.py</code></td><td>Only that file and the files it imports.</td></tr>
 <tr><td><code>branch:feature-1234</code></td><td>Only the code as that branch folder sees it: its files plus the base’s files it does not replace; <code>branch:*</code> for every branch. With a <a href="#branch-folders">branch layout</a>, a search without <code>branch:</code> or <code>changed:</code> covers the base only.</td></tr>
@@ -2508,6 +2515,37 @@ included, is part of the text.</p>
 </tbody>
 </table>
 </div>
+<h3 id="language-names-lang"><a class="header" href="#language-names-lang">Language names (<code>lang:</code>)</a></h3>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Name</th><th>Extensions</th></tr>
+</thead>
+<tbody>
+<tr><td><code>rs</code>, <code>rust</code></td><td><code>.rs</code></td></tr>
+<tr><td><code>py</code>, <code>python</code></td><td><code>.py</code> <code>.pyi</code> <code>.pyw</code></td></tr>
+<tr><td><code>js</code>, <code>javascript</code></td><td><code>.js</code> <code>.jsx</code> <code>.mjs</code> <code>.cjs</code></td></tr>
+<tr><td><code>ts</code>, <code>typescript</code></td><td><code>.ts</code> <code>.tsx</code> <code>.mts</code> <code>.cts</code></td></tr>
+<tr><td><code>go</code>, <code>golang</code></td><td><code>.go</code></td></tr>
+<tr><td><code>c</code></td><td><code>.c</code> <code>.h</code></td></tr>
+<tr><td><code>cpp</code>, <code>c++</code>, <code>cxx</code></td><td><code>.cpp</code> <code>.cc</code> <code>.cxx</code> <code>.hpp</code> <code>.hxx</code> <code>.hh</code> <code>.inl</code></td></tr>
+<tr><td><code>java</code></td><td><code>.java</code></td></tr>
+<tr><td><code>cs</code>, <code>csharp</code>, <code>c#</code></td><td><code>.cs</code></td></tr>
+<tr><td><code>rb</code>, <code>ruby</code></td><td><code>.rb</code> <code>.rake</code> <code>.gemspec</code></td></tr>
+<tr><td><code>php</code></td><td><code>.php</code> <code>.phtml</code></td></tr>
+<tr><td><code>sh</code>, <code>bash</code>, <code>shell</code></td><td><code>.sh</code> <code>.bash</code> <code>.zsh</code></td></tr>
+<tr><td><code>md</code>, <code>markdown</code></td><td><code>.md</code> <code>.markdown</code></td></tr>
+<tr><td><code>json</code></td><td><code>.json</code> <code>.jsonc</code></td></tr>
+<tr><td><code>yaml</code>, <code>yml</code></td><td><code>.yaml</code> <code>.yml</code></td></tr>
+<tr><td><code>toml</code></td><td><code>.toml</code></td></tr>
+<tr><td><code>html</code></td><td><code>.html</code> <code>.htm</code></td></tr>
+<tr><td><code>css</code></td><td><code>.css</code> <code>.scss</code></td></tr>
+</tbody>
+</table>
+</div>
+<p>Any other name made of letters and digits is taken as an extension:
+<code>lang:kt</code> is <code>*.kt</code>. Case does not matter (<code>lang:Rust</code>). Anything else
+(<code>lang:</code> alone, <code>lang:c-sharp</code>) is text.</p>
 <p>Operators can be combined: <code>Widget file:src/ -lang:ts case:yes</code>. Filters
 of different kinds narrow each other (<code>file:src/ lang:rust</code> is the Rust
 files under <code>src/</code>); repeating one kind widens it (<code>lang:rust lang:py</code> is
@@ -2752,7 +2790,12 @@ budget keeps the hits of the most likely files. Because every page in
 each range ranks the same sample, paging with <code>offset</code> (MCP’s
 <code>search_code</code>, <code>fcs --offset</code>, the API) returns each hit once, with no
 repeats or gaps; only the switch at result 1000 can differ, and only for
-a search that hit its budget. When a limit is reached, the total is
+a search that hit its budget. This holds while the index stands still.
+If the watcher applies a change between two page requests, and a
+changed file holds hits of the search, the hits after it can move by
+that file’s count: a hit can then show up on two pages or on none.
+Start again from offset 0 to be sure. The <a href="#soak">soak</a>
+measured this in 1 of 25,723 page walks made while files were changing. When a limit is reached, the total is
 shown as “N+” rather than as a count, and the response names the limit
 (<code>limits_hit</code>: <code>match_budget</code>, <code>per_file_cap</code>, <code>timeout</code>, <code>max_files</code>
 or <code>indexing</code>; <code>fcs</code> prints it, MCP adds a “Results capped” line, gRPC
@@ -2879,6 +2922,7 @@ reports them, and <code>file_dependencies</code> lists a file’s unresolved imp
 <tbody>
 <tr><td><code>use crate::a::b;</code></td><td>yes, from the nearest <code>Cargo.toml</code>’s <code>src/</code></td></tr>
 <tr><td><code>use self::a;</code>, <code>use super::super::a;</code></td><td>yes, relative to the module’s directory (<code>foo/</code> for <code>foo.rs</code>; the file’s directory for <code>mod.rs</code>, <code>lib.rs</code>, <code>main.rs</code>)</td></tr>
+<tr><td><code>use super::f;</code>, <code>use super::super::Config;</code> (an item of an ancestor module)</td><td>yes, to that module’s file (<code>lib.rs</code>, else <code>main.rs</code>, at the crate root)</td></tr>
 <tr><td><code>use a::b;</code> where <code>a</code> is a sibling module</td><td>yes</td></tr>
 <tr><td><code>use my_crate::a;</code> inside <code>my_crate</code></td><td>yes (<code>[lib] name</code>, else <code>[package] name</code> with <code>-</code> as <code>_</code>)</td></tr>
 <tr><td><code>use a::{b, c};</code>, <code>use a::*;</code>, <code>use a as b;</code></td><td>yes, to the longest module path that exists (<code>a/b.rs</code>, then <code>a/b/mod.rs</code>)</td></tr>
@@ -3010,6 +3054,14 @@ and <code>kind:</code> filters on it (see
 <a href="#reference-kinds-kind">Reference kinds</a>).</p>
 <p>If fcs misses a form listed as found, that is a bug; if it misses one
 listed as not found, that is a known gap.</p>
+<p><strong>Files with no symbols or references at all.</strong> A file with a line over
+100 KB (minified bundles such as <code>select2.full.min.js</code>, generated code) or
+brackets nested more than 500 deep is indexed for text and regex search,
+but not parsed: it has no definitions, references or imports, so symbol
+search, references and the dependency graph do not see it. Parsers can
+crash or take minutes on such files. The symbol search check in CI
+(<code>src/symbols/search_parity.rs</code>) leaves these files out for the same
+reason.</p>
 <h2 id="at-a-glance"><a class="header" href="#at-a-glance">At a glance</a></h2>
 <div class="table-wrapper">
 <table>
@@ -3264,6 +3316,38 @@ cargo run --release --example ref_oracle -- --oracle flask.json --drop-kind attr
 </code></pre>
 <p>The report groups misses and extras by the syntax around the name, which
 says which row of the Python table each one is.</p>
+<h3 id="typescript-against-the-typescript-compiler"><a class="header" href="#typescript-against-the-typescript-compiler">TypeScript, against the TypeScript compiler</a></h3>
+<p><code>src/check/oracle/ts_refs.mjs</code> asks the TypeScript compiler’s type checker
+(TypeScript 5.9, pinned in <code>scripts/graph-oracle/</code>) what every identifier
+in a repository resolves to, with the repository’s <code>tsconfig.json</code>. A use
+counts when it resolves to a function, class, method or function-valued
+<code>const</code> defined in the repository, other than the definition itself and
+import or export clauses. <code>examples/ref_oracle.rs</code> compares fcs with it as
+for Python.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Repository</th><th>Found</th><th>Precision</th></tr>
+</thead>
+<tbody>
+<tr><td>nestjs/nest v11.1.0 (<code>packages/</code>)</td><td>77.7%</td><td>88.2%</td></tr>
+</tbody>
+</table>
+</div>
+<p>Most misses are the gaps in the table above: base classes
+(<code>extends HttpException</code>), functions and classes passed as values
+(<code>validateEach(.., isFilterValid)</code>, <code>pipes: [ParseIntPipe]</code>), the class in
+<code>Logger.staticInstanceRef</code>, and type arguments (<code>Type&lt;HttpException&gt;</code>).
+Most extras are method calls on other objects with the same name
+(<code>res.end()</code>).</p>
+<p>CI runs it on Nest (<code>.github/workflows/ref-oracle.yml</code>) against
+<code>benches/refs/nest.toml</code>, which lists every accepted miss and extra by
+position: a change that closes one gap and opens another fails too, and a
+fixed gap has to be removed from the list.</p>
+<pre><code class="language-sh">(cd scripts/graph-oracle &amp;&amp; npm ci &amp;&amp; node ../../src/check/oracle/ts_refs.mjs ../../bench-corpus/nest) &gt; nest.json
+cargo run --release --example ref_oracle -- --oracle nest.json \
+    --root bench-corpus/nest --known benches/refs/nest.toml
+</code></pre>
 <h3 id="other-languages"><a class="header" href="#other-languages">Other languages</a></h3>
 <p>There is no oracle for the other languages yet. Each form above is checked
 with a small file per language. To give a sense of scale, a one-off count
@@ -6210,15 +6294,21 @@ wrote every line and knows the answer.</p>
 <tr><td><code>tests/lifecycle_model.rs</code></td><td>random sequences of edits, renames, folder moves and deletes, ignore files, binary and oversized files, lost events, saves, restarts and crashes; after every step: the file set, every word’s hits read page by page (no repeats, each file’s hits together), the index’s self-checks</td><td>a naive model (a map of files, a hand-written ignore matcher, a line-by-line search)</td><td><code>cargo test --test lifecycle_model</code></td></tr>
 <tr><td><code>tests/search_properties.rs</code></td><td>literal (<code>-i</code>, <code>-s</code>, <code>-w</code>) and regex searches on random text with case-folding oddities and multi-byte characters</td><td><code>rg</code></td><td><code>cargo test --test search_properties</code> (needs <code>rg</code>)</td></tr>
 <tr><td><code>tests/python_codebase.rs</code></td><td>the import graph, symbol search, reference search and strict <code>-deps:</code>/<code>-rdeps:</code> scopes on generated Python trees, after a build and after the watcher rewrites the tree</td><td>the generator’s answer key, itself checked by Python and grimp</td><td><code>cargo test --test python_codebase</code></td></tr>
-<tr><td><code>tests/contract_walk.rs</code></td><td>one search walked to its last hit through every surface: REST at several page sizes and random offsets, gRPC, MCP over HTTP and <code>fcs mcp</code>, <code>fcs</code> (piped, <code>-l</code>, offline) and the web page in headless Chromium with LOAD MORE and “Show N more hits” pressed until they are gone; no hit twice or missing, each file’s hits together, files by best hit, honest counts</td><td>the engine’s exhaustive list, itself checked against the files on disk and the generator’s reference key</td><td><code>cargo test --test contract_walk</code> (the web page needs Playwright, see below)</td></tr>
+<tr><td><code>tests/rust_codebase.rs</code></td><td>the Rust import graph on generated crates (modules four deep, <code>a.rs</code> beside <code>a/</code> and <code>a/mod.rs</code> mixed, a binary): every supported form on the <a href="#dependency-graph-support">graph support</a> page, after a build, a save and reload, and when the watcher indexed the tree file by file</td><td>the generator’s answer key, which rustc checks by compiling the crate</td><td><code>cargo test --test rust_codebase</code> (<code>FCS_RSGEN_SEEDS=1,2,3</code>)</td></tr>
+<tr><td><code>tests/contract_walk.rs</code></td><td>eight searches (text; with a path filter, <code>case:yes</code>, <code>word:yes</code>; regex, also <code>(?i)</code> on upper-case lines; symbols; references), each walked to its last hit through every surface: REST at several page sizes and random offsets, gRPC, MCP over HTTP and <code>fcs mcp</code>, <code>fcs</code> (piped, <code>-l</code>, offline) and the web page in headless Chromium with LOAD MORE and “Show N more hits” pressed until they are gone; no hit twice or missing, each file’s hits together, files by best hit, honest counts</td><td>the engine’s exhaustive list, itself checked against the files on disk and the generator’s reference key</td><td><code>cargo test --test contract_walk</code> (the web page needs Playwright, see below)</td></tr>
 <tr><td><code>tests/rank_snapshot.rs</code></td><td>the first 20 hits and the total of about a hundred searches; the same corpus at two places on disk must rank the same</td><td><code>tests/snapshots/rank_order.txt</code>, changed only on purpose</td><td><code>cargo test --test rank_snapshot</code></td></tr>
-<tr><td><code>tests/discovery_oracle.rs</code></td><td>which files are indexed (the build and the watcher’s per-file check) on random trees of <code>.gitignore</code>, <code>.ignore</code>, <code>.rgignore</code> and <code>.git/info/exclude</code> rules; the FILES box with a regex</td><td><code>rg --files</code>, and <code>rg</code> over the path list</td><td><code>cargo test --test discovery_oracle</code> (needs <code>rg</code>)</td></tr>
+<tr><td><code>tests/discovery_oracle.rs</code></td><td>which files are indexed (the build and the watcher’s per-file check) on random trees of <code>.gitignore</code>, <code>.ignore</code>, <code>.rgignore</code> and <code>.git/info/exclude</code> rules; the FILES box with a regex and with plain words</td><td><code>rg --files</code>, and <code>rg</code> over the path list</td><td><code>cargo test --test discovery_oracle</code> (needs <code>rg</code>)</td></tr>
+<tr><td><code>tests/branch_oracle.rs</code></td><td><code>branch:</code>, <code>changed:</code> and <code>-changed:</code> (names, globs, two views) on random branch layouts: base files replaced, files added, a file loose in the branch root; a name that matches no branch is an error; then eight random rewrites of the layout under the live watch loop (base through the watcher, branch folders through the timed rescan), each converging to rg’s answer for every word and filter</td><td><code>rg -F -i</code> over exactly the files the <a href="#branch-folders">branch folders guide</a> says each filter covers</td><td><code>cargo test --test branch_oracle</code> (needs <code>rg</code>); more cases, seeded on <code>main</code>, in CI step “Branch views against ripgrep”</td></tr>
 <tr><td><code>tests/lock_sim.rs</code></td><td>the engine lock and the watcher’s install steps under minutes of made-up load (back-to-back half-second searches, one 20 s search among quick ones, a busy server during a branch switch): every search answered, no search waits past its hold-back plus one step, backlogs drain at half speed or better, a slow search delays only the writer</td><td>bounds derived from the protocol, on a simulated clock (<code>fast_code_search::sim</code>): the real lock code, the same schedule on every run and OS, four minutes in about a second</td><td><code>cargo test --test lock_sim</code> (<code>-- --ignored --nocapture</code> prints the tuning table)</td></tr>
 <tr><td><code>tests/fault_injection.rs</code></td><td>failed reads (permission, out of file handles, a file gone between listing and reading), a slow disk, panics while reading, parsing or applying changes, lost changes and lost events, a save onto a full disk or a failed rename: each is retried, reported or repaired, searches are not held up, and the saved index stays whole</td><td>expected recovery</td><td><code>cargo test --features failpoints --test fault_injection</code> (fault points are listed in <code>src/faults.rs</code>)</td></tr>
 <tr><td><code>examples/rg_backtest.rs</code></td><td>fixed and generated queries and regexes on tokio, Django and fixtures, with paging and default limits, on an index built in one go, restarted from disk (<code>--history reload</code>) and filled by the watcher (<code>--history watch</code>)</td><td><code>rg</code></td><td>see <a href="#correctness-against-ripgrep-1">Correctness against ripgrep</a></td></tr>
+<tr><td><code>src/symbols/corpus_parity.rs</code></td><td>fcs’s own Rust, Python, JavaScript, TypeScript and Go parsers, both ways: no definition lost, none invented (unless its line declares it), same kind and container, none twice, at most 1% of files handed to tree-sitter; on tokio, Django, Express, Nest and Kubernetes with zero differences, on rust-analyzer and VS Code against pinned counts</td><td>the tree-sitter path, minus known differences listed in the file</td><td>CI step “Symbol parsers against tree-sitter”; pinned counts in <code>benches/parity/wide.toml</code></td></tr>
+<tr><td><code>src/symbols/search_parity.rs</code></td><td>symbol search through the engine, on a built and a reloaded index: every definition tree-sitter finds for a seeded sample of names comes back, and the reported total equals the list</td><td>the tree-sitter path</td><td>CI step “Symbol search against tree-sitter” (seeded like the backtest)</td></tr>
 <tr><td><code>examples/graph_oracle.rs</code></td><td>the import graph on Django, Vite, generated deep trees and generated monorepo layouts (projects side by side with their own <code>src/</code>, a root folder that is a package, a split namespace package, npm workspaces with tsconfig <code>paths</code> and <code>extends</code>); every edge missed or wrong must be a known gap listed with its reason and count</td><td>grimp, TypeScript’s resolver</td><td>CI job “graph oracle”, gaps in <code>benches/graph/known_gaps.toml</code></td></tr>
-<tr><td><code>examples/ref_oracle.rs</code>, <code>examples/impact_oracle.rs</code></td><td>Python references and diff impact on real repositories</td><td>Jedi</td><td>CI jobs “ref oracle”, “impact oracle”</td></tr>
+<tr><td><code>examples/ref_oracle.rs</code>, <code>examples/impact_oracle.rs</code></td><td>Python and TypeScript references, Python diff impact, on real repositories</td><td>Jedi; the TypeScript compiler (every accepted TypeScript miss listed by position in <code>benches/refs/nest.toml</code>)</td><td>CI jobs “ref oracle”, “impact oracle”</td></tr>
 <tr><td><code>examples/scoreboard.rs</code></td><td>the server binary over HTTP in seven scenarios (cold build, warm restart, branch switch, ten-minute stream, slow mix, saves under load, event-queue overflow): searches turned away, latency, time until the index matches the disk, memory, CPU, diagnostic captures, crashes, <code>/api/check</code></td><td>targets in <code>benches/scoreboard/targets.toml</code></td><td>nightly and on pull requests that touch locking or watching (workflow “Scale scoreboard”), see <a href="#scale-scoreboard">Scale scoreboard</a></td></tr>
+<tr><td><code>examples/soak.rs</code></td><td>the server binary for minutes or hours under a steady mix of REST and MCP calls (every search mode, page walks, <code>/api/symbols</code>, <code>/api/file</code>, <code>read_file</code>, <code>index_status</code>) while files are edited, created, deleted and renamed: no errors, every change searchable within 30 s, and at each settle point searches walked to their last hit and <code>/api/check</code> clean</td><td><code>rg</code> over the same tree, the canary words it wrote</td><td>nightly (20 minutes) and on pull requests that touch locking, watching or the web API (4 minutes) (workflow “Scale scoreboard”, job “Soak”), see <a href="#soak">Soak</a></td></tr>
+<tr><td><code>scripts/release/smoke.sh</code></td><td>the Linux release binaries as a user starts them: both print the right version, the server indexes tokio, <code>/api/check</code> is clean, totals for three words equal <code>rg</code>, <code>fcs search</code> reaches the server; the static musl build also on Ubuntu 20.04, Debian 11, AlmaLinux 8, Amazon Linux 2 and Alpine</td><td><code>rg -F -i</code> on the same tree</td><td>in every release run before it publishes, monthly, and on pull requests that touch the release path (workflow “Release smoke”)</td></tr>
 <tr><td><code>examples/chaos.rs</code></td><td><code>kill -9</code> of the server binary at random moments during a build, a load, a stream of edits, a periodic save, a burst and the shutdown save; after each, a restart must load the saved index (never reject it), leave no temp file, catch up with every change and pass <code>/api/check</code></td><td>the files on disk</td><td>nightly and on pull requests that touch saving or watching (workflow “Scale scoreboard”, job “Kill and restart”), see <a href="#killed-at-any-moment">below</a></td></tr>
 <tr><td><code>examples/watch_load.rs</code>, <code>examples/limits_bench.rs</code></td><td>searches answered and latency while a large tree changes; where limits bite</td><td>measured numbers</td><td>by hand, see <a href="#how-this-is-tested">Incremental updates</a></td></tr>
 </tbody>
@@ -6493,7 +6583,7 @@ cargo run --release --example ranking_quality -- … --explain 'struct Runtime' 
 </code></pre>
 <h2 id="correctness-against-ripgrep"><a class="header" href="#correctness-against-ripgrep">Correctness against ripgrep</a></h2>
 <p>Fast and well ranked is worthless if a match is missing. A backtest runs
-144 searches through fcs and through ripgrep on the same trees and fails on
+153 searches through fcs and through ripgrep on the same trees and fails on
 any line one finds and the other does not; see <a href="#correctness-against-ripgrep-1">Correctness against
 ripgrep</a> for how it works and how to extend it.</p>
 <h2 id="comparison-with-scan-tools"><a class="header" href="#comparison-with-scan-tools">Comparison with scan tools</a></h2>
@@ -6744,14 +6834,23 @@ latency benchmark, so both measurements describe the same index.</p>
 <li><strong>precision@1</strong> — the share of queries whose first result is the expected one.</li>
 <li><strong>precision@5</strong> — the share whose expected result is in the top five.</li>
 </ul>
-<p>The CI gate is precision@1 ≥ 0.90 and precision@5 ≥ 0.95. The suite
+<p>The CI gate is per query: every query must put its expected result
+first, unless it is marked <code>known</code> with the reason it misses (reported,
+not failing). It runs on every pull request that changes the code (in the
+ripgrep backtest workflow) and on every push to <code>main</code>, where the suite
+must also keep precision@1 ≥ 0.90 and precision@5 ≥ 0.95. Until December
+2026 only those averages were gated, and only on <code>main</code>, so two
+regressions could hide behind one fix. The suite
 deliberately favours the cases a scan tool gets wrong: a definition that
 has many mentions in docs and tests, a bare identifier whose definition
 should beat its uses, a short name (<code>Field</code>) with several unrelated
 definitions where the widely imported one should win, and a reference
 query where the definition itself must not appear.</p>
 <h2 id="current-score"><a class="header" href="#current-score">Current score</a></h2>
-<p>tokio 1.45.0 + Django 5.2: <strong>precision@1 1.00, precision@5 1.00</strong> over 20 queries.</p>
+<p>tokio 1.45.0 + Django 5.2: <strong>precision@1 0.95, precision@5 0.97</strong> over 40 queries
+(measured 2026-12-12 at 969f2ae plus the test-review changes). Two queries miss on purpose
+and are marked <code>known</code> in the set: they record ranking weaknesses found when the suite grew
+from 20 to 40 queries (see below).</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -6778,6 +6877,26 @@ query where the definition itself must not appear.</p>
 <tr><td><code>pub fn sleep\(</code></td><td>regex</td><td><code>tokio/src/time/sleep.rs</code></td><td>literal-accelerated regex</td><td>1</td></tr>
 <tr><td><code>^class Form\(</code></td><td>regex</td><td><code>django/forms/forms.py</code></td><td>anchored regex</td><td>1</td></tr>
 <tr><td><code>get_object_or_404</code></td><td>references</td><td><code>django/contrib/flatpages/views.py</code></td><td>the one call site in shipped (non-test) code; the definition itself must not be listed as a reference</td><td>1</td></tr>
+<tr><td><code>struct TcpListener</code></td><td>text</td><td><code>tokio/src/net/tcp/listener.rs</code></td><td>the definition, not the many uses in examples and tests</td><td>1</td></tr>
+<tr><td><code>fn spawn_blocking</code></td><td>text</td><td><code>tokio/src/task/blocking.rs or tokio/src/runtime/handle.rs</code></td><td>the public function or Handle’s public method, not the runtime’s internal helpers</td><td>1</td></tr>
+<tr><td><code>struct Interval</code></td><td>text</td><td><code>tokio/src/time/interval.rs</code></td><td>the definition</td><td>1</td></tr>
+<tr><td><code>struct Barrier</code></td><td>text</td><td><code>tokio/src/sync/barrier.rs</code></td><td>the definition</td><td>1</td></tr>
+<tr><td><code>struct RwLock</code></td><td>text</td><td><code>tokio/src/sync/rwlock.rs</code></td><td>the definition, not loom’s or the docs’ mentions</td><td>1</td></tr>
+<tr><td><code>class Paginator</code></td><td>text</td><td><code>django/core/paginator.py</code></td><td>the definition</td><td>1</td></tr>
+<tr><td><code>class Signal</code></td><td>text</td><td><code>django/dispatch/dispatcher.py</code></td><td>the definition</td><td>1</td></tr>
+<tr><td><code>def reverse</code></td><td>text</td><td><code>django/urls/base.py</code></td><td>the public URL reverse, not the many methods named reverse</td><td>miss</td></tr>
+<tr><td><code>class CsrfViewMiddleware</code></td><td>text</td><td><code>django/middleware/csrf.py</code></td><td>the definition</td><td>1</td></tr>
+<tr><td><code>def render_to_string</code></td><td>text</td><td><code>django/template/loader.py</code></td><td>the public loader function</td><td>1</td></tr>
+<tr><td><code>class ForeignKey</code></td><td>text</td><td><code>django/db/models/fields/related.py</code></td><td>the model field, not ForeignKeyDeferredAttribute and friends</td><td>1</td></tr>
+<tr><td><code>class Q</code></td><td>text</td><td><code>django/db/models/query_utils.py</code></td><td>Q objects, not every class whose name starts with Q</td><td>1</td></tr>
+<tr><td><code>TcpStream</code></td><td>symbols</td><td><code>tokio/src/net/tcp/stream.rs</code></td><td>the definition</td><td>1</td></tr>
+<tr><td><code>Paginator</code></td><td>symbols</td><td><code>django/core/paginator.py</code></td><td>the definition, above AsyncPaginator and BasePaginator</td><td>1</td></tr>
+<tr><td><code>CharField</code></td><td>symbols</td><td><code>django/db/models/fields/__init__.py or django/forms/fields.py</code></td><td>the model field and the form field are both CharField definitions</td><td>1</td></tr>
+<tr><td><code>OnceCell</code></td><td>symbols</td><td><code>tokio/src/sync/once_cell.rs</code></td><td>the definition</td><td>1</td></tr>
+<tr><td><code>WSGIHandler</code></td><td>symbols</td><td><code>django/core/handlers/wsgi.py</code></td><td>the definition</td><td>1</td></tr>
+<tr><td><code>AppConfig</code></td><td>symbols</td><td><code>django/apps/config.py</code></td><td>the definition, above the many apps’ own AppConfig subclasses</td><td>1</td></tr>
+<tr><td><code>pub fn sleep_until\(</code></td><td>regex</td><td><code>tokio/src/time/sleep.rs</code></td><td>the definition</td><td>1</td></tr>
+<tr><td><code>def get_or_create\(</code></td><td>regex</td><td><code>django/db/models/query.py</code></td><td>QuerySet.get_or_create, the method the others delegate to</td><td>2</td></tr>
 </tbody>
 </table>
 </div>
@@ -6809,6 +6928,17 @@ id, which follows discovery order: the suite scored 1.00 on a laptop
 and 0.95 on the CI runner, where a test’s call to <code>get_object_or_404</code>
 came first. References now take the file’s score (dependency boost,
 test-path penalty) and all ties break on the path.</li>
+</ul>
+<h2 id="known-weaknesses"><a class="header" href="#known-weaknesses">Known weaknesses</a></h2>
+<p>Found when the suite grew to 40 queries (2026-12-12) and kept in it as
+<code>known</code>, so they stay visible:</p>
+<ul>
+<li><strong>A module-level function does not beat methods of the same name.</strong>
+<code>def reverse</code> finds <code>QuerySet.reverse</code> and other methods first;
+<code>django.urls.reverse</code>, the one most readers mean, is not in the top 5.</li>
+<li><strong>Among same-name methods, nothing marks the one the others delegate
+to.</strong> The regex <code>def get_or_create\(</code> puts
+<code>GenericRelatedObjectManager.get_or_create</code> above <code>QuerySet.get_or_create</code>.</li>
 </ul>
 <h2 id="running-it"><a class="header" href="#running-it">Running it</a></h2>
 <pre><code class="language-bash">git clone --depth 1 --branch tokio-1.45.0 https://github.com/tokio-rs/tokio bench-corpus/tokio
@@ -6842,7 +6972,10 @@ is marked <code>known</code> with a written reason.</p>
 <p>The translation to <code>rg</code> flags comes from the query alone, never from fcs’s
 own matching code, so a bug in fcs cannot hide by also being in the oracle.
 Where fcs syntax has no rg equivalent (<code>file:</code>, <code>lang:</code>), the query states
-what it means in rg terms, as <code>-g</code> globs written by hand.</p>
+what it means in rg terms, as <code>-g</code> globs written by hand. A query with
+operators also states the text rg looks for (<code>rg_text</code>) and what <code>case:yes</code>
+or <code>word:yes</code> should mean (<code>rg_case</code>, <code>rg_word</code>), so fcs’s own query parser
+never tells the oracle what to search for.</p>
 <p>ripgrep was chosen over grep and git grep because it shares fcs’s regex
 engine and Unicode case folding, so any difference is a real difference.
 See <a href="#how-matching-compares-with-grep-ripgrep-and-git-grep">Matching compared with grep and ripgrep</a> for
@@ -6901,11 +7034,13 @@ checked against regex-syntax’s tables for every character).</p>
 <tr><th>fcs query</th><th>ripgrep run</th><th>Compared how</th></tr>
 </thead>
 <tbody>
-<tr><td>Text (<code>Runtime</code>, <code>fn main</code>, <code>"x":</code>, <code>-Wall</code>)</td><td><code>rg -F -i -e TEXT</code>, the text as typed minus operators</td><td>the same lines exactly</td></tr>
-<tr><td><code>case:yes</code></td><td>drops <code>-i</code></td><td>the same lines exactly</td></tr>
-<tr><td><code>word:yes</code></td><td>adds <code>-w</code></td><td>the same lines exactly</td></tr>
+<tr><td>Text (<code>Runtime</code>, <code>fn main</code>, <code>"x":</code>, <code>-Wall</code>)</td><td><code>rg -F -i -e TEXT</code>, the text as typed; with operators in the query, the query’s own <code>rg_text</code></td><td>the same lines exactly</td></tr>
+<tr><td><code>case:yes</code></td><td>drops <code>-i</code> (<code>rg_case = true</code> in the query)</td><td>the same lines exactly</td></tr>
+<tr><td><code>word:yes</code></td><td>adds <code>-w</code> (<code>rg_word = true</code>)</td><td>the same lines exactly</td></tr>
 <tr><td><code>file:</code> / <code>lang:</code></td><td>the query’s own <code>globs</code> (<code>-g</code>)</td><td>the same lines exactly</td></tr>
+<tr><td><code>deps:</code> / <code>rdeps:</code></td><td>rg over the files in the scope, the scope taken from an index built in one go (also when the index under test was reloaded or filled by the watcher)</td><td>the same lines exactly</td></tr>
 <tr><td>Regex</td><td><code>rg -e PATTERN</code>, plus <code>-U</code> when the pattern spans lines</td><td>the line where each match starts</td></tr>
+<tr><td>Regex with MATCH CASE off (<code>case = false</code>, which adds <code>(?i)</code>)</td><td>adds <code>-i</code></td><td>the line where each match starts</td></tr>
 </tbody>
 </table>
 </div>
@@ -6921,7 +7056,8 @@ speed benchmarks. About 6,000 files of Rust and Python.</li>
 repositories rarely contain. They include CRLF line endings, a file with
 no final newline, a file with 250 matches, a very long line, Unicode
 (Greek, German, Japanese, emoji), quotes, operator-like text, a byte order
-mark and a vertical tab.</li>
+mark and a vertical tab. <code>encodings/</code> holds a Latin-1 file and a UTF-16
+file with a byte order mark, each with its own probe word.</li>
 <li><strong>Cases borrowed from other tools:</strong> <code>tests/fixtures/backtest/mined</code>
 holds 37 cases adapted from ripgrep’s regression tests
 (<code>tests/regression.rs</code>, named after the issue they fixed) and Zoekt’s
@@ -6932,7 +7068,7 @@ files, optional groups and <code>{0}</code> repeats, character classes, flags
 changed mid-pattern, word boundaries next to punctuation, and matches that
 start on a newline.</li>
 </ul>
-<p>The query set, <code>benches/rg_backtest.toml</code>, has 126 queries. Each one says
+<p>The query set, <code>benches/rg_backtest.toml</code>, has 153 queries. Each one says
 what it exercises (<code>why</code>). They cover literals, short terms, quotes, case
 and whole-word options, Unicode, path and language filters, phrases,
 leading dashes and regex.</p>
@@ -6984,7 +7120,8 @@ list it under “Known differences” in <a href="#how-matching-compares-with-gr
 ripgrep</a>. The backtest still reports it and
 says when it stops differing, so a stale <code>known</code> is noticed.</li>
 <li><strong>The oracle stays independent.</strong> Never derive rg flags or globs from fcs
-code. Write them out in the query.</li>
+code. Write them out in the query: the backtest refuses a query with
+operators that has no <code>rg_text</code>.</li>
 </ul>
 <h2 id="what-it-has-caught"><a class="header" href="#what-it-has-caught">What it has caught</a></h2>
 <p>When it was first run, the backtest found that a broad search returned a
@@ -7001,7 +7138,11 @@ of 17,717), because each deeper page ranked a different sample. That is
 fixed too.</p>
 <h2 id="what-it-does-not-cover"><a class="header" href="#what-it-does-not-cover">What it does not cover</a></h2>
 <ul>
-<li><strong>Symbol and reference searches.</strong> They have no grep equivalent.</li>
+<li><strong>Symbol and reference searches.</strong> They have no grep equivalent. Symbol
+search is held to the tree-sitter parser instead
+(<code>src/symbols/search_parity.rs</code>, see <a href="#how-fcs-is-tested">How fcs is
+tested</a>); references to language tools
+(<code>examples/ref_oracle.rs</code>).</li>
 <li><strong>Ranking order.</strong> That is the <a href="#ranking-quality-1">ranking-quality
 suite</a>.</li>
 <li><strong>API <code>offset</code> paging below 1000 results across a search that hit its
@@ -7263,7 +7404,9 @@ finished (see <a href="#known-gaps">Known gaps</a>).</p>
 <tr><td><code>turned_away</code></td><td>Searches answered 503 (“index is being updated”)</td><td>0</td></tr>
 <tr><td><code>refused</code>, <code>errors</code></td><td>No connection after the server first answered; any other failure</td><td>0</td></tr>
 <tr><td><code>incomplete</code></td><td>Answered while the index was still being built or checked (the answer says so)</td><td>reported</td></tr>
-<tr><td><code>p50_ms</code>, <code>p99_ms</code>, <code>max_ms</code></td><td>Search time as the client sees it, HTTP included</td><td>per scenario</td></tr>
+<tr><td><code>p50_ms</code>, <code>p99_ms</code>, <code>max_ms</code></td><td>Search time of text and regex searches as the client sees it, HTTP included. A p99 target is checked only on 100 searches or more (fewer, and the 99th percentile is the slowest one); the start-up scenarios keep searching until they have 100 of each kind, at most two minutes past ready</td><td>per scenario</td></tr>
+<tr><td><code>symbol_p50_ms</code>, <code>symbol_p99_ms</code>, <code>symbol_max_ms</code></td><td>The same for symbol and reference searches, which the searchers mix in</td><td>reported</td></tr>
+<tr><td><code>latency_samples</code>, <code>symbol_samples</code></td><td>How many searches of each kind the percentiles rest on</td><td>reported</td></tr>
 <tr><td><code>listen_secs</code>, <code>ready_secs</code></td><td>From start until the server answers anything, and until <code>/api/ready</code></td><td>per scenario</td></tr>
 <tr><td><code>fresh_secs</code></td><td>From the last change until the index matches the disk: nothing pending, and 100 of the changed files checked against the disk with <code>/api/status?paths=</code></td><td>per scenario</td></tr>
 <tr><td><code>not_settled</code></td><td>The index never matched the disk within <code>--settle-seconds</code></td><td>0</td></tr>
@@ -7367,8 +7510,16 @@ the time a writer kept the search out.</p>
 <h2 id="known-gaps"><a class="header" href="#known-gaps">Known gaps</a></h2>
 <ul>
 <li>
-<p><strong>The overflow scenario fails its zero target</strong> (one <code>backlog</code>
-capture) until indexing throughput improves; see above.</p>
+<p><strong>The table above is from October.</strong> The perf work since then made
+most of these 3-4x faster; the nightly’s own table is in its job
+summary and, since December 2026, in a <code>Scoreboard</code> annotation on the
+run (readable through the checks API). The targets are re-baselined
+from two nightly runs.</p>
+</li>
+<li>
+<p>The overflow scenario’s <code>backlog</code> capture (issue #205) has not
+happened on a nightly run since 30 October 2026, after the indexing
+speed-ups; its zero target holds.</p>
 </li>
 <li>
 <p><strong>After a restart, answers say the index is incomplete for a while.</strong>
@@ -7414,6 +7565,93 @@ targets apply only to 200,000 files, so such a run checks the zero
 targets and records its numbers for comparison with the previous release.</li>
 </ul>
 <div style="break-before: page; page-break-before: always;"></div>
+<h1 id="soak"><a class="header" href="#soak">Soak</a></h1>
+<p>The <a href="#scale-scoreboard">scale scoreboard</a> asks how fast the server is and
+whether it falls over. The soak asks a different question: if people use
+every API for a long time while the code keeps changing, do the answers stay
+right? It runs the real server binary for minutes or hours with a steady
+load from REST and MCP clients and a steady stream of file changes. While it
+runs, it checks that each change shows up. At set points it checks the
+answers against ripgrep and the index against the disk.</p>
+<pre><code class="language-sh">cargo build --release --bins --example soak
+target/release/examples/soak --dir /tmp/fcs-soak --minutes 30 \
+    bench-corpus/tokio bench-corpus/django --markdown soak.md --json soak.json
+</code></pre>
+<p>The corpus folders are copied into <code>--dir/tree</code> once, and the editor
+changes the copy. The server watches it (<code>[indexer] watch = true</code>), and it
+saves after every <code>--save-after-updates</code> changes (2,000 by default).</p>
+<h2 id="what-runs-at-the-same-time"><a class="header" href="#what-runs-at-the-same-time">What runs at the same time</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Part</th><th>What it does</th></tr>
+</thead>
+<tbody>
+<tr><td>Clients (<code>--clients</code>, 8)</td><td>Call a weighted mix of APIs and time each call. REST: <code>/api/search</code> as text, as a common word (<code>self</code>, <code>return</code>, <code>test</code>, <code>the</code>), as regex, symbols and references, plus <code>/api/symbols</code> and <code>/api/file</code>, and a search walked page by page to its last hit. MCP over HTTP: <code>search_code</code> in every mode, <code>read_file</code> and <code>index_status</code>. Any answer other than 200 is an error. A 429 “busy” is counted on its own. A page walk must not list a hit twice and must end where <code>total_matches</code> says, unless the index changed during the walk: offset paging is only stable while the index stands still (see <a href="#how-matching-compares-with-grep-ripgrep-and-git-grep">How matching compares</a>), so those walks are counted apart and do not fail the run. The settle walks run with the editor paused, and there any repeat fails.</td></tr>
+<tr><td>Editor (<code>--edits-per-sec</code>, 5)</td><td>Appends a line to an existing <code>.rs</code> or <code>.py</code> file, creates a new file under <code>_soak/</code>, or deletes or renames a file it created. Every change carries a unique made-up word, called a canary.</td></tr>
+<tr><td>Canary checker</td><td>Searches for each canary until it shows up, or until it is gone after a delete, and records how long that took. A canary that has not shown up after <code>--max-canary-secs</code> (30) is late.</td></tr>
+<tr><td>Sampler</td><td>Every 5 seconds: the server’s <code>RssAnon</code>, the changes it has not applied yet, and the latency of the calls made since the last sample.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Every <code>--settle-every</code> minutes (5), and once more at the end, the editor
+pauses while the clients keep going. Once <code>/api/status</code> reports nothing
+pending twice in a row, seven words and five regexes are each walked to
+their last hit through REST. Each result is compared line by line with
+<code>rg -F -i</code> (or <code>rg -i</code> for a regex) over the same tree. Then
+<code>GET /api/check?all=true</code> must find no problem. The report also gives the
+client p99 while the check ran: <code>/api/check</code> has its own threads, so
+searches should not slow down while it runs.</p>
+<p>The run fails (exit 1) on any error, a late canary, a difference from
+<code>rg</code>, a check problem or a crash. The memory slope (least squares over the
+second half of the run, in MB per hour) is reported but not judged. Memory
+grows while caches warm up, so a short run’s slope means little. On a long
+run, a slope that keeps climbing is the thing to look at.</p>
+<h2 id="profiles"><a class="header" href="#profiles">Profiles</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Profile</th><th>Where</th><th>Settings</th><th>Why</th></tr>
+</thead>
+<tbody>
+<tr><td>Short</td><td>Workflow “Scale scoreboard”, job “Soak”: nightly and on pull requests that touch locking, watching or the web API</td><td>tokio + Django (7,656 files), 4 clients, 5 edits a second; 4 minutes on pull requests, 20 nightly; settles every 1.5 and 5 minutes</td><td>Catches a wrong answer, a lost change or an error under load before release.</td></tr>
+<tr><td>Long</td><td>By hand, on a developer machine</td><td><code>--minutes 480 --clients 8 --edits-per-sec 5 --settle-every 30</code>, the same corpora or a bigger one</td><td>Memory that keeps growing, slowdowns that build up over hours, and the effect of many saves.</td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="first-run"><a class="header" href="#first-run">First run</a></h2>
+<p>Measured 2026-12-12, cloud VM with 4 cores, tokio + Django, 3 minutes, 4
+clients, 5 edits a second, settles at 80 s and at the end:</p>
+<ul>
+<li>About 70,000 calls with 0 errors and 0 “busy”.</li>
+<li>p99 latency: 70 ms for a common word, 55 ms for MCP text, 44 ms for regex,
+28 ms for symbols and 13 ms for <code>index_status</code>.</li>
+<li>773 canaries, each seen in a median of 0.48 s (max 1.54 s), none late.</li>
+<li>Both settles: nothing pending within 1 s, 12 searches with 0 differences
+from <code>rg</code>, and <code>/api/check</code> clean in 3.3 s. Client p99 during the check
+was 73 ms, the same as without it.</li>
+</ul>
+<p>A 30-minute run the same day (seed 30, settles every 10 minutes, with
+other builds running on the same 4 cores, so its latencies are high):
+about 488,000 calls and 0 errors. 8,098 canaries showed up with a median
+of 0.48 s (max 1.92 s), and none were late. All three settles found 0
+differences from <code>rg</code> and a clean check. Memory went from 176 to 241 MB
+(max 254 MB), and grew by 79 MB/hour over the second half. One page walk
+listed a hit twice while files were changing. That run is what led to
+counting such walks apart and documenting the limitation.</p>
+<h2 id="known-gaps-1"><a class="header" href="#known-gaps-1">Known gaps</a></h2>
+<ul>
+<li>The settle compares only REST text and regex searches with <code>rg</code>. Symbol
+and reference answers under change are checked by
+<code>src/symbols/search_parity.rs</code> (watch history) and the canaries, not
+here.</li>
+<li>gRPC is not part of the load. <code>tests/frontend_parity.rs</code> and
+<code>tests/contract_walk.rs</code> check that it gives the same answers.</li>
+<li>The editor touches <code>.rs</code> and <code>.py</code> files only, and never changes ignore
+files or swaps whole folders. Branch switches are covered by the
+scoreboard’s <code>branch-switch</code> scenario and by <code>tests/lifecycle_model.rs</code>.</li>
+</ul>
+<div style="break-before: page; page-break-before: always;"></div>
 <h1 id="changelog"><a class="header" href="#changelog">Changelog</a></h1>
 <p>All notable changes to this project will be documented in this file.</p>
 <p>The format is based on <a href="https://keepachangelog.com/en/1.1.0/">Keep a Changelog</a>,
@@ -7448,6 +7686,45 @@ after the faster build. tokio + Django: +4%, within noise.</li>
 </ul>
 <h3 id="fixed"><a class="header" href="#fixed">Fixed</a></h3>
 <ul>
+<li><strong>The import graph links <code>use super::f;</code> in Rust.</strong> An import of an
+item that sits directly in a parent or grandparent module
+(<code>use super::f;</code>, <code>use super::super::Config;</code>) drew no edge, so
+<code>deps:</code>/<code>rdeps:</code> scopes and <code>fcs graph</code> missed that dependency. It now
+links to the ancestor module’s file, or to <code>lib.rs</code> (else <code>main.rs</code>)
+when the ancestor is the crate root. Found by a new test that generates
+Rust crates, has rustc check them, and compares the graph with the
+generator’s answer key.</li>
+<li><strong>Symbol search no longer lists definitions that don’t exist.</strong> fcs’s
+own Rust parser took every cast to a raw pointer (<code>x as *const Notify</code>)
+for a constant named after the type: tokio had 30 such phantom
+constants, among them <code>Notify</code> and <code>Inner</code>. The TypeScript parser took
+an anonymous <code>class implements X { .. }</code> for a class named
+<code>implements</code>, and <code>return (x: T): R =&gt; { .. }</code> for a method named
+<code>return</code> (Nest had 4). The JavaScript parser recorded
+<code>app.init = function init() { .. }</code> twice, once inside the other. Found
+by the parser check in CI, which now also fails on definitions only the
+fast parser reports, on kind and container differences, on duplicates,
+and when a fast parser refuses more than 1% of files.</li>
+<li><strong>Symbol search finds definitions it missed in wider code.</strong> Rust
+functions named <code>macro_rules</code> or <code>union</code> (and <code>union union&lt;'u&gt;</code>), and
+TypeScript methods named <code>const</code> (<code>static const&lt;T&gt;(..)</code>) or <code>with</code>
+were lost; a TypeScript <code>case ('x'):</code> label was listed as a method
+<code>case</code>, <code>&amp;raw const x</code> in Rust as a constant, and
+<code>const f: T = function f() {}</code> in TypeScript twice. A namespace
+<code>declare namespace monaco.editor { .. }</code> was named <code>monaco</code>, so its
+members had the wrong container. Found by running the parser check on
+rust-analyzer and VS Code, which CI now does too, against pinned
+counts of the differences left (<code>benches/parity/wide.toml</code>, mostly
+macro templates such as <code>quote!</code>). A new CI step also checks that
+symbol search, on a built and a reloaded index, returns every
+definition tree-sitter finds for a sample of names.</li>
+<li><strong><code>GET /api/check</code> (and <code>fcs check --server</code>) no longer slows searches
+while it runs.</strong> The check read files on the same threads searches scan
+with, so every search queued behind it: on tokio + Django a rare-word
+search went from 4 ms to about 220 ms (p95) during a check, and up to
+2 s under load. The check now uses a thread pool of its own with half
+the CPUs; search p95 during a check is 4.8 ms, and the check takes
+about as long as before.</li>
 <li>Turning <code>respect_gitignore</code> off, or changing <code>extra_binary_extensions</code>,
 now makes the next restart scan every folder. Before, folders that had
 not changed were skipped, so files those settings newly allowed were not
@@ -10750,7 +11027,7 @@ every place in the same PR, and say in the PR which you updated:</p>
 </thead>
 <tbody>
 <tr><td>Benchmark numbers (build, memory, query p50/p95, scan-tool comparison)</td><td>Rendered, not typed: <code>scripts/docs/bench-tables.py</code> fills the <code>&lt;!-- bench:... --&gt;</code> blocks in <code>README.md</code>, <code>docs/book/src/benchmarks/latest.md</code>, <code>docs/book/src/benchmarks/comparison.md</code> and <code>docs/site/index.html</code> from <code>docs/bench/published.json</code>; the Lint job fails when a block is stale. Prose outside the blocks must not repeat a measured number</td></tr>
-<tr><td>Number of backtest queries</td><td><code>README.md</code>, <code>docs/book/src/benchmarks/methodology.md</code> (count <code>[[query]]</code> in <code>benches/rg_backtest.toml</code>)</td></tr>
+<tr><td>Number of backtest queries</td><td><code>README.md</code>, <code>docs/book/src/benchmarks/methodology.md</code>, <code>docs/book/src/benchmarks/correctness.md</code> (count <code>[[query]]</code> in <code>benches/rg_backtest.toml</code>)</td></tr>
 <tr><td>Search limits and defaults</td><td><code>docs/book/src/benchmarks/search-limits.md</code>, <code>docs/book/src/reference/config-template.md</code>, the server’s <code>--init</code> template</td></tr>
 <tr><td>Divergences from grep, ripgrep and git grep</td><td><code>docs/book/src/reference/matching.md</code></td></tr>
 <tr><td>Released version</td><td><code>Cargo.toml</code>, <code>Cargo.lock</code>, <code>CHANGELOG.md</code>, <code>docs/book/src/start/install.md</code></td></tr>
@@ -10839,7 +11116,12 @@ differs from the minimum in <code>README.md</code> and
 <code>docs/book/src/start/install.md</code>, update both (and the distribution
 list there) in a follow-up PR.</li>
 <li>A smoke run indexes a public tree (for example tokio), <code>GET /api/check</code> reports no problems, and a plain search returns the same
-count as <code>rg -F</code> on that tree.</li>
+count as <code>rg -F</code> on that tree. The release workflow now does this
+itself before it publishes (job “Release smoke”,
+<code>scripts/release/smoke.sh</code>: the gnu archive on the runner, the musl
+archive on the runner and on Ubuntu 20.04, Debian 11, AlmaLinux 8,
+Amazon Linux 2 and Alpine); a failure stops the release before it
+exists. Run the script by hand on another tree when in doubt.</li>
 <li><code>ghcr.io/jburrow/fast_code_search</code> has <code>X.Y.Z</code>, <code>X.Y</code> and (for a
 non-pre-release) <code>latest</code>.</li>
 </ul>

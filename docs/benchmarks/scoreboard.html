@@ -36,10 +36,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-0b952634.js";
+            window.path_to_searchindex_js = "../searchindex-625c9333.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-cd9d5929.js"></script>
+        <script src="../toc-a766537b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -239,7 +239,9 @@ finished (see <a href="#known-gaps">Known gaps</a>).</p>
 <tr><td><code>turned_away</code></td><td>Searches answered 503 (“index is being updated”)</td><td>0</td></tr>
 <tr><td><code>refused</code>, <code>errors</code></td><td>No connection after the server first answered; any other failure</td><td>0</td></tr>
 <tr><td><code>incomplete</code></td><td>Answered while the index was still being built or checked (the answer says so)</td><td>reported</td></tr>
-<tr><td><code>p50_ms</code>, <code>p99_ms</code>, <code>max_ms</code></td><td>Search time as the client sees it, HTTP included</td><td>per scenario</td></tr>
+<tr><td><code>p50_ms</code>, <code>p99_ms</code>, <code>max_ms</code></td><td>Search time of text and regex searches as the client sees it, HTTP included. A p99 target is checked only on 100 searches or more (fewer, and the 99th percentile is the slowest one); the start-up scenarios keep searching until they have 100 of each kind, at most two minutes past ready</td><td>per scenario</td></tr>
+<tr><td><code>symbol_p50_ms</code>, <code>symbol_p99_ms</code>, <code>symbol_max_ms</code></td><td>The same for symbol and reference searches, which the searchers mix in</td><td>reported</td></tr>
+<tr><td><code>latency_samples</code>, <code>symbol_samples</code></td><td>How many searches of each kind the percentiles rest on</td><td>reported</td></tr>
 <tr><td><code>listen_secs</code>, <code>ready_secs</code></td><td>From start until the server answers anything, and until <code>/api/ready</code></td><td>per scenario</td></tr>
 <tr><td><code>fresh_secs</code></td><td>From the last change until the index matches the disk: nothing pending, and 100 of the changed files checked against the disk with <code>/api/status?paths=</code></td><td>per scenario</td></tr>
 <tr><td><code>not_settled</code></td><td>The index never matched the disk within <code>--settle-seconds</code></td><td>0</td></tr>
@@ -343,8 +345,16 @@ the time a writer kept the search out.</p>
 <h2 id="known-gaps"><a class="header" href="#known-gaps">Known gaps</a></h2>
 <ul>
 <li>
-<p><strong>The overflow scenario fails its zero target</strong> (one <code>backlog</code>
-capture) until indexing throughput improves; see above.</p>
+<p><strong>The table above is from October.</strong> The perf work since then made
+most of these 3-4x faster; the nightly’s own table is in its job
+summary and, since December 2026, in a <code>Scoreboard</code> annotation on the
+run (readable through the checks API). The targets are re-baselined
+from two nightly runs.</p>
+</li>
+<li>
+<p>The overflow scenario’s <code>backlog</code> capture (issue #205) has not
+happened on a nightly run since 30 October 2026, after the indexing
+speed-ups; its zero target holds.</p>
 </li>
 <li>
 <p><strong>After a restart, answers say the index is incomplete for a while.</strong>
@@ -398,7 +408,7 @@ targets and records its numbers for comparison with the previous release.</li>
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
-                            <a rel="next prefetch" href="../imported/changelog.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                            <a rel="next prefetch" href="../benchmarks/soak.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                             </a>
 
@@ -412,7 +422,7 @@ targets and records its numbers for comparison with the previous release.</li>
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 
-                    <a rel="next prefetch" href="../imported/changelog.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                    <a rel="next prefetch" href="../benchmarks/soak.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                     </a>
             </nav>

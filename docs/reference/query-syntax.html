@@ -36,10 +36,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-0b952634.js";
+            window.path_to_searchindex_js = "../searchindex-625c9333.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-cd9d5929.js"></script>
+        <script src="../toc-a766537b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -201,7 +201,7 @@ included, is part of the text.</p>
 <tr><td><code>-Wall</code></td><td>Lines holding <code>-Wall</code>. A leading <code>-</code> is text too (<code>-&gt;</code>, <code>-1</code>, <code>--flag</code>). On the command line put such a query after <code>--</code>: <code>fcs -- -Wall</code>.</td></tr>
 <tr><td><code>file:src/</code></td><td>Only paths under a <code>src</code> directory. A bare word matches anywhere in the path (<code>file:parser</code>); globs are used as written (<code>file:*.rs</code>, <code>file:crates/**/tests/**</code>).</td></tr>
 <tr><td><code>-file:vendor</code></td><td>Never paths matching the pattern.</td></tr>
-<tr><td><code>lang:rust</code>, <code>-lang:py</code></td><td>Only / never files of that language (by extension: <code>rs</code>/<code>rust</code>, <code>py</code>/<code>python</code>, <code>ts</code>, <code>js</code>, <code>go</code>, <code>java</code>, …).</td></tr>
+<tr><td><code>lang:rust</code>, <code>-lang:py</code></td><td>Only / never files of that language, by extension (see <a href="#language-names-lang">Language names</a>).</td></tr>
 <tr><td><code>rdeps:src/search/ranking.rs</code></td><td>Only that file and the files that import it. See <a href="#search-by-imports-deps-and-rdeps">Search by imports</a>.</td></tr>
 <tr><td><code>deps:app/main.py</code></td><td>Only that file and the files it imports.</td></tr>
 <tr><td><code>branch:feature-1234</code></td><td>Only the code as that branch folder sees it: its files plus the base’s files it does not replace; <code>branch:*</code> for every branch. With a <a href="../guides/branches.html">branch layout</a>, a search without <code>branch:</code> or <code>changed:</code> covers the base only.</td></tr>
@@ -212,6 +212,37 @@ included, is part of the text.</p>
 </tbody>
 </table>
 </div>
+<h3 id="language-names-lang"><a class="header" href="#language-names-lang">Language names (<code>lang:</code>)</a></h3>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Name</th><th>Extensions</th></tr>
+</thead>
+<tbody>
+<tr><td><code>rs</code>, <code>rust</code></td><td><code>.rs</code></td></tr>
+<tr><td><code>py</code>, <code>python</code></td><td><code>.py</code> <code>.pyi</code> <code>.pyw</code></td></tr>
+<tr><td><code>js</code>, <code>javascript</code></td><td><code>.js</code> <code>.jsx</code> <code>.mjs</code> <code>.cjs</code></td></tr>
+<tr><td><code>ts</code>, <code>typescript</code></td><td><code>.ts</code> <code>.tsx</code> <code>.mts</code> <code>.cts</code></td></tr>
+<tr><td><code>go</code>, <code>golang</code></td><td><code>.go</code></td></tr>
+<tr><td><code>c</code></td><td><code>.c</code> <code>.h</code></td></tr>
+<tr><td><code>cpp</code>, <code>c++</code>, <code>cxx</code></td><td><code>.cpp</code> <code>.cc</code> <code>.cxx</code> <code>.hpp</code> <code>.hxx</code> <code>.hh</code> <code>.inl</code></td></tr>
+<tr><td><code>java</code></td><td><code>.java</code></td></tr>
+<tr><td><code>cs</code>, <code>csharp</code>, <code>c#</code></td><td><code>.cs</code></td></tr>
+<tr><td><code>rb</code>, <code>ruby</code></td><td><code>.rb</code> <code>.rake</code> <code>.gemspec</code></td></tr>
+<tr><td><code>php</code></td><td><code>.php</code> <code>.phtml</code></td></tr>
+<tr><td><code>sh</code>, <code>bash</code>, <code>shell</code></td><td><code>.sh</code> <code>.bash</code> <code>.zsh</code></td></tr>
+<tr><td><code>md</code>, <code>markdown</code></td><td><code>.md</code> <code>.markdown</code></td></tr>
+<tr><td><code>json</code></td><td><code>.json</code> <code>.jsonc</code></td></tr>
+<tr><td><code>yaml</code>, <code>yml</code></td><td><code>.yaml</code> <code>.yml</code></td></tr>
+<tr><td><code>toml</code></td><td><code>.toml</code></td></tr>
+<tr><td><code>html</code></td><td><code>.html</code> <code>.htm</code></td></tr>
+<tr><td><code>css</code></td><td><code>.css</code> <code>.scss</code></td></tr>
+</tbody>
+</table>
+</div>
+<p>Any other name made of letters and digits is taken as an extension:
+<code>lang:kt</code> is <code>*.kt</code>. Case does not matter (<code>lang:Rust</code>). Anything else
+(<code>lang:</code> alone, <code>lang:c-sharp</code>) is text.</p>
 <p>Operators can be combined: <code>Widget file:src/ -lang:ts case:yes</code>. Filters
 of different kinds narrow each other (<code>file:src/ lang:rust</code> is the Rust
 files under <code>src/</code>); repeating one kind widens it (<code>lang:rust lang:py</code> is

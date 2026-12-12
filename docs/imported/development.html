@@ -36,10 +36,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-0b952634.js";
+            window.path_to_searchindex_js = "../searchindex-625c9333.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-cd9d5929.js"></script>
+        <script src="../toc-a766537b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -608,7 +608,7 @@ every place in the same PR, and say in the PR which you updated:</p>
 </thead>
 <tbody>
 <tr><td>Benchmark numbers (build, memory, query p50/p95, scan-tool comparison)</td><td>Rendered, not typed: <code>scripts/docs/bench-tables.py</code> fills the <code>&lt;!-- bench:... --&gt;</code> blocks in <code>README.md</code>, <code>docs/book/src/benchmarks/latest.md</code>, <code>docs/book/src/benchmarks/comparison.md</code> and <code>docs/site/index.html</code> from <code>docs/bench/published.json</code>; the Lint job fails when a block is stale. Prose outside the blocks must not repeat a measured number</td></tr>
-<tr><td>Number of backtest queries</td><td><code>README.md</code>, <code>docs/book/src/benchmarks/methodology.md</code> (count <code>[[query]]</code> in <code>benches/rg_backtest.toml</code>)</td></tr>
+<tr><td>Number of backtest queries</td><td><code>README.md</code>, <code>docs/book/src/benchmarks/methodology.md</code>, <code>docs/book/src/benchmarks/correctness.md</code> (count <code>[[query]]</code> in <code>benches/rg_backtest.toml</code>)</td></tr>
 <tr><td>Search limits and defaults</td><td><code>docs/book/src/benchmarks/search-limits.md</code>, <code>docs/book/src/reference/config-template.md</code>, the server’s <code>--init</code> template</td></tr>
 <tr><td>Divergences from grep, ripgrep and git grep</td><td><code>docs/book/src/reference/matching.md</code></td></tr>
 <tr><td>Released version</td><td><code>Cargo.toml</code>, <code>Cargo.lock</code>, <code>CHANGELOG.md</code>, <code>docs/book/src/start/install.md</code></td></tr>
@@ -697,7 +697,12 @@ differs from the minimum in <code>README.md</code> and
 <code>docs/book/src/start/install.md</code>, update both (and the distribution
 list there) in a follow-up PR.</li>
 <li>A smoke run indexes a public tree (for example tokio), <code>GET /api/check</code> reports no problems, and a plain search returns the same
-count as <code>rg -F</code> on that tree.</li>
+count as <code>rg -F</code> on that tree. The release workflow now does this
+itself before it publishes (job “Release smoke”,
+<code>scripts/release/smoke.sh</code>: the gnu archive on the runner, the musl
+archive on the runner and on Ubuntu 20.04, Debian 11, AlmaLinux 8,
+Amazon Linux 2 and Alpine); a failure stops the release before it
+exists. Run the script by hand on another tree when in doubt.</li>
 <li><code>ghcr.io/jburrow/fast_code_search</code> has <code>X.Y.Z</code>, <code>X.Y</code> and (for a
 non-pre-release) <code>latest</code>.</li>
 </ul>

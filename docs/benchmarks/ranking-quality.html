@@ -36,10 +36,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-0b952634.js";
+            window.path_to_searchindex_js = "../searchindex-625c9333.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-cd9d5929.js"></script>
+        <script src="../toc-a766537b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -198,14 +198,23 @@ latency benchmark, so both measurements describe the same index.</p>
 <li><strong>precision@1</strong> — the share of queries whose first result is the expected one.</li>
 <li><strong>precision@5</strong> — the share whose expected result is in the top five.</li>
 </ul>
-<p>The CI gate is precision@1 ≥ 0.90 and precision@5 ≥ 0.95. The suite
+<p>The CI gate is per query: every query must put its expected result
+first, unless it is marked <code>known</code> with the reason it misses (reported,
+not failing). It runs on every pull request that changes the code (in the
+ripgrep backtest workflow) and on every push to <code>main</code>, where the suite
+must also keep precision@1 ≥ 0.90 and precision@5 ≥ 0.95. Until December
+2026 only those averages were gated, and only on <code>main</code>, so two
+regressions could hide behind one fix. The suite
 deliberately favours the cases a scan tool gets wrong: a definition that
 has many mentions in docs and tests, a bare identifier whose definition
 should beat its uses, a short name (<code>Field</code>) with several unrelated
 definitions where the widely imported one should win, and a reference
 query where the definition itself must not appear.</p>
 <h2 id="current-score"><a class="header" href="#current-score">Current score</a></h2>
-<p>tokio 1.45.0 + Django 5.2: <strong>precision@1 1.00, precision@5 1.00</strong> over 20 queries.</p>
+<p>tokio 1.45.0 + Django 5.2: <strong>precision@1 0.95, precision@5 0.97</strong> over 40 queries
+(measured 2026-12-12 at 969f2ae plus the test-review changes). Two queries miss on purpose
+and are marked <code>known</code> in the set: they record ranking weaknesses found when the suite grew
+from 20 to 40 queries (see below).</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -232,6 +241,26 @@ query where the definition itself must not appear.</p>
 <tr><td><code>pub fn sleep\(</code></td><td>regex</td><td><code>tokio/src/time/sleep.rs</code></td><td>literal-accelerated regex</td><td>1</td></tr>
 <tr><td><code>^class Form\(</code></td><td>regex</td><td><code>django/forms/forms.py</code></td><td>anchored regex</td><td>1</td></tr>
 <tr><td><code>get_object_or_404</code></td><td>references</td><td><code>django/contrib/flatpages/views.py</code></td><td>the one call site in shipped (non-test) code; the definition itself must not be listed as a reference</td><td>1</td></tr>
+<tr><td><code>struct TcpListener</code></td><td>text</td><td><code>tokio/src/net/tcp/listener.rs</code></td><td>the definition, not the many uses in examples and tests</td><td>1</td></tr>
+<tr><td><code>fn spawn_blocking</code></td><td>text</td><td><code>tokio/src/task/blocking.rs or tokio/src/runtime/handle.rs</code></td><td>the public function or Handle’s public method, not the runtime’s internal helpers</td><td>1</td></tr>
+<tr><td><code>struct Interval</code></td><td>text</td><td><code>tokio/src/time/interval.rs</code></td><td>the definition</td><td>1</td></tr>
+<tr><td><code>struct Barrier</code></td><td>text</td><td><code>tokio/src/sync/barrier.rs</code></td><td>the definition</td><td>1</td></tr>
+<tr><td><code>struct RwLock</code></td><td>text</td><td><code>tokio/src/sync/rwlock.rs</code></td><td>the definition, not loom’s or the docs’ mentions</td><td>1</td></tr>
+<tr><td><code>class Paginator</code></td><td>text</td><td><code>django/core/paginator.py</code></td><td>the definition</td><td>1</td></tr>
+<tr><td><code>class Signal</code></td><td>text</td><td><code>django/dispatch/dispatcher.py</code></td><td>the definition</td><td>1</td></tr>
+<tr><td><code>def reverse</code></td><td>text</td><td><code>django/urls/base.py</code></td><td>the public URL reverse, not the many methods named reverse</td><td>miss</td></tr>
+<tr><td><code>class CsrfViewMiddleware</code></td><td>text</td><td><code>django/middleware/csrf.py</code></td><td>the definition</td><td>1</td></tr>
+<tr><td><code>def render_to_string</code></td><td>text</td><td><code>django/template/loader.py</code></td><td>the public loader function</td><td>1</td></tr>
+<tr><td><code>class ForeignKey</code></td><td>text</td><td><code>django/db/models/fields/related.py</code></td><td>the model field, not ForeignKeyDeferredAttribute and friends</td><td>1</td></tr>
+<tr><td><code>class Q</code></td><td>text</td><td><code>django/db/models/query_utils.py</code></td><td>Q objects, not every class whose name starts with Q</td><td>1</td></tr>
+<tr><td><code>TcpStream</code></td><td>symbols</td><td><code>tokio/src/net/tcp/stream.rs</code></td><td>the definition</td><td>1</td></tr>
+<tr><td><code>Paginator</code></td><td>symbols</td><td><code>django/core/paginator.py</code></td><td>the definition, above AsyncPaginator and BasePaginator</td><td>1</td></tr>
+<tr><td><code>CharField</code></td><td>symbols</td><td><code>django/db/models/fields/__init__.py or django/forms/fields.py</code></td><td>the model field and the form field are both CharField definitions</td><td>1</td></tr>
+<tr><td><code>OnceCell</code></td><td>symbols</td><td><code>tokio/src/sync/once_cell.rs</code></td><td>the definition</td><td>1</td></tr>
+<tr><td><code>WSGIHandler</code></td><td>symbols</td><td><code>django/core/handlers/wsgi.py</code></td><td>the definition</td><td>1</td></tr>
+<tr><td><code>AppConfig</code></td><td>symbols</td><td><code>django/apps/config.py</code></td><td>the definition, above the many apps’ own AppConfig subclasses</td><td>1</td></tr>
+<tr><td><code>pub fn sleep_until\(</code></td><td>regex</td><td><code>tokio/src/time/sleep.rs</code></td><td>the definition</td><td>1</td></tr>
+<tr><td><code>def get_or_create\(</code></td><td>regex</td><td><code>django/db/models/query.py</code></td><td>QuerySet.get_or_create, the method the others delegate to</td><td>2</td></tr>
 </tbody>
 </table>
 </div>
@@ -263,6 +292,17 @@ id, which follows discovery order: the suite scored 1.00 on a laptop
 and 0.95 on the CI runner, where a test’s call to <code>get_object_or_404</code>
 came first. References now take the file’s score (dependency boost,
 test-path penalty) and all ties break on the path.</li>
+</ul>
+<h2 id="known-weaknesses"><a class="header" href="#known-weaknesses">Known weaknesses</a></h2>
+<p>Found when the suite grew to 40 queries (2026-12-12) and kept in it as
+<code>known</code>, so they stay visible:</p>
+<ul>
+<li><strong>A module-level function does not beat methods of the same name.</strong>
+<code>def reverse</code> finds <code>QuerySet.reverse</code> and other methods first;
+<code>django.urls.reverse</code>, the one most readers mean, is not in the top 5.</li>
+<li><strong>Among same-name methods, nothing marks the one the others delegate
+to.</strong> The regex <code>def get_or_create\(</code> puts
+<code>GenericRelatedObjectManager.get_or_create</code> above <code>QuerySet.get_or_create</code>.</li>
 </ul>
 <h2 id="running-it"><a class="header" href="#running-it">Running it</a></h2>
 <pre><code class="language-bash">git clone --depth 1 --branch tokio-1.45.0 https://github.com/tokio-rs/tokio bench-corpus/tokio

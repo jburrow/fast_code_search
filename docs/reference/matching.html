@@ -36,10 +36,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-0b952634.js";
+            window.path_to_searchindex_js = "../searchindex-625c9333.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-cd9d5929.js"></script>
+        <script src="../toc-a766537b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -281,7 +281,12 @@ budget keeps the hits of the most likely files. Because every page in
 each range ranks the same sample, paging with <code>offset</code> (MCP’s
 <code>search_code</code>, <code>fcs --offset</code>, the API) returns each hit once, with no
 repeats or gaps; only the switch at result 1000 can differ, and only for
-a search that hit its budget. When a limit is reached, the total is
+a search that hit its budget. This holds while the index stands still.
+If the watcher applies a change between two page requests, and a
+changed file holds hits of the search, the hits after it can move by
+that file’s count: a hit can then show up on two pages or on none.
+Start again from offset 0 to be sure. The <a href="../benchmarks/soak.html">soak</a>
+measured this in 1 of 25,723 page walks made while files were changing. When a limit is reached, the total is
 shown as “N+” rather than as a count, and the response names the limit
 (<code>limits_hit</code>: <code>match_budget</code>, <code>per_file_cap</code>, <code>timeout</code>, <code>max_files</code>
 or <code>indexing</code>; <code>fcs</code> prints it, MCP adds a “Results capped” line, gRPC

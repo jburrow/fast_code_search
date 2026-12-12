@@ -36,10 +36,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-0b952634.js";
+            window.path_to_searchindex_js = "../searchindex-625c9333.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-cd9d5929.js"></script>
+        <script src="../toc-a766537b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -215,6 +215,45 @@ after the faster build. tokio + Django: +4%, within noise.</li>
 </ul>
 <h3 id="fixed"><a class="header" href="#fixed">Fixed</a></h3>
 <ul>
+<li><strong>The import graph links <code>use super::f;</code> in Rust.</strong> An import of an
+item that sits directly in a parent or grandparent module
+(<code>use super::f;</code>, <code>use super::super::Config;</code>) drew no edge, so
+<code>deps:</code>/<code>rdeps:</code> scopes and <code>fcs graph</code> missed that dependency. It now
+links to the ancestor module’s file, or to <code>lib.rs</code> (else <code>main.rs</code>)
+when the ancestor is the crate root. Found by a new test that generates
+Rust crates, has rustc check them, and compares the graph with the
+generator’s answer key.</li>
+<li><strong>Symbol search no longer lists definitions that don’t exist.</strong> fcs’s
+own Rust parser took every cast to a raw pointer (<code>x as *const Notify</code>)
+for a constant named after the type: tokio had 30 such phantom
+constants, among them <code>Notify</code> and <code>Inner</code>. The TypeScript parser took
+an anonymous <code>class implements X { .. }</code> for a class named
+<code>implements</code>, and <code>return (x: T): R =&gt; { .. }</code> for a method named
+<code>return</code> (Nest had 4). The JavaScript parser recorded
+<code>app.init = function init() { .. }</code> twice, once inside the other. Found
+by the parser check in CI, which now also fails on definitions only the
+fast parser reports, on kind and container differences, on duplicates,
+and when a fast parser refuses more than 1% of files.</li>
+<li><strong>Symbol search finds definitions it missed in wider code.</strong> Rust
+functions named <code>macro_rules</code> or <code>union</code> (and <code>union union&lt;'u&gt;</code>), and
+TypeScript methods named <code>const</code> (<code>static const&lt;T&gt;(..)</code>) or <code>with</code>
+were lost; a TypeScript <code>case ('x'):</code> label was listed as a method
+<code>case</code>, <code>&amp;raw const x</code> in Rust as a constant, and
+<code>const f: T = function f() {}</code> in TypeScript twice. A namespace
+<code>declare namespace monaco.editor { .. }</code> was named <code>monaco</code>, so its
+members had the wrong container. Found by running the parser check on
+rust-analyzer and VS Code, which CI now does too, against pinned
+counts of the differences left (<code>benches/parity/wide.toml</code>, mostly
+macro templates such as <code>quote!</code>). A new CI step also checks that
+symbol search, on a built and a reloaded index, returns every
+definition tree-sitter finds for a sample of names.</li>
+<li><strong><code>GET /api/check</code> (and <code>fcs check --server</code>) no longer slows searches
+while it runs.</strong> The check read files on the same threads searches scan
+with, so every search queued behind it: on tokio + Django a rare-word
+search went from 4 ms to about 220 ms (p95) during a check, and up to
+2 s under load. The check now uses a thread pool of its own with half
+the CPUs; search p95 during a check is 4.8 ms, and the check takes
+about as long as before.</li>
 <li>Turning <code>respect_gitignore</code> off, or changing <code>extra_binary_extensions</code>,
 now makes the next restart scan every folder. Before, folders that had
 not changed were skipped, so files those settings newly allowed were not
@@ -2873,7 +2912,7 @@ cargo build --release
 
                     <nav class="nav-wrapper" aria-label="Page navigation">
                         <!-- Mobile navigation buttons -->
-                            <a rel="prev" href="../benchmarks/scoreboard.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                            <a rel="prev" href="../benchmarks/soak.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
@@ -2887,7 +2926,7 @@ cargo build --release
             </div>
 
             <nav class="nav-wide-wrapper" aria-label="Page navigation">
-                    <a rel="prev" href="../benchmarks/scoreboard.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                    <a rel="prev" href="../benchmarks/soak.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 
