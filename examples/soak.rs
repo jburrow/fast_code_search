@@ -1525,14 +1525,6 @@ fn main() -> Result<()> {
     drop(c);
     drop(shared);
 
-    let md = markdown(&report);
-    eprintln!("{md}");
-    if let Some(p) = &args.markdown {
-        std::fs::write(p, &md)?;
-    }
-    if let Some(p) = &args.json {
-        std::fs::write(p, serde_json::to_vec_pretty(&report)?)?;
-    }
     let mut failures = Vec::new();
     let errors: u64 = report.apis.iter().map(|a| a.errors).sum();
     if errors > 0 {
@@ -1592,6 +1584,38 @@ fn main() -> Result<()> {
     }
     if report.crashed {
         failures.push("the server crashed".into());
+    }
+    // The verdict goes in the report too: CI shows the report's lines as
+    // an annotation, which is readable where the job log is not.
+    let mut md = markdown(&report);
+    let checks: Vec<String> = report
+        .checks_under_change
+        .iter()
+        .map(|c| (c.at_secs, c.p95_before_ms, c.p95_during_ms))
+        .chain(report.settles.iter().map(|s| {
+            (
+                s.at_secs,
+                s.text_p95_before_check_ms,
+                s.text_p95_during_check_ms,
+            )
+        }))
+        .map(|(at, b, d)| format!("{at:.0} s {b:.0}/{d:.0} ms"))
+        .collect();
+    md.push_str(&format!(
+        "\nChecks (text p95 before/during): {}.\nResult: {}.\n",
+        checks.join(", "),
+        if failures.is_empty() {
+            "passed".to_string()
+        } else {
+            format!("FAILED: {}", failures.join(", "))
+        }
+    ));
+    eprintln!("{md}");
+    if let Some(p) = &args.markdown {
+        std::fs::write(p, &md)?;
+    }
+    if let Some(p) = &args.json {
+        std::fs::write(p, serde_json::to_vec_pretty(&report)?)?;
     }
     if !failures.is_empty() {
         bail!("soak failed: {}", failures.join(", "));
