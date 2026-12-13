@@ -101,6 +101,14 @@ impl Corpus {
                 for r in &roots {
                     engine.add_root_path(r);
                 }
+                // As a server does: its first build (here, of nothing)
+                // settles the import graph before the watcher applies
+                // anything, so later changes re-resolve the importers they
+                // affect. Without this the graph stayed unsettled, which no
+                // server reaches, and an import that fell back to a package
+                // (`from django.db import models` before `models/` was
+                // indexed) was never re-resolved.
+                engine.resolve_imports();
                 let engine = Arc::new(RwLock::new(engine));
                 let discovery = config.discovery_config(config.paths.clone());
                 let mut files: Vec<PathBuf> = FileDiscoveryIterator::new(&discovery).collect();

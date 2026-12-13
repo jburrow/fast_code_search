@@ -1,0 +1,4 @@
+# Seeds whose generated queries (rg_backtest --generate/--generate-regex)
+# once failed on main. Workflow "ripgrep backtest" replays each one on
+# every run after the fix. One per line: seed, then what it found.
+49038612274 na\w+ matched the Latin-1 fixture (documented divergence); generated queries now skip that file (#292)

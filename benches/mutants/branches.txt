@@ -1,0 +1,8 @@
+# Accepted missed mutants for src/search/engine/branches.rs (workflow
+# "Mutants"). Each one cannot change what a search returns; say why.
+
+# The cache tag: without it the branch table is rebuilt on every search
+# (slower), never served stale.
+src/search/engine/branches.rs: delete field generation from struct BranchTable expression in SearchEngine::branch_table
+# Branch files and loose files are disjoint sets, so | and ^ agree.
+src/search/engine/branches.rs: replace | with ^ in SearchEngine::branch_selection

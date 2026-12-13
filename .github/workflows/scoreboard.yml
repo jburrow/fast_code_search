@@ -22,9 +22,12 @@ name: Scale scoreboard
 # requests use a fixed seed; other runs a new one, printed in the log.
 #
 # The third job is the soak (examples/soak.rs): REST and MCP clients search
-# tokio and Django while an editor keeps changing files; every change must
-# become searchable, and at each settle point searches must match rg and
-# /api/check must be clean. 20 minutes nightly, 4 on pull requests.
+# tokio and Django while an editor keeps changing files (appends, new
+# files, renames, folder renames and deletes, bursts of 100 files); every
+# change must show up in text and symbol search at its exact path, searches
+# whose answer cannot change must keep it the whole time, at each settle
+# point searches must match rg, /api/check must be clean, and no check may
+# slow searches. 20 minutes nightly, 4 on pull requests.
 
 on:
   schedule:
@@ -229,7 +232,7 @@ jobs:
           test -f soak.md || exit 0
           cat soak.md >> "$GITHUB_STEP_SUMMARY"
           # One line as an annotation, readable through the REST API.
-          grep -E '^(Canaries|Server memory)' soak.md | tr '\n' ' ' \
+          grep -E '^(Result|Checks|Canaries|Steady|Server memory)' soak.md | tr '\n' ' ' \
             | sed 's/^/::notice title=Soak::/' || true
 
       - name: Keep the report and the server log

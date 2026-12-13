@@ -531,6 +531,16 @@ fn defaults_problem(
     Ok(Some(format!("defaults ({label}): {}", problems.join(", "))))
 }
 
+/// Files where every non-ASCII line differs from rg for a reason
+/// matching.md documents: a Latin-1 file, which fcs converts to UTF-8 and
+/// rg matches as raw bytes (`naïveprobe` and its `known` row in
+/// rg_backtest.toml). Generated queries leave their lines out; seed
+/// 49038612274 made `na\w+`, which fcs finds there and rg does not.
+fn known_divergent_file(path: &str) -> bool {
+    path.replace('\\', "/")
+        .ends_with("backtest/encodings/latin1.txt")
+}
+
 struct Outcome {
     expected: Hits,
     missing: BTreeSet<(String, usize)>,
@@ -765,10 +775,16 @@ fn main() -> Result<()> {
             continue;
         }
         let (fcs, filename_hits) = fcs_hits(&corpus.engine, q)?;
-        let out = match q.mode.as_str() {
+        let mut out = match q.mode.as_str() {
             "regex" => compare_regex(&corpus, graph, &args.rg, q, &fcs)?,
             _ => compare_text(&corpus, graph, &args.rg, q, &fcs)?,
         };
+        if q.generated {
+            // A generated query may land on a line where fcs and rg differ
+            // for a documented reason that hand-written rows already cover.
+            out.missing.retain(|h| !known_divergent_file(&h.0));
+            out.extra.retain(|h| !known_divergent_file(&h.0));
+        }
         // Generated queries check the line sets only.
         let paging = if q.generated {
             None

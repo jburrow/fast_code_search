@@ -16,24 +16,39 @@
 //!   is timed per API; any answer other than 200 is an error (429 "busy" is
 //!   counted apart). A page walk must list no hit twice and end where
 //!   `total_matches` says.
-//! - **An editor** changes `--edits-per-sec` files: appends a line to an
-//!   existing `.rs` or `.py` file, creates a new file, deletes or renames
-//!   one it created. Every change carries a unique **canary** word.
-//! - **A canary checker** searches for each canary until it is found (or,
-//!   after a delete, gone) and records how long that took. A canary not
-//!   seen within `--max-canary-secs` is late.
+//! - **An editor** changes `--edits-per-sec` files: appends a canary
+//!   comment to an existing `.rs` or `.py` file (in one append, or a whole
+//!   copy renamed over it), creates a file under `_soak/` that defines its
+//!   canary as a function, renames or deletes one of those, or renames or
+//!   deletes a whole `_soak/` folder. Every `--burst-every` seconds it adds
+//!   `--burst-files` files in one new folder at once. It never changes a
+//!   line that was there at the start.
+//! - **A canary checker** waits until every API agrees on each change: REST
+//!   text search finds the canary in exactly the file it is in now (after
+//!   a rename, only at the new path; after a delete, nowhere), and for a
+//!   function, REST and MCP symbol search say the same. One not agreed on
+//!   within `--max-canary-secs` is late.
+//! - **A steady checker** asks searches whose answer cannot change (seven
+//!   words and five regexes compared with `rg` over the tree before the
+//!   first change, seven symbol and five reference searches compared with
+//!   the server's own first answer), through REST and MCP in turn, the
+//!   whole time files change. Any other answer is a difference.
 //! - **A sampler** records the server's own memory (`RssAnon`), its pending
 //!   changes and each minute's latencies.
 //!
-//! Every `--settle-every` minutes, and at the end, the editor pauses while
-//! the clients keep going. Once nothing is pending, a set of searches is
-//! walked to its last hit and compared line for line with `rg -F -i` over
-//! the same tree, and `GET /api/check?all=true` must find nothing.
+//! Halfway between settle points, `GET /api/check?all=true` runs while
+//! files change. Every `--settle-every` minutes, and at the end, the editor
+//! pauses while the clients keep going. Once nothing is pending, a set of
+//! searches is walked to its last hit and compared line for line with
+//! `rg -F -i` over the same tree, and `GET /api/check?all=true` must find
+//! nothing. Around every check, REST text search p95 is compared with the
+//! p95 just before it: a check must not slow searches.
 //!
-//! The run fails (exit 1) on any error, a late canary, an `rg` difference,
-//! a check problem or a crash. `--markdown` and `--json` write the report
-//! (the JSON has the time series). `docs/book/src/benchmarks/soak.md`
-//! describes the profiles: a short one in CI, long ones by hand.
+//! The run fails (exit 1) on any error, a late canary, a steady or `rg`
+//! difference, a check problem, searches slowed by a check, or a crash.
+//! `--markdown` and `--json` write the report (the JSON has the time
+//! series). `docs/book/src/benchmarks/soak.md` describes the profiles: a
+//! short one in CI, long ones by hand.
 
 #[path = "support/server.rs"]
 mod server;
@@ -69,6 +84,12 @@ struct Args {
     /// Minutes between settle points (rg comparison and /api/check).
     #[arg(long, default_value_t = 5.0)]
     settle_every: f64,
+    /// Seconds between bursts: `--burst-files` new files in one new folder
+    /// at once (0 = none).
+    #[arg(long, default_value_t = 60.0)]
+    burst_every: f64,
+    #[arg(long, default_value_t = 100)]
+    burst_files: usize,
     /// A canary not seen in this many seconds is late.
     #[arg(long, default_value_t = 30)]
     max_canary_secs: u64,
@@ -181,13 +202,18 @@ struct Shared {
     /// while the index stands still (a documented limitation).
     walks_moved: u64,
     walks_moved_samples: Vec<String>,
+    /// When each REST text search (`rest_text`) answered, and how long it
+    /// took: to compare latency during a check with just before it.
+    text: Vec<(Instant, Duration)>,
 }
 
-/// A change the canary checker waits for: `present` after a write, gone
-/// after a delete.
+/// A change the canary checker waits for: the word in exactly one file,
+/// `want`, or (after a delete) in none. A `def` canary is also a function
+/// name, so symbol search must agree.
 struct Canary {
     word: String,
-    present: bool,
+    want: Option<String>,
+    def: bool,
     at: Instant,
 }
 
@@ -196,6 +222,9 @@ struct Canaries {
     pending: VecDeque<Canary>,
     seen: Vec<Duration>,
     late: Vec<String>,
+    /// Canaries replaced by a later change to the same word before every
+    /// API agreed on them (a file renamed twice in quick succession).
+    superseded: u64,
 }
 
 #[derive(Serialize, Clone)]
@@ -218,6 +247,10 @@ struct Settle {
     check_problems: Vec<String>,
     /// Client latency p99 while the check ran.
     p99_during_check_ms: f64,
+    /// REST text search p95 just before the check and while it ran.
+    text_p95_before_check_ms: f64,
+    text_searches_during_check: usize,
+    text_p95_during_check_ms: f64,
 }
 
 #[derive(Serialize)]
@@ -244,6 +277,15 @@ struct Report {
     canary_p99_secs: f64,
     canary_max_secs: f64,
     canaries_late: Vec<String>,
+    canaries_superseded: u64,
+    /// Steady searches compared while files changed, through REST and MCP,
+    /// and those whose answer was not the one from the start.
+    steady_searches: usize,
+    steady_rest: u64,
+    steady_mcp: u64,
+    steady_differences: u64,
+    steady_samples: Vec<String>,
+    checks_under_change: Vec<CheckUnderChange>,
     /// Page walks that moved because the index changed between pages.
     walks_moved: u64,
     walks_moved_samples: Vec<String>,
@@ -310,6 +352,7 @@ impl Run {
         s.minute.push(took);
         let a = s.apis.entry(api).or_default();
         a.calls += 1;
+        let text = api == "rest_text" && matches!(outcome, Ok(200));
         match outcome {
             Ok(200) => a.latencies.push(took),
             Ok(429) => a.busy += 1,
@@ -325,6 +368,9 @@ impl Run {
                     a.samples.push(e);
                 }
             }
+        }
+        if text {
+            s.text.push((Instant::now(), took));
         }
     }
 }
@@ -533,12 +579,22 @@ fn client_loop(run: Arc<Run>, seed: u64) {
 }
 
 /// Changes files at `rate` a second while not paused, each with a canary.
+///
+/// It never changes a line that was there at the start: it appends canary
+/// comments to existing files (in one `O_APPEND` write, or a whole new copy
+/// renamed over the file, so a reader never sees it half written) and
+/// creates, renames and deletes files and folders of its own under
+/// `_soak/`. So every search over the original text has one right answer
+/// for the whole run, which the steady checker holds the server to.
 struct Editor {
     tree: PathBuf,
+    /// Where whole new copies are written before the rename (outside the
+    /// tree, same file system).
+    scratch: PathBuf,
     /// Existing `.rs` and `.py` files it may append to.
     files: Vec<PathBuf>,
-    /// Files it created and may delete or rename.
-    created: Vec<PathBuf>,
+    /// Files it created and may delete or rename, with each one's canary.
+    created: Vec<(PathBuf, String)>,
     rng: Rng,
     next: u64,
 }
@@ -549,12 +605,44 @@ impl Editor {
         format!("soakcanary{}x{}", self.next, self.rng.next() % 1000)
     }
 
+    fn display(&self, p: &Path) -> String {
+        let root = self.tree.file_name().unwrap_or_default().to_string_lossy();
+        let rel = p.strip_prefix(&self.tree).unwrap_or(p);
+        format!("{root}/{}", rel.to_string_lossy().replace('\\', "/"))
+    }
+
+    fn canary(&self, word: String, at: Option<&Path>, def: bool) -> Canary {
+        Canary {
+            word,
+            want: at.map(|p| self.display(p)),
+            def,
+            at: Instant::now(),
+        }
+    }
+
+    /// A new file under `dir` that defines its canary as a function.
+    fn create_in(&mut self, dir: &Path) -> Result<Canary> {
+        let w = self.word();
+        std::fs::create_dir_all(dir)?;
+        let f = dir.join(format!("f{}.rs", self.next));
+        std::fs::write(&f, format!("pub fn {w}() -> u32 {{ {} }}\n", self.next))?;
+        self.created.push((f.clone(), w.clone()));
+        Ok(self.canary(w, Some(&f), true))
+    }
+
+    /// `files` new files in one new folder, written back to back: what a
+    /// checkout or an unpacked archive does.
+    fn burst(&mut self, files: usize) -> Result<Vec<Canary>> {
+        self.next += 1;
+        let dir = self.tree.join("_soak").join(format!("burst{}", self.next));
+        (0..files).map(|_| self.create_in(&dir)).collect()
+    }
+
     /// One change; the canaries it creates.
     fn step(&mut self) -> Result<Vec<Canary>> {
-        let now = Instant::now();
         let roll = self.rng.below(100);
         let mut out = Vec::new();
-        if roll < 55 && !self.files.is_empty() {
+        if roll < 50 && !self.files.is_empty() {
             let f = self.files[self.rng.below(self.files.len())].clone();
             let w = self.word();
             let comment = if f.extension().is_some_and(|e| e == "py") {
@@ -562,54 +650,74 @@ impl Editor {
             } else {
                 "//"
             };
-            let mut text = std::fs::read_to_string(&f).unwrap_or_default();
-            if !text.ends_with('\n') && !text.is_empty() {
-                text.push('\n');
+            let text = std::fs::read(&f).unwrap_or_default();
+            let lead = if text.is_empty() || text.ends_with(b"\n") {
+                ""
+            } else {
+                "\n"
+            };
+            let line = format!("{lead}{comment} {w}\n");
+            if self.next.is_multiple_of(2) {
+                use std::io::Write;
+                std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(&f)?
+                    .write_all(line.as_bytes())?;
+            } else {
+                let tmp = self.scratch.join(format!("w{}", self.next));
+                let mut whole = text;
+                whole.extend_from_slice(line.as_bytes());
+                std::fs::write(&tmp, whole)?;
+                std::fs::rename(&tmp, &f)?;
             }
-            text.push_str(&format!("{comment} {w}\n"));
-            std::fs::write(&f, text)?;
-            out.push(Canary {
-                word: w,
-                present: true,
-                at: now,
-            });
-        } else if roll < 80 || self.created.is_empty() {
-            let w = self.word();
+            out.push(self.canary(w, Some(&f), false));
+        } else if roll < 72 || self.created.is_empty() {
             let dir = self.tree.join("_soak").join(format!("d{}", self.next % 20));
-            std::fs::create_dir_all(&dir)?;
-            let f = dir.join(format!("f{}.rs", self.next));
-            std::fs::write(&f, format!("pub fn {w}() -> u32 {{ {} }}\n", self.next))?;
-            self.created.push(f);
-            out.push(Canary {
-                word: w,
-                present: true,
-                at: now,
-            });
-        } else if roll < 92 {
+            out.push(self.create_in(&dir)?);
+        } else if roll < 84 {
             let i = self.rng.below(self.created.len());
-            let f = self.created.swap_remove(i);
-            let text = std::fs::read_to_string(&f).unwrap_or_default();
+            let (f, w) = self.created.swap_remove(i);
             std::fs::remove_file(&f)?;
-            if let Some(w) = text
-                .split_whitespace()
-                .find(|t| t.starts_with("soakcanary"))
-            {
-                let w = w.trim_end_matches("()").to_string();
-                out.push(Canary {
-                    word: w,
-                    present: false,
-                    at: now,
-                });
-            }
-        } else {
+            out.push(self.canary(w, None, true));
+        } else if roll < 94 {
             let i = self.rng.below(self.created.len());
-            let from = self.created[i].clone();
+            let from = self.created[i].0.clone();
             // A fresh number: two renames in a row must not pick the same
             // name, or the second overwrites the first's file.
             self.next += 1;
             let to = from.with_file_name(format!("r{}.rs", self.next));
             std::fs::rename(&from, &to)?;
-            self.created[i] = to;
+            self.created[i].0 = to.clone();
+            let w = self.created[i].1.clone();
+            out.push(self.canary(w, Some(&to), true));
+        } else {
+            // A whole folder of its own: renamed (its files must move in
+            // every answer) or deleted (they must all go).
+            let i = self.rng.below(self.created.len());
+            let Some(dir) = self.created[i].0.parent().map(Path::to_path_buf) else {
+                return Ok(out);
+            };
+            let rename = roll < 97;
+            self.next += 1;
+            let to = dir.with_file_name(format!("m{}", self.next));
+            if rename {
+                std::fs::rename(&dir, &to)?;
+            } else {
+                std::fs::remove_dir_all(&dir)?;
+            }
+            let mut kept = Vec::with_capacity(self.created.len());
+            for (f, w) in std::mem::take(&mut self.created) {
+                if f.parent() != Some(dir.as_path()) {
+                    kept.push((f, w));
+                } else if rename {
+                    let moved = to.join(f.file_name().unwrap_or_default());
+                    out.push(self.canary(w.clone(), Some(&moved), true));
+                    kept.push((moved, w));
+                } else {
+                    out.push(self.canary(w, None, true));
+                }
+            }
+            self.created = kept;
         }
         Ok(out)
     }
@@ -637,41 +745,140 @@ fn pending_changes(status: &Value) -> Option<u64> {
     )
 }
 
-/// Searches for the oldest pending canaries until each is seen (or gone).
+/// The lines one REST search page lists (file-name matches left out), and
+/// whether the server says more exist.
+fn rest_hits(
+    http: &reqwest::blocking::Client,
+    base: &str,
+    q: &str,
+    mode: &str,
+    max: usize,
+) -> Result<(BTreeSet<Hit>, bool)> {
+    let v: Value = http
+        .get(format!("{base}/api/search"))
+        .query(&search_params(q, mode, max, 0))
+        .send()?
+        .error_for_status()?
+        .json()?;
+    let hits = v["results"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|r| {
+                    (
+                        r["file_path"].as_str().unwrap_or_default().to_string(),
+                        r["line_number"].as_u64().unwrap_or(0) as usize,
+                    )
+                })
+                .filter(|h| h.1 > 0)
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok((hits, v["has_more"].as_bool().unwrap_or(false)))
+}
+
+/// The lines one MCP `search_code` call lists, read back from its text
+/// (`path:line:column: text`), and whether it says more exist.
+fn mcp_hits(
+    http: &reqwest::blocking::Client,
+    base: &str,
+    q: &str,
+    mode: &str,
+    limit: usize,
+) -> Result<(BTreeSet<Hit>, bool)> {
+    let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                      "params": {"name": "search_code",
+                                 "arguments": {"query": q, "mode": mode, "limit": limit}}});
+    let v: Value = http
+        .post(format!("{base}/mcp"))
+        .json(&body)
+        .send()?
+        .error_for_status()?
+        .json()?;
+    if v.get("error").is_some() || v["result"]["isError"].as_bool() == Some(true) {
+        bail!(
+            "search_code {q:?}: {}",
+            v.to_string().chars().take(200).collect::<String>()
+        );
+    }
+    let text = v["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default();
+    let mut hits = BTreeSet::new();
+    for line in text.lines() {
+        let mut parts = line.splitn(4, ':');
+        let (Some(path), Some(n), Some(col), Some(rest)) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        if let (Ok(n), Ok(_)) = (n.parse::<usize>(), col.parse::<usize>()) {
+            if n > 0 && rest.starts_with(' ') {
+                hits.insert((path.to_string(), n));
+            }
+        }
+    }
+    Ok((hits, text.contains("more exist")))
+}
+
+/// Whether every API agrees on a canary: REST text search finds the word
+/// in exactly the file it should be in (or nowhere), and for a function
+/// name REST and MCP symbol search say the same.
+fn canary_agreed(
+    http: &reqwest::blocking::Client,
+    base: &str,
+    word: &str,
+    want: &Option<String>,
+    def: bool,
+) -> bool {
+    let want: BTreeSet<&str> = want.iter().map(String::as_str).collect();
+    let paths =
+        |hits: &BTreeSet<Hit>| -> BTreeSet<String> { hits.iter().map(|h| h.0.clone()).collect() };
+    let same = |r: Result<(BTreeSet<Hit>, bool)>| {
+        r.is_ok_and(|(h, _)| {
+            paths(&h)
+                .iter()
+                .map(String::as_str)
+                .eq(want.iter().copied())
+        })
+    };
+    same(rest_hits(http, base, word, "text", 10))
+        && (!def
+            || (same(rest_hits(http, base, word, "symbols", 10))
+                && same(mcp_hits(http, base, word, "symbols", 10))))
+}
+
+/// Checks the oldest pending canaries until every API agrees on each.
 fn canary_loop(run: Arc<Run>, canaries: Arc<Mutex<Canaries>>, max: Duration) {
     let http = client(Duration::from_secs(60));
     while !run.stop.load(Ordering::Relaxed) {
-        let batch: Vec<(String, bool, Instant)> = {
+        type Pending = (String, Option<String>, bool, Instant);
+        let batch: Vec<Pending> = {
             let c = canaries.lock().unwrap();
             c.pending
                 .iter()
                 .take(16)
-                .map(|c| (c.word.clone(), c.present, c.at))
+                .map(|c| (c.word.clone(), c.want.clone(), c.def, c.at))
                 .collect()
         };
         let mut done = Vec::new();
-        for (word, present, at) in batch {
-            let found = http
-                .get(format!("{}/api/search", run.base))
-                .query(&[("q", word.as_str()), ("max", "5")])
-                .send()
-                .and_then(|r| r.json::<Value>())
-                .ok()
-                .and_then(|v| {
-                    v["results"]
-                        .as_array()
-                        .map(|a| a.iter().any(|r| r["line_number"].as_u64().unwrap_or(0) > 0))
-                });
-            match found {
-                Some(f) if f == present => done.push((word, Some(at.elapsed()))),
-                _ if at.elapsed() > max => done.push((word, None)),
-                _ => {}
+        for (word, want, def, at) in batch {
+            if canary_agreed(&http, &run.base, &word, &want, def) {
+                done.push((word, at, Some(at.elapsed())));
+            } else if at.elapsed() > max {
+                done.push((word, at, None));
             }
         }
         {
             let mut c = canaries.lock().unwrap();
-            for (word, took) in done {
-                c.pending.retain(|p| p.word != word);
+            for (word, at, took) in done {
+                // A later change to the same word (a rename) replaced this
+                // canary while it was checked: that one is still pending.
+                let before = c.pending.len();
+                c.pending.retain(|p| p.word != word || p.at != at);
+                if c.pending.len() == before {
+                    continue;
+                }
                 match took {
                     Some(d) => c.seen.push(d),
                     None => c.late.push(word),
@@ -679,6 +886,191 @@ fn canary_loop(run: Arc<Run>, canaries: Arc<Mutex<Canaries>>, max: Duration) {
             }
         }
         std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// Queues new canaries; one for a word already pending (a file renamed
+/// again before the first rename showed) replaces the older one.
+fn queue(canaries: &Mutex<Canaries>, new: Vec<Canary>) {
+    let mut c = canaries.lock().unwrap();
+    for n in new {
+        if let Some(i) = c.pending.iter().position(|p| p.word == n.word) {
+            c.pending.remove(i);
+            c.superseded += 1;
+        }
+        c.pending.push_back(n);
+    }
+}
+
+/// A search whose answer cannot change during the run: the editor never
+/// touches a line that was there at the start, and the queries match
+/// nothing it writes. Text and regex answers come from `rg` over the tree
+/// before the first change; symbol and reference answers from the server
+/// itself at that moment (no outside oracle), so for those the check is
+/// that they do not change.
+struct Steady {
+    q: &'static str,
+    mode: &'static str,
+    want: BTreeSet<Hit>,
+}
+
+#[derive(Default)]
+struct SteadyStats {
+    /// Answers compared, by API.
+    rest: u64,
+    mcp: u64,
+    differences: u64,
+    samples: Vec<String>,
+}
+
+/// One answer of a steady search, through REST or MCP, as a single page
+/// (the soak's server allows pages big enough for every one), with the
+/// editor's own files left out.
+fn steady_answer(
+    http: &reqwest::blocking::Client,
+    base: &str,
+    s: &Steady,
+    via_mcp: bool,
+) -> Result<BTreeSet<Hit>> {
+    let page = s.want.len() + 1000;
+    let (hits, more) = if via_mcp {
+        mcp_hits(http, base, s.q, s.mode, page)?
+    } else {
+        rest_hits(http, base, s.q, s.mode, page)?
+    };
+    if more {
+        bail!("{:?} ({}): more than one page", s.q, s.mode);
+    }
+    Ok(hits
+        .into_iter()
+        .filter(|h| !h.0.contains("/_soak/"))
+        .collect())
+}
+
+/// Asks the steady searches in turn, through REST and MCP alternately,
+/// the whole time files change (and while the editor is paused). Any
+/// answer other than the one from the start is a difference.
+fn steady_loop(run: Arc<Run>, steady: Arc<Vec<Steady>>, stats: Arc<Mutex<SteadyStats>>) {
+    let http = client(Duration::from_secs(120));
+    let mut i = 0usize;
+    while !run.stop.load(Ordering::Relaxed) && !steady.is_empty() {
+        let s = &steady[i % steady.len()];
+        let via_mcp = (i / steady.len()) % 2 == 1;
+        i += 1;
+        let got = steady_answer(&http, &run.base, s, via_mcp);
+        let mut st = stats.lock().unwrap();
+        if via_mcp {
+            st.mcp += 1;
+        } else {
+            st.rest += 1;
+        }
+        let problem = match got {
+            Ok(h) if h == s.want => None,
+            Ok(h) => {
+                let missing: Vec<_> = s.want.difference(&h).take(3).collect();
+                let extra: Vec<_> = h.difference(&s.want).take(3).collect();
+                Some(format!(
+                    "{:?} ({}, {}): want {} lines, got {}; missing {missing:?} extra {extra:?}",
+                    s.q,
+                    s.mode,
+                    if via_mcp { "MCP" } else { "REST" },
+                    s.want.len(),
+                    h.len()
+                ))
+            }
+            Err(e) => Some(format!("{:?} ({}): {e}", s.q, s.mode)),
+        };
+        if let Some(p) = problem {
+            st.differences += 1;
+            if st.samples.len() < 10 {
+                st.samples.push(p);
+            }
+        }
+        drop(st);
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// `/api/check?all=true` while files change and the clients search, with
+/// the latency of REST text searches in the check and in as long a
+/// time just before it.
+#[derive(Serialize)]
+struct CheckUnderChange {
+    at_secs: f64,
+    check_secs: f64,
+    problems: Vec<String>,
+    searches_before: usize,
+    p95_before_ms: f64,
+    searches_during: usize,
+    p95_during_ms: f64,
+}
+
+fn check_problems(
+    report: Result<fast_code_search::search::integrity::IntegrityReport>,
+) -> Vec<String> {
+    match report {
+        Ok(r) if r.problems() == 0 => Vec::new(),
+        Ok(r) => r
+            .invariants
+            .iter()
+            .map(|(k, n)| format!("invariants.{k}: {n}"))
+            .chain(r.content.iter().map(|(k, n)| format!("content.{k}: {n}")))
+            .chain(
+                r.discovery
+                    .iter()
+                    .map(|(k, n)| format!("discovery.{k}: {n}")),
+            )
+            .filter(|l| !l.ends_with(": 0"))
+            .collect(),
+        Err(e) => vec![format!("the check failed: {e}")],
+    }
+}
+
+/// REST text search latency while a check ran (`c0..c1`) and in as long a
+/// time (at least 30 s) just before it: (searches, p95 ms) for each.
+fn around_check(run: &Run, c0: Instant, c1: Instant) -> ((usize, f64), (usize, f64)) {
+    let window = (c1 - c0).max(Duration::from_secs(30));
+    let s = run.shared.lock().unwrap();
+    let before: Vec<Duration> = s
+        .text
+        .iter()
+        .filter(|(at, _)| *at + window >= c0 && *at < c0)
+        .map(|r| r.1)
+        .collect();
+    let during: Vec<Duration> = s
+        .text
+        .iter()
+        .filter(|(at, _)| *at >= c0 && *at <= c1)
+        .map(|r| r.1)
+        .collect();
+    (
+        (before.len(), pct(&before, 95.0)),
+        (during.len(), pct(&during, 95.0)),
+    )
+}
+
+/// Whether searches slowed during a check: text p95 during it more than
+/// 3x the p95 just before it, plus 25 ms (with at least 20 searches in
+/// it). Measured 2026-12-12, 4 cores, tokio + Django: 28-31 ms before and
+/// during; with the check back on the search threads (as in 0.25.0) the
+/// settle checks made client p99 go from about 52 ms to 650 ms.
+fn slowed(before_p95: f64, during: (usize, f64)) -> bool {
+    during.0 >= 20 && during.1 > 3.0 * before_p95 + 25.0
+}
+
+fn check_under_change(run: &Run, server: &Server, t0: Instant) -> CheckUnderChange {
+    let c0 = Instant::now();
+    let problems = check_problems(server.check());
+    let c1 = Instant::now();
+    let (before, during) = around_check(run, c0, c1);
+    CheckUnderChange {
+        at_secs: (c0 - t0).as_secs_f64(),
+        check_secs: (c1 - c0).as_secs_f64(),
+        problems,
+        searches_before: before.0,
+        p95_before_ms: before.1,
+        searches_during: during.0,
+        p95_during_ms: during.1,
     }
 }
 
@@ -776,23 +1168,16 @@ fn settle(
     let c0 = Instant::now();
     let report = server.check();
     let check_secs = c0.elapsed().as_secs_f64();
-    let during: Vec<Duration> = run.shared.lock().unwrap().minute[before..].to_vec();
-    let check_problems = match report {
-        Ok(r) if r.problems() == 0 => Vec::new(),
-        Ok(r) => r
-            .invariants
-            .iter()
-            .map(|(k, n)| format!("invariants.{k}: {n}"))
-            .chain(r.content.iter().map(|(k, n)| format!("content.{k}: {n}")))
-            .chain(
-                r.discovery
-                    .iter()
-                    .map(|(k, n)| format!("discovery.{k}: {n}")),
-            )
-            .filter(|l| !l.ends_with(": 0"))
-            .collect(),
-        Err(e) => vec![format!("the check failed: {e}")],
-    };
+    let (text_before, text_during) = around_check(run, c0, Instant::now());
+    let during: Vec<Duration> = run
+        .shared
+        .lock()
+        .unwrap()
+        .minute
+        .get(before..)
+        .map(<[Duration]>::to_vec)
+        .unwrap_or_default();
+    let check_problems = check_problems(report);
     paused.store(false, Ordering::Relaxed);
     Ok(Settle {
         at_secs: t0.elapsed().as_secs_f64(),
@@ -802,6 +1187,9 @@ fn settle(
         check_secs,
         check_problems,
         p99_during_check_ms: pct(&during, 99.0),
+        text_p95_before_check_ms: text_before.1,
+        text_searches_during_check: text_during.0,
+        text_p95_during_check_ms: text_during.1,
     })
 }
 
@@ -840,7 +1228,8 @@ fn main() -> Result<()> {
     let config = format!(
         "[server]\nenable_grpc = false\nweb_address = \"127.0.0.1:{port}\"\n\n\
          [indexer]\npaths = [{tree:?}]\nindex_path = {index:?}\nwatch = true\n\
-         save_after_updates = {save}\n",
+         save_after_updates = {save}\n\n\
+         [search]\nmax_page_size = 50000\n\n[mcp]\nmax_limit = 50000\n",
         tree = tree.to_string_lossy(),
         index = index.to_string_lossy(),
         save = args.save_after_updates,
@@ -873,6 +1262,37 @@ fn main() -> Result<()> {
         }
     }
 
+    // The steady searches' answers, before the first change.
+    let http = client(Duration::from_secs(600));
+    let cwd = tree.parent().context("tree parent")?;
+    let mut steady = Vec::new();
+    for (q, mode) in TEXT
+        .iter()
+        .map(|q| (*q, "text"))
+        .chain(REGEX.iter().map(|q| (*q, "regex")))
+    {
+        let want = rg_lines(&args.rg, cwd, &root_name, q, mode == "regex")?;
+        steady.push(Steady { q, mode, want });
+    }
+    for (q, mode) in SYMBOLS
+        .iter()
+        .map(|q| (*q, "symbols"))
+        .chain(REFS.iter().map(|q| (*q, "references")))
+    {
+        let (want, more) = rest_hits(&http, &server.base, q, mode, 50_000)?;
+        if more || want.is_empty() {
+            bail!(
+                "{q:?} ({mode}): {} hits at the start, more: {more}",
+                want.len()
+            );
+        }
+        steady.push(Steady { q, mode, want });
+    }
+    let steady = Arc::new(steady);
+    let steady_stats = Arc::new(Mutex::new(SteadyStats::default()));
+    let scratch = args.dir.join("scratch");
+    std::fs::create_dir_all(&scratch)?;
+
     let run = Arc::new(Run {
         base: server.base.clone(),
         tree: tree.clone(),
@@ -893,6 +1313,10 @@ fn main() -> Result<()> {
         threads.push(std::thread::spawn(move || client_loop(run, seed)));
     }
     {
+        let (run, steady, stats) = (run.clone(), steady.clone(), steady_stats.clone());
+        threads.push(std::thread::spawn(move || steady_loop(run, steady, stats)));
+    }
+    {
         let (run, c) = (run.clone(), canaries.clone());
         let max = Duration::from_secs(args.max_canary_secs);
         threads.push(std::thread::spawn(move || canary_loop(run, c, max)));
@@ -902,19 +1326,35 @@ fn main() -> Result<()> {
             (run.clone(), paused.clone(), canaries.clone(), edits.clone());
         let mut editor = Editor {
             tree: tree.clone(),
+            scratch,
             files: editable,
             created: Vec::new(),
             rng: Rng(args.seed ^ 0x5eed),
             next: 0,
         };
         let gap = Duration::from_secs_f64(1.0 / args.edits_per_sec.max(0.01));
+        let (burst_every, burst_files) = (args.burst_every, args.burst_files);
         threads.push(std::thread::spawn(move || {
+            let mut last_burst = Instant::now();
             while !run.stop.load(Ordering::Relaxed) {
+                if !paused.load(Ordering::Relaxed)
+                    && burst_every > 0.0
+                    && last_burst.elapsed().as_secs_f64() >= burst_every
+                {
+                    last_burst = Instant::now();
+                    match editor.burst(burst_files) {
+                        Ok(new) => {
+                            edits.fetch_add(new.len() as u64, Ordering::Relaxed);
+                            queue(&c, new);
+                        }
+                        Err(e) => eprintln!("editor: {e}"),
+                    }
+                }
                 if !paused.load(Ordering::Relaxed) {
                     match editor.step() {
                         Ok(new) => {
                             edits.fetch_add(1, Ordering::Relaxed);
-                            c.lock().unwrap().pending.extend(new);
+                            queue(&c, new);
                         }
                         Err(e) => eprintln!("editor: {e}"),
                     }
@@ -958,6 +1398,9 @@ fn main() -> Result<()> {
     let end = t0 + Duration::from_secs_f64(args.minutes * 60.0);
     let every = Duration::from_secs_f64(args.settle_every * 60.0);
     let mut next_settle = t0 + every;
+    // Halfway between settles, a check while files change.
+    let mut next_check = t0 + every / 2;
+    let mut checks = Vec::new();
     let mut settles = Vec::new();
     let mut crashed = false;
     while Instant::now() < end {
@@ -965,6 +1408,19 @@ fn main() -> Result<()> {
         if server.crashed() {
             crashed = true;
             break;
+        }
+        if Instant::now() >= next_check && next_check + every / 4 < end {
+            let c = check_under_change(&run, &server, t0);
+            eprintln!(
+                "check under change at {:.0} s: {:.1} s, {} problems, text p95 {:.0} ms before, {:.0} ms during",
+                c.at_secs,
+                c.check_secs,
+                c.problems.len(),
+                c.p95_before_ms,
+                c.p95_during_ms
+            );
+            checks.push(c);
+            next_check = next_settle + every / 2;
         }
         if Instant::now() >= next_settle && next_settle + every / 2 < end {
             let s = settle(&run, &server, &args, &paused, t0)?;
@@ -976,6 +1432,7 @@ fn main() -> Result<()> {
             );
             settles.push(s);
             next_settle = Instant::now() + every;
+            next_check = Instant::now() + every / 2;
         }
     }
     if !crashed {
@@ -1037,6 +1494,7 @@ fn main() -> Result<()> {
             num / den * 3600.0
         }
     });
+    let st = std::mem::take(&mut *steady_stats.lock().unwrap());
     let report = Report {
         files_copied: copied,
         minutes: t0.elapsed().as_secs_f64() / 60.0,
@@ -1047,6 +1505,13 @@ fn main() -> Result<()> {
         canary_p99_secs: pct(&c.seen, 99.0) / 1000.0,
         canary_max_secs: pct(&c.seen, 100.0) / 1000.0,
         canaries_late: late,
+        canaries_superseded: c.superseded,
+        steady_searches: steady.len(),
+        steady_rest: st.rest,
+        steady_mcp: st.mcp,
+        steady_differences: st.differences,
+        steady_samples: st.samples.clone(),
+        checks_under_change: checks,
         walks_moved: shared.walks_moved,
         walks_moved_samples: shared.walks_moved_samples.clone(),
         settles,
@@ -1060,14 +1525,6 @@ fn main() -> Result<()> {
     drop(c);
     drop(shared);
 
-    let md = markdown(&report);
-    eprintln!("{md}");
-    if let Some(p) = &args.markdown {
-        std::fs::write(p, &md)?;
-    }
-    if let Some(p) = &args.json {
-        std::fs::write(p, serde_json::to_vec_pretty(&report)?)?;
-    }
     let mut failures = Vec::new();
     let errors: u64 = report.apis.iter().map(|a| a.errors).sum();
     if errors > 0 {
@@ -1080,12 +1537,85 @@ fn main() -> Result<()> {
     if diffs > 0 {
         failures.push(format!("{diffs} differences from rg"));
     }
-    let problems: usize = report.settles.iter().map(|s| s.check_problems.len()).sum();
+    if report.steady_differences > 0 {
+        failures.push(format!(
+            "{} steady searches answered differently while files changed",
+            report.steady_differences
+        ));
+    }
+    let problems: usize = report
+        .settles
+        .iter()
+        .map(|s| s.check_problems.len())
+        .sum::<usize>()
+        + report
+            .checks_under_change
+            .iter()
+            .map(|c| c.problems.len())
+            .sum::<usize>();
     if problems > 0 {
         failures.push(format!("{problems} check problems"));
     }
+    // A check must not slow searches: it reads files on threads of its own.
+    for (at, before, during) in report
+        .checks_under_change
+        .iter()
+        .map(|c| {
+            (
+                c.at_secs,
+                c.p95_before_ms,
+                (c.searches_during, c.p95_during_ms),
+            )
+        })
+        .chain(report.settles.iter().map(|s| {
+            (
+                s.at_secs,
+                s.text_p95_before_check_ms,
+                (s.text_searches_during_check, s.text_p95_during_check_ms),
+            )
+        }))
+    {
+        if slowed(before, during) {
+            failures.push(format!(
+                "searches slowed during the check at {at:.0} s: text p95 {before:.0} ms before, {:.0} ms during",
+                during.1
+            ));
+        }
+    }
     if report.crashed {
         failures.push("the server crashed".into());
+    }
+    // The verdict goes in the report too: CI shows the report's lines as
+    // an annotation, which is readable where the job log is not.
+    let mut md = markdown(&report);
+    let checks: Vec<String> = report
+        .checks_under_change
+        .iter()
+        .map(|c| (c.at_secs, c.p95_before_ms, c.p95_during_ms))
+        .chain(report.settles.iter().map(|s| {
+            (
+                s.at_secs,
+                s.text_p95_before_check_ms,
+                s.text_p95_during_check_ms,
+            )
+        }))
+        .map(|(at, b, d)| format!("{at:.0} s {b:.0}/{d:.0} ms"))
+        .collect();
+    md.push_str(&format!(
+        "\nChecks (text p95 before/during): {}.\nResult: {}.\n",
+        checks.join(", "),
+        if failures.is_empty() {
+            "passed".to_string()
+        } else {
+            format!("FAILED: {}", failures.join(", "))
+        }
+    ));
+    eprintln!("{md}");
+    if let Some(p) = &args.markdown {
+        std::fs::write(p, &md)?;
+    }
+    if let Some(p) = &args.json {
+        std::fs::write(p, serde_json::to_vec_pretty(&report)?)?;
     }
     if !failures.is_empty() {
         bail!("soak failed: {}", failures.join(", "));
@@ -1113,6 +1643,38 @@ fn markdown(r: &Report) -> String {
         r.canary_max_secs,
         r.canaries_late.len()
     ));
+    s.push_str(&format!(
+        "Canaries replaced by a later change to the same file before they showed: {}.\n",
+        r.canaries_superseded
+    ));
+    s.push_str(&format!(
+        "Steady searches while files changed ({} searches whose answer cannot change, compared with the answer at the start; text and regex from `rg`): {} through REST, {} through MCP, {} differences.\n",
+        r.steady_searches, r.steady_rest, r.steady_mcp, r.steady_differences
+    ));
+    for d in &r.steady_samples {
+        s.push_str(&format!("  - {d}\n"));
+    }
+    if !r.checks_under_change.is_empty() {
+        s.push_str("\n| Check while files change, at | Took | Problems | Text searches before | p95 before | During | p95 during |\n|---|---|---|---|---|---|---|\n");
+        for c in &r.checks_under_change {
+            s.push_str(&format!(
+                "| {:.0} s | {:.1} s | {} | {} | {:.1} ms | {} | {:.1} ms |\n",
+                c.at_secs,
+                c.check_secs,
+                c.problems.len(),
+                c.searches_before,
+                c.p95_before_ms,
+                c.searches_during,
+                c.p95_during_ms
+            ));
+        }
+        for c in &r.checks_under_change {
+            for p in c.problems.iter().take(10) {
+                s.push_str(&format!("\n- check while files change: {p}"));
+            }
+        }
+        s.push('\n');
+    }
     let walks = r
         .apis
         .iter()
@@ -1134,17 +1696,19 @@ fn markdown(r: &Report) -> String {
         r.rss_anon_slope_mb_per_hour
             .map_or("–".into(), |v| format!("{v:+.0} MB/hour"))
     ));
-    s.push_str("| Settle at | Settled in | Searches vs rg | Differences | Check | Problems | p99 during check |\n|---|---|---|---|---|---|---|\n");
+    s.push_str("| Settle at | Settled in | Searches vs rg | Differences | Check | Problems | p99 during check | Text p95 before / during check |\n|---|---|---|---|---|---|---|---|\n");
     for st in &r.settles {
         s.push_str(&format!(
-            "| {:.0} s | {:.1} s | {} | {} | {:.1} s | {} | {:.0} ms |\n",
+            "| {:.0} s | {:.1} s | {} | {} | {:.1} s | {} | {:.0} ms | {:.0} / {:.0} ms |\n",
             st.at_secs,
             st.settle_secs,
             st.queries,
             st.rg_differences.len(),
             st.check_secs,
             st.check_problems.len(),
-            st.p99_during_check_ms
+            st.p99_during_check_ms,
+            st.text_p95_before_check_ms,
+            st.text_p95_during_check_ms
         ));
     }
     for st in &r.settles {

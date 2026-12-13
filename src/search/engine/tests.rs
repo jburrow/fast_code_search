@@ -3458,6 +3458,28 @@ fn path_search_finds_files_added_since_finalize() {
     );
 }
 
+/// A file whose cached path is not ready yet (a default entry, as when a
+/// later file's entry was filled in first) is still found, from its own
+/// path (found by mutation testing).
+#[test]
+fn path_search_finds_files_whose_cached_path_is_not_ready() {
+    let temp_dir = TempDir::new().unwrap();
+    let root = temp_dir.path().join("repo");
+    fs::create_dir_all(&root).unwrap();
+    for name in ["first.rs", "second.rs"] {
+        fs::write(root.join(name), "fn f() {}\n").unwrap();
+    }
+    let root = root.canonicalize().unwrap();
+    let mut engine = SearchEngine::new();
+    engine.add_root_path(&root);
+    engine.index_file(root.join("first.rs")).unwrap();
+    engine.index_file(root.join("second.rs")).unwrap();
+    // Fill in only the last file's entry: the first one stays a default.
+    engine.refresh_file_metadata(engine.file_store.len() as u32 - 1);
+    assert!(!engine.file_metadata[0].is_computed());
+    assert_eq!(path_hits(&engine, "first"), vec!["repo/first.rs"]);
+}
+
 /// A regex that matches the file name ranks above one that matches only a
 /// folder, as for plain words (found by mutation testing).
 #[test]
@@ -3471,6 +3493,95 @@ fn path_regex_ranks_name_hits_first() {
         .map(|m| m.file_path)
         .collect();
     assert_eq!(names[0], "repo/tests/web_api_tests.rs", "{names:?}");
+}
+
+/// The FILES box ranks a word by where it lands: the whole file name, then
+/// the name without its extension, the start of the name, inside the name,
+/// the start of a folder, and last inside a folder name. Found by mutation
+/// testing: no test pinned these classes, so swapping them went unnoticed.
+#[test]
+fn path_words_rank_by_where_they_land() {
+    let temp_dir = TempDir::new().unwrap();
+    let root = temp_dir.path().join("repo");
+    let files = [
+        "rapid/notes.md",   // inside a folder name
+        "api/readme.md",    // start of a folder
+        "w/my_api_tool.rs", // inside the file name
+        "z/apiary.rs",      // start of the file name
+        "y/api.rs",         // the name without its extension
+        "x/api",            // the whole file name
+    ];
+    for rel in files {
+        let p = root.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, "text\n").unwrap();
+    }
+    let root = root.canonicalize().unwrap();
+    let mut engine = SearchEngine::new();
+    engine.add_root_path(&root);
+    for rel in files {
+        engine.index_file(root.join(rel)).unwrap();
+    }
+    engine.finalize();
+    type Row = (String, f64, Vec<(usize, usize)>);
+    let search = |q: &str| -> Vec<Row> {
+        let parsed = crate::search::parse_query(q);
+        engine
+            .search_paths(PathQuery::Terms(&parsed), "", "", 50, None, None)
+            .unwrap()
+            .matches
+            .into_iter()
+            .map(|m| (m.file_path, m.score, m.ranges))
+            .collect()
+    };
+    let own = |rows: &[(&str, f64, (usize, usize))]| -> Vec<Row> {
+        rows.iter()
+            .map(|&(p, s, r)| (p.to_string(), s, vec![r]))
+            .collect()
+    };
+    assert_eq!(
+        search("api"),
+        own(&[
+            ("repo/x/api", 10.0, (7, 10)),
+            ("repo/y/api.rs", 9.0, (7, 10)),
+            ("repo/z/apiary.rs", 6.0, (7, 10)),
+            ("repo/w/my_api_tool.rs", 4.0, (10, 13)),
+            ("repo/api/readme.md", 3.0, (5, 8)),
+            ("repo/rapid/notes.md", 2.0, (6, 9)),
+        ])
+    );
+    // A term that starts with `/` starts a segment too, and so does a hit
+    // at the very start of the shown path.
+    assert_eq!(
+        search("/readme"),
+        own(&[("repo/api/readme.md", 3.0, (8, 15))])
+    );
+    assert!(search("repo")
+        .iter()
+        .all(|(_, s, r)| *s == 3.0 && r[0] == (0, 4)));
+    assert_eq!(search("repo").len(), files.len());
+
+    // A term with a `/` that ends the path ranks as a path suffix.
+    assert_eq!(search("y/api.rs"), own(&[("repo/y/api.rs", 8.0, (5, 13))]));
+
+    // Several words: every one must match, and the score is their mean.
+    assert_eq!(
+        search("my api"),
+        vec![(
+            "repo/w/my_api_tool.rs".to_string(),
+            5.0,
+            vec![(7, 9), (10, 13)]
+        )]
+    );
+
+    // A pasted absolute path: the whole path is a suffix; its folder is a
+    // hit inside the path. (Unix only: Windows paths carry a drive colon.)
+    if cfg!(unix) {
+        let abs_file = root.join("y/api.rs").to_string_lossy().into_owned();
+        assert_eq!(search(&abs_file), own(&[("repo/y/api.rs", 8.0, (0, 13))]));
+        let abs_dir = root.join("y").to_string_lossy().into_owned();
+        assert_eq!(search(&abs_dir), own(&[("repo/y/api.rs", 2.0, (0, 6))]));
+    }
 }
 
 /// A limit equal to the number of matches lists them all.

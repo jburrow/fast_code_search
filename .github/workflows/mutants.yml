@@ -1,0 +1,84 @@
+name: Mutants
+
+# Mutation testing (cargo-mutants) on the code where a wrong answer is
+# silent: branch views, the FILES box (path search) and query parsing.
+# cargo-mutants changes the code one small way at a time (a `||` for a
+# `&&`, a deleted `!`, a function that returns a default) and runs the
+# tests named for that file; a change no test notices is "missed", which
+# means a bug of that shape would ship.
+#
+# Every missed mutant must be listed in benches/mutants/<group>.txt
+# (without line numbers, so edits elsewhere in the file don't break the
+# list). A new miss fails the run: add a test that catches it, or, if the
+# mutant is equivalent (it cannot change behaviour), add it to the list
+# with a comment. A listed mutant that is now caught also fails, so the
+# list only shrinks on purpose.
+#
+# Monthly and by hand: a group takes one to two hours.
+
+on:
+  schedule:
+    - cron: "11 6 3 * *"
+  workflow_dispatch:
+  pull_request:
+    branches: [main, master]
+    paths:
+      - ".github/workflows/mutants.yml"
+      - "benches/mutants/**"
+      - "scripts/mutants/**"
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  mutants:
+    name: Mutants (${{ matrix.group }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: branches
+            file: src/search/engine/branches.rs
+            tests: --lib --test branch_oracle
+          - group: paths
+            file: src/search/engine/paths.rs
+            tests: --lib --test discovery_oracle
+          - group: query
+            file: src/search/query_syntax.rs
+            tests: --lib
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Protoc and ripgrep
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler ripgrep
+
+      - name: Setup Rust toolchain (pinned by rust-toolchain.toml)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.98.1"
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-mutants
+        run: cargo install cargo-mutants --locked --version 27.1.0
+
+      # On pull requests that only touch this workflow or its lists, test
+      # the plumbing on a few mutants instead of the whole file.
+      - name: Run cargo-mutants
+        env:
+          FCS_REQUIRE_RG: "1"
+        run: |
+          extra=""
+          if [ "${{ github.event_name }}" = pull_request ]; then extra="--shard 0/20"; fi
+          cargo mutants --file "${{ matrix.file }}" --timeout 120 --no-shuffle $extra \
+            -- ${{ matrix.tests }} || true
+          test -f mutants.out/outcomes.json
+
+      - name: Compare with the accepted list
+        run: |
+          python3 scripts/mutants/compare.py mutants.out "benches/mutants/${{ matrix.group }}.txt" \
+            ${{ github.event_name == 'pull_request' && '--partial' || '' }} \
+            --summary "$GITHUB_STEP_SUMMARY"
