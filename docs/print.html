@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "searchindex-b079be19.js";
+            window.path_to_searchindex_js = "searchindex-9e985ff3.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-a766537b.js"></script>
@@ -5156,7 +5156,7 @@ case-insensitive query ranks files from the matching names alone; a
 case-sensitive one tests the symbols of those files only. Files whose
 symbols changed after the dictionary was built are tested symbol by symbol,
 and the dictionary is rebuilt once a sixteenth of the files (at least
-4,096) have changed. Reference queries look up the interned
+256) have changed. Reference queries look up the interned
 identifier in each candidate’s reference table and verify the position
 against the current content.</p>
 <h2 id="budgets"><a class="header" href="#budgets">Budgets</a></h2>
@@ -5642,6 +5642,14 @@ what was indexed, so it costs a walk and a stat per file, not a rebuild.
 A file that was read within 3 seconds of being modified is read again
 anyway: on file systems with coarse timestamps (FAT, HFS+, some network
 shares) it could have been rewritten in the same tick with the same size.
+Such a file is marked <em>racy</em>, and the watcher reads nearly every change
+that soon (about 200 ms after the write). So the watcher reads each racy
+file once more when its modification time is 3 seconds in the past: if
+the bytes (CRC-32), size and time are what was indexed, the mark goes,
+because any later write gets a later time. Before, the mark stayed until
+a restart, which then read every file changed while the server ran again:
+3,883 of 6,627 files after 6 minutes of changes to tokio + Django, none
+now. A file whose bytes differ keeps the mark; its change is on the way.
 A folder that the ignore files above it ignore (<code>sub/</code> in the root
 <code>.gitignore</code>) is left out when it is reconciled, as the initial walk
 leaves it out.</p>
@@ -5691,11 +5699,12 @@ since it was read has an event of its own on the way.</li>
 symbol names built after a build and saved with the index (see
 <a href="#verification-and-modes">Candidates</a>). Files installed after
 that are searched symbol by symbol, which costs more per file, until the
-dictionary is rebuilt: once a sixteenth of the files (at least 4,096) have
-changed, inside the install step that crosses that line. <strong>Known
-limitation:</strong> that step holds the write lock for the rebuild too, about
-2 s at 302,000 files, so searches arriving then wait that long, once per
-that many changed files.</p>
+dictionary is rebuilt: once a sixteenth of the files (at least 256) have
+changed. The rebuild runs after the install step, under the read lock:
+searches go on, and the watcher waits for it, about 2 s at 302,000 files,
+once per that many changed files. The floor was 4,096 until December 2026:
+on a 6,600-file tree more than half the files could change before a
+rebuild, and <code>/api/symbols</code> took 10 ms instead of 2.5 ms by then.</p>
 <p><strong>Imports.</strong> Every file’s imports are kept as written. After each step
 the files whose imports could resolve differently now are resolved again:
 those that imported a removed file, and those with an import naming a
@@ -5873,6 +5882,24 @@ leaving its files out of date until each changed again.</p>
 <p>After <code>save_after_updates</code> file changes the index is saved; it is also
 saved on shutdown when anything changed since the last save, so an edit
 made a second before Ctrl+C is on disk when the server starts again.</p>
+<p><strong>Memory between saves.</strong> A loaded index reads its posting lists from the
+index file; a file changed since is indexed again on the heap, and its old
+entries in the file are masked out. So the server’s own memory grows with
+the number of different files changed since the last save, and a save
+(or a restart) gives it back. Measured on tokio + Django (6,600 files, 10
+changes a second, <code>save_after_updates = 0</code>): changing the same 300 files
+over and over levelled off at 23 MB more after 2.5 minutes; changing 3,500
+different files added about 50 MB. With <code>save_after_updates = 1000</code> it
+stayed between 115 and 135 MB, against 83 MB after a restart. Searches
+do not slow down as the changes pile up: after 3,500 changed files, text
+search, symbol search and <code>/api/symbols</code> took the same time as before
+the first change, and <code>/api/status</code> 1.1 ms instead of 0.4 ms. Until
+December 2026 they took 1.5, 2.7, 4 and 20 times as long by then.</p>
+<p><strong>Removed files’ slots.</strong> A removed file keeps its id, with its path,
+until the server stops: a checkpoint saves it as an empty slot, and the
+save at shutdown drops it (see <a href="#index-file-format">Index format</a>).
+A server that runs for months over a tree where files keep being created
+and deleted holds one such slot per file removed since it started.</p>
 <h2 id="how-this-is-tested"><a class="header" href="#how-this-is-tested">How this is tested</a></h2>
 <p><code>tests/watch_harness.rs</code> runs the server’s own watch loop over a
 generated Python and TypeScript tree, changes it the way people and tools
@@ -7708,6 +7735,21 @@ after the faster build. tokio + Django: +4%, within noise.</li>
 </ul>
 <h3 id="fixed"><a class="header" href="#fixed">Fixed</a></h3>
 <ul>
+<li><strong>A server that runs for a long time no longer slows down as files
+change.</strong> Until the next save, text search, symbol search,
+<code>/api/symbols</code> and <code>/api/status</code> (MCP <code>index_status</code>) got slower with
+every file changed since the server started: after 3,500 changed files
+of tokio + Django they took 1.5, 2.7, 4 and 20 times as long. Now text
+and symbol searches take the same time as before the first change, and
+<code>/api/status</code> 1.1 ms instead of 0.4 ms (it was 8 ms). The symbol name
+dictionary is now rebuilt after 256 changed files on small trees (it
+waited for 4,096); large trees are unchanged (a sixteenth of the files).</li>
+<li><strong>A restart no longer reads again every file changed while the server
+ran.</strong> A file read within 3 seconds of being written is marked as not
+trustworthy by its size and time, and nearly every change the watcher
+reads is. The mark now goes once the watcher has read the file again a
+few seconds later and found the same bytes. After 6 minutes of changes
+to tokio + Django, a restart read 3,883 of 6,627 files again; now none.</li>
 <li><strong><code>/api/check</code> no longer reports files that changed while it ran.</strong>
 The check (and <code>fcs check --server</code>) could report a file as missing or
 extra just because it was renamed or deleted while the check ran. A difference is now reported only when the same file differs in

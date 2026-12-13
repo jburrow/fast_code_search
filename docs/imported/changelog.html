@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-b079be19.js";
+            window.path_to_searchindex_js = "../searchindex-9e985ff3.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-a766537b.js"></script>
@@ -215,6 +215,21 @@ after the faster build. tokio + Django: +4%, within noise.</li>
 </ul>
 <h3 id="fixed"><a class="header" href="#fixed">Fixed</a></h3>
 <ul>
+<li><strong>A server that runs for a long time no longer slows down as files
+change.</strong> Until the next save, text search, symbol search,
+<code>/api/symbols</code> and <code>/api/status</code> (MCP <code>index_status</code>) got slower with
+every file changed since the server started: after 3,500 changed files
+of tokio + Django they took 1.5, 2.7, 4 and 20 times as long. Now text
+and symbol searches take the same time as before the first change, and
+<code>/api/status</code> 1.1 ms instead of 0.4 ms (it was 8 ms). The symbol name
+dictionary is now rebuilt after 256 changed files on small trees (it
+waited for 4,096); large trees are unchanged (a sixteenth of the files).</li>
+<li><strong>A restart no longer reads again every file changed while the server
+ran.</strong> A file read within 3 seconds of being written is marked as not
+trustworthy by its size and time, and nearly every change the watcher
+reads is. The mark now goes once the watcher has read the file again a
+few seconds later and found the same bytes. After 6 minutes of changes
+to tokio + Django, a restart read 3,883 of 6,627 files again; now none.</li>
 <li><strong><code>/api/check</code> no longer reports files that changed while it ran.</strong>
 The check (and <code>fcs check --server</code>) could report a file as missing or
 extra just because it was renamed or deleted while the check ran. A difference is now reported only when the same file differs in
