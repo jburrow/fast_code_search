@@ -13,6 +13,13 @@ the upgrade; an index saved by this version cannot be read by 0.25.0.
 
 ### Changed
 
+- **Benchmark charts use linear axes.** The comparison with ripgrep and
+  ugrep on the benchmark trends page was drawn on log axes, which made a
+  15x gap look like a small step. Every chart there is now linear, and
+  the latest-run bar chart prints each bar's time above it (so the
+  engine's 18 µs answer for a rare identifier is still readable next to
+  ripgrep's 46 ms) and its tooltip says how many times faster or slower
+  than ripgrep each tool was.
 - **Faster index loading.** On restart, files in folders whose ignore files
   (`.gitignore`, `.ignore`, `.rgignore`, `.git/info/exclude`) have not
   changed since the last full scan are no longer matched against those

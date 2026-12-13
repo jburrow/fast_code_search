@@ -132,7 +132,7 @@
     },
     {
       id: 'compare', title: 'Against ripgrep and ugrep, same tree, same runner',
-      blurb: 'The same query string through ripgrep, ugrep and fcs on the pinned tokio + Django checkout, on the runner that produced the rest of this page: warm cache, median of seven runs, wall time from process start to exit, output written to a file. "fcs (client)" is the command-line client including process start and one HTTP round trip; "fcs (engine)" is the search itself as the server measures it, which is what the web UI or an editor sees. These axes are logarithmic because the tools differ by orders of magnitude.',
+      blurb: 'The same query string through ripgrep, ugrep and fcs on the pinned tokio + Django checkout, on the runner that produced the rest of this page: warm cache, median of seven runs, wall time from process start to exit, output written to a file. "fcs (client)" is the command-line client including process start and one HTTP round trip; "fcs (engine)" is the search itself as the server measures it, which is what the web UI or an editor sees. The axes are linear so a bar twice as tall took twice as long; where an fcs bar is too short to see, the number above it gives its time.',
       headline: true,
       dynamic: names => {
         const TOOL = { ripgrep: 'ripgrep', ugrep: 'ugrep', fcs_client: 'fcs (client)', fcs_engine: 'fcs (engine)' };
@@ -148,7 +148,7 @@
         };
         return slugs.map(slug => ({
           re: new RegExp('^compare\\/[^/]+\\/(ripgrep|ugrep|fcs_client|fcs_engine)\\/' + slug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$'),
-          title: slug.replace(/_/g, ' '), unit: 'time', log: true, series: t => TOOL[t] || t, color: t => ({ ripgrep: 0, ugrep: 4, fcs_client: 1, fcs_engine: 2 })[t],
+          title: slug.replace(/_/g, ' '), unit: 'time', series: t => TOOL[t] || t, color: t => ({ ripgrep: 0, ugrep: 4, fcs_client: 1, fcs_engine: 2 })[t],
           desc: DESC[slug] || '',
         }));
       },
@@ -253,7 +253,7 @@
     const max = Math.max(...series.flatMap(s => s.points.map(p => p.bench.value + (p.bench.range ? parseFloat(String(p.bench.range).replace(/[^\d.]/g, '')) || 0 : 0))));
     const unit = pickUnit(kind, max);
     const latest = series.map(s => { const p = s.points[s.points.length - 1]; return `<b>${fmt(p.bench.value, unit)}</b> <span>${series.length > 1 ? s.label : ''}</span>`; }).join(' · ');
-    card.innerHTML = `<h3>${chart.title}</h3><p class="desc">${chart.desc || ''}</p><p class="latest">Latest: ${latest}${note ? ` <span>${note}</span>` : ''}</p><div class="plot"><canvas></canvas></div><p class="axis-note">${unit[0]} per ${kind === 'bytes' ? 'process' : 'operation'}${chart.log ? ', log scale' : ''} · lower is better</p>`;
+    card.innerHTML = `<h3>${chart.title}</h3><p class="desc">${chart.desc || ''}</p><p class="latest">Latest: ${latest}${note ? ` <span>${note}</span>` : ''}</p><div class="plot"><canvas></canvas></div><p class="axis-note">${unit[0]} per ${kind === 'bytes' ? 'process' : 'operation'} · lower is better</p>`;
     container.appendChild(card);
 
     // x axis: the union of commits across the series, in date order
@@ -265,8 +265,8 @@
       const at = new Map(s.points.map(p => [p.run, p.bench]));
       const val = commits.map(r => at.has(r) ? at.get(r).value / unit[1] : null);
       const spread = commits.map(r => { const b = at.get(r); return b && b.range ? (parseFloat(String(b.range).replace(/[^\d.]/g, '')) || 0) / unit[1] : 0; });
-      if (!chart.log) datasets.push({ label: s.label + ' (upper)', data: val.map((v, k) => v == null ? null : v + spread[k]), borderWidth: 0, pointRadius: 0, fill: false, backgroundColor: rgba(color, bandAlpha), borderColor: 'transparent', _band: true, order: 2 });
-      if (!chart.log) datasets.push({ label: s.label + ' (lower)', data: val.map((v, k) => v == null ? null : Math.max(0, v - spread[k])), borderWidth: 0, pointRadius: 0, fill: '-1', backgroundColor: rgba(color, bandAlpha), borderColor: 'transparent', _band: true, order: 2 });
+      datasets.push({ label: s.label + ' (upper)', data: val.map((v, k) => v == null ? null : v + spread[k]), borderWidth: 0, pointRadius: 0, fill: false, backgroundColor: rgba(color, bandAlpha), borderColor: 'transparent', _band: true, order: 2 });
+      datasets.push({ label: s.label + ' (lower)', data: val.map((v, k) => v == null ? null : Math.max(0, v - spread[k])), borderWidth: 0, pointRadius: 0, fill: '-1', backgroundColor: rgba(color, bandAlpha), borderColor: 'transparent', _band: true, order: 2 });
       datasets.push({ label: s.label, data: val, borderColor: color, backgroundColor: color, borderWidth: 2, pointRadius: commits.length > 80 ? 1.5 : 2.5, pointHoverRadius: 5, tension: .15, spanGaps: true, order: 1, _bench: at });
     });
     new Chart(card.querySelector('canvas'), {
@@ -277,9 +277,7 @@
         interaction: { mode: 'nearest', intersect: false, axis: 'x' },
         scales: {
           x: { ticks: { maxTicksLimit: 8, font: { family: 'JetBrains Mono, monospace', size: 11 } }, grid: { display: false } },
-          y: chart.log
-            ? { type: 'logarithmic', title: { display: true, text: unit[0] + ' per query, log scale' }, grid: { color: gridColor }, ticks: { callback: v => (String(v).match(/^[125]0*$|^0\.0*[125]$/) ? v.toLocaleString() : null) } }
-            : { beginAtZero: true, title: { display: true, text: unit[0] + (kind === 'bytes' ? '' : ' per operation') }, grid: { color: gridColor }, ticks: { callback: v => v.toLocaleString() } },
+          y: { beginAtZero: true, title: { display: true, text: unit[0] + (kind === 'bytes' ? '' : ' per operation') }, grid: { color: gridColor }, ticks: { callback: v => v.toLocaleString() } },
         },
         plugins: {
           legend: { display: series.length > 1, labels: { filter: it => !datasets[it.datasetIndex]._band, boxWidth: 10, usePointStyle: true } },
@@ -319,7 +317,7 @@
   // publishes next to this page (machine, tool versions, every query).
   function headline(container) {
     const card = document.createElement('div'); card.className = 'card wide';
-    card.innerHTML = '<h3>Latest run, every query</h3><p class="desc">Loading results/latest.json…</p><div class="plot"><canvas></canvas></div><p class="axis-note">ms per query, log scale · lower is better</p>';
+    card.innerHTML = '<h3>Latest run, every query</h3><p class="desc">Loading results/latest.json…</p><div class="plot"><canvas></canvas></div><p class="axis-note">ms per query, linear scale, value above each bar · lower is better</p>';
     container.appendChild(card);
     fetch('results/latest.json', { cache: 'no-store' }).then(r => { if (!r.ok) throw new Error(r.status); return r.json(); }).then(d => {
       const c = d.comparison; if (!c) throw new Error('no comparison');
@@ -330,16 +328,29 @@
       const rgVsEngine = ratio(c.queries.filter(q => q.ripgrep_ms && q.fcs_engine_ms).map(q => q.ripgrep_ms / q.fcs_engine_ms));
       const rgVsClient = ratio(c.queries.filter(q => q.ripgrep_ms && q.fcs_client_ms).map(q => q.ripgrep_ms / q.fcs_client_ms));
       card.querySelector('.desc').innerHTML = `Commit <a href="${d.run_url}"><code>${(d.commit || '').slice(0, 7)}</code></a>, ${(d.generated_at || '').slice(0, 10)}: ${c.tree_files.toLocaleString()} files, ${m.cpu_model || 'unknown CPU'}, ${m.logical_cpus || '?'} logical CPUs; ${c.tools.ripgrep || ''}${c.tools.ugrep ? '; ' + c.tools.ugrep.split(' ').slice(0, 2).join(' ') : ''}. Median of ${c.runs} runs per bar. Across these queries the engine answers about <b>${Math.round(rgVsEngine)}×</b> faster than ripgrep; the command-line client, paying process start and an HTTP round trip, about <b>${Math.round(rgVsClient)}×</b>.`;
+      // Linear axis, so the engine's sub-millisecond bars can be a few pixels
+      // tall: print every bar's value above it so none has to be read off the axis.
+      const msLabel = v => v >= 10 ? v.toFixed(0) : v >= 1 ? v.toFixed(1) : v >= 0.1 ? v.toFixed(2) : (v * 1000).toFixed(0) + 'µs';
+      const barValues = {
+        id: 'barValues',
+        afterDatasetsDraw(ch) {
+          const ctx = ch.ctx; ctx.save();
+          ctx.font = '10px ' + Chart.defaults.font.family; ctx.fillStyle = textColor; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+          ch.data.datasets.forEach((ds, i) => { const meta = ch.getDatasetMeta(i); if (meta.hidden) return; meta.data.forEach((bar, j) => { const v = ds.data[j]; if (v != null) ctx.fillText(msLabel(v), bar.x, bar.y - 2); }); });
+          ctx.restore();
+        },
+      };
       new Chart(card.querySelector('canvas'), {
         type: 'bar',
+        plugins: [barValues],
         data: { labels: c.queries.map(q => q.label), datasets: tools.map(([k, label, color]) => ({ label, data: c.queries.map(q => q[k]), backgroundColor: rgba(color, .85), borderColor: color, borderWidth: 1 })) },
         options: {
           animation: false, responsive: true, maintainAspectRatio: false,
           scales: {
             x: { grid: { display: false } },
-            y: { type: 'logarithmic', title: { display: true, text: 'ms per query, log scale' }, grid: { color: gridColor }, ticks: { callback: v => (String(v).match(/^[125]0*$|^0\.0*[125]$/) ? v.toLocaleString() + ' ms' : null) } },
+            y: { beginAtZero: true, grace: '8%', title: { display: true, text: 'ms per query' }, grid: { color: gridColor }, ticks: { callback: v => v.toLocaleString() + ' ms' } },
           },
-          plugins: { legend: { labels: { boxWidth: 10, usePointStyle: true } }, tooltip: { callbacks: { label: it => `${it.dataset.label}: ${it.raw < 0.1 ? (it.raw * 1000).toFixed(0) + ' µs' : it.raw.toFixed(1) + ' ms'} (${c.queries[it.dataIndex].query})` } } },
+          plugins: { legend: { labels: { boxWidth: 10, usePointStyle: true } }, tooltip: { callbacks: { label: it => { const q = c.queries[it.dataIndex]; const r = q.ripgrep_ms && it.raw ? q.ripgrep_ms / it.raw : null; const n = f => f.toLocaleString(undefined, { maximumFractionDigits: f >= 10 ? 0 : 1 }); const x = it.dataset.label === 'ripgrep' || r == null ? '' : r >= 1 ? `, ${n(r)}× faster than ripgrep` : `, ${n(1 / r)}× slower than ripgrep`; return `${it.dataset.label}: ${it.raw < 0.1 ? (it.raw * 1000).toFixed(0) + ' µs' : it.raw.toFixed(1) + ' ms'}${x} (${q.query})`; } } } },
         },
       });
     }).catch(() => { card.querySelector('.desc').textContent = 'The latest run has not published a comparison yet.'; });
