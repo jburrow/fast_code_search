@@ -977,6 +977,13 @@ pub struct TrigramIndex {
     shards_in_base: AtomicBool,
 }
 
+/// A trigram's three bytes as one 24-bit number.
+#[inline]
+fn trigram_key(t: &Trigram) -> usize {
+    let [a, b, c] = t.0;
+    (usize::from(a) << 16) | (usize::from(b) << 8) | usize::from(c)
+}
+
 /// The mapped posting lists and what no longer holds of them.
 #[derive(Clone)]
 struct Base {
@@ -987,9 +994,26 @@ struct Base {
     /// Documents removed or re-indexed since the file was written: their
     /// entries in the mapped lists are stale.
     void: RoaringBitmap,
+    /// One bit per possible trigram (2^24, 2 MB), set for the base's:
+    /// built on first use, shared by the clones `void` makes.
+    trigram_bits: Arc<std::sync::OnceLock<Box<[u64]>>>,
 }
 
 impl Base {
+    /// Whether the base has a list for `trigram`.
+    fn has_trigram(&self, trigram: &Trigram) -> bool {
+        let bits = self.trigram_bits.get_or_init(|| {
+            let mut bits = vec![0u64; (1 << 24) / 64].into_boxed_slice();
+            for e in self.postings.entries() {
+                let k = trigram_key(&e.trigram);
+                bits[k >> 6] |= 1 << (k & 63);
+            }
+            bits
+        });
+        let k = trigram_key(trigram);
+        bits[k >> 6] & (1 << (k & 63)) != 0
+    }
+
     /// `entry`'s documents, without the void ones.
     fn decode(&self, entry: &DirEntry) -> RoaringBitmap {
         let mut docs = self.postings.decode(entry);
@@ -1066,6 +1090,7 @@ impl TrigramIndex {
             postings: Arc::new(postings),
             ids,
             void: RoaringBitmap::new(),
+            trigram_bits: Default::default(),
         }));
     }
 
@@ -1558,43 +1583,85 @@ impl TrigramIndex {
         Self::intersect_mapped(base_ref, &mut lookups)
     }
 
+    /// The documents in every list of `lookups`. Each document is read
+    /// from one side: the mapped base (when it is not void there) or the
+    /// heap (a document added since the file was written is voided in the
+    /// base as it is added; after a [`Self::rebase`] the heap lists are in
+    /// the base too, with the same documents). So the answer is the base
+    /// lists' intersection without the void documents, united with the heap
+    /// lists' intersection, and the void set is taken out once rather than
+    /// from every list: it grows with every change since the file was
+    /// written, and taking it out of every list made searches slower the
+    /// longer a server ran between saves.
     fn intersect_mapped(
         base_ref: &Base,
         lookups: &mut [(u64, Option<&DirEntry>, Option<&PostingEntry>)],
     ) -> RoaringBitmap {
         lookups.sort_unstable_by_key(|&(est, _, _)| est);
 
-        let mut iter = lookups.iter().copied();
-        let (_, m0, h0) = iter.next().unwrap();
-        let mut result = match (m0.map(|e| base_ref.decode(e)), h0) {
-            (None, Some(docs)) => docs.to_bitmap(),
-            (Some(mut docs), heap) => {
-                if let Some(heap) = heap {
-                    heap.union_into(&mut docs);
-                }
-                docs
-            }
-            (None, None) => unreachable!(),
-        };
-        if result.is_empty() {
-            return result;
-        }
-        for (_, mapped, heap) in iter {
-            match (mapped.map(|e| base_ref.decode(e)), heap) {
-                (None, Some(docs)) => docs.intersect_into(&mut result),
-                (Some(mut docs), heap) => {
-                    if let Some(heap) = heap {
-                        heap.union_into(&mut docs);
+        // `None`: no list read yet on that side; a side that comes up
+        // empty (or misses a trigram) stops being read.
+        let mut mapped_acc: Option<RoaringBitmap> = None;
+        let mut mapped_done = false;
+        let mut heap_acc: Option<RoaringBitmap> = None;
+        let mut heap_done = false;
+        for &(_, mapped, heap) in lookups.iter() {
+            if !mapped_done {
+                match mapped {
+                    None => mapped_done = true,
+                    Some(e) => {
+                        let docs = base_ref.postings.decode(e);
+                        let acc = match mapped_acc.take() {
+                            None => docs,
+                            Some(mut acc) => {
+                                acc &= &docs;
+                                acc
+                            }
+                        };
+                        if acc.is_empty() {
+                            mapped_done = true;
+                        } else {
+                            mapped_acc = Some(acc);
+                        }
                     }
-                    result &= &docs;
                 }
-                (None, None) => unreachable!(),
+                if mapped_done {
+                    mapped_acc = None;
+                }
             }
-            if result.is_empty() {
-                return result;
+            if !heap_done {
+                match heap {
+                    None => heap_done = true,
+                    Some(docs) => {
+                        let acc = match heap_acc.take() {
+                            None => docs.to_bitmap(),
+                            Some(mut acc) => {
+                                docs.intersect_into(&mut acc);
+                                acc
+                            }
+                        };
+                        if acc.is_empty() {
+                            heap_done = true;
+                        } else {
+                            heap_acc = Some(acc);
+                        }
+                    }
+                }
+                if heap_done {
+                    heap_acc = None;
+                }
+            }
+            if mapped_done && heap_done {
+                return RoaringBitmap::new();
             }
         }
-
+        let mut result = mapped_acc.unwrap_or_default();
+        if !result.is_empty() && !base_ref.void.is_empty() {
+            result -= &base_ref.void;
+        }
+        if let Some(heap) = heap_acc {
+            result |= heap;
+        }
         result
     }
 
@@ -1648,16 +1715,23 @@ impl TrigramIndex {
     }
 
     /// Get total number of trigrams in the index
+    ///
+    /// With a mapped base, the heap's trigrams that the base lacks are
+    /// counted by a bit test each (`Base::has_trigram`), not a search of
+    /// the base's directory: `/api/status` and MCP `index_status` read this
+    /// count, and the heap grows with every change until the next save.
     pub fn num_trigrams(&self) -> usize {
         match self.base() {
             None => self.shards.iter().map(|m| m.len()).sum(),
+            // Every heap list is in the base (see `rebase`).
+            Some(base) if self.shards_in_base.load(Ordering::Acquire) => base.postings.len(),
             Some(base) => {
                 base.postings.len()
                     + self
                         .shards
                         .iter()
                         .flat_map(|m| m.keys())
-                        .filter(|t| base.postings.find(**t).is_none())
+                        .filter(|t| !base.has_trigram(t))
                         .count()
             }
         }
@@ -1838,6 +1912,42 @@ impl TrigramIndex {
     #[cfg(test)]
     pub(crate) fn posting(&self, trigram: &Trigram) -> Option<Cow<'_, RoaringBitmap>> {
         self.list(self.base().as_deref(), trigram)
+    }
+
+    /// [`Self::search`] the simple way, for tests: every trigram's list as
+    /// queries see it (the void taken out of each), intersected.
+    #[cfg(test)]
+    pub(crate) fn search_reference(&self, query: &str) -> RoaringBitmap {
+        let base = self.base();
+        let mut out: Option<RoaringBitmap> = None;
+        for t in extract_unique_trigrams_vec(query) {
+            let Some(docs) = self.list(base.as_deref(), &t) else {
+                return RoaringBitmap::new();
+            };
+            match &mut out {
+                None => out = Some(docs.into_owned()),
+                Some(acc) => *acc &= &*docs,
+            }
+        }
+        out.unwrap_or_default()
+    }
+
+    /// [`Self::num_trigrams`] the simple way, for tests: a search of the
+    /// base's directory per heap list.
+    #[cfg(test)]
+    pub(crate) fn num_trigrams_reference(&self) -> usize {
+        match self.base() {
+            None => self.shards.iter().map(|m| m.len()).sum(),
+            Some(base) => {
+                base.postings.len()
+                    + self
+                        .shards
+                        .iter()
+                        .flat_map(|m| m.keys())
+                        .filter(|t| base.postings.find(**t).is_none())
+                        .count()
+            }
+        }
     }
 
     /// One posting list, to corrupt on purpose in tests of the self-check.

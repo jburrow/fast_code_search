@@ -26,6 +26,14 @@ what was indexed, so it costs a walk and a stat per file, not a rebuild.
 A file that was read within 3 seconds of being modified is read again
 anyway: on file systems with coarse timestamps (FAT, HFS+, some network
 shares) it could have been rewritten in the same tick with the same size.
+Such a file is marked *racy*, and the watcher reads nearly every change
+that soon (about 200 ms after the write). So the watcher reads each racy
+file once more when its modification time is 3 seconds in the past: if
+the bytes (CRC-32), size and time are what was indexed, the mark goes,
+because any later write gets a later time. Before, the mark stayed until
+a restart, which then read every file changed while the server ran again:
+3,883 of 6,627 files after 6 minutes of changes to tokio + Django, none
+now. A file whose bytes differ keeps the mark; its change is on the way.
 A folder that the ignore files above it ignore (`sub/` in the root
 `.gitignore`) is left out when it is reconciled, as the initial walk
 leaves it out.
@@ -80,11 +88,12 @@ lock, so searches keep being answered while a batch is read from disk:
 symbol names built after a build and saved with the index (see
 [Candidates](candidates.md#verification-and-modes)). Files installed after
 that are searched symbol by symbol, which costs more per file, until the
-dictionary is rebuilt: once a sixteenth of the files (at least 4,096) have
-changed, inside the install step that crosses that line. **Known
-limitation:** that step holds the write lock for the rebuild too, about
-2 s at 302,000 files, so searches arriving then wait that long, once per
-that many changed files.
+dictionary is rebuilt: once a sixteenth of the files (at least 256) have
+changed. The rebuild runs after the install step, under the read lock:
+searches go on, and the watcher waits for it, about 2 s at 302,000 files,
+once per that many changed files. The floor was 4,096 until December 2026:
+on a 6,600-file tree more than half the files could change before a
+rebuild, and `/api/symbols` took 10 ms instead of 2.5 ms by then.
 
 **Imports.** Every file's imports are kept as written. After each step
 the files whose imports could resolve differently now are resolved again:
@@ -265,6 +274,26 @@ leaving its files out of date until each changed again.
 After `save_after_updates` file changes the index is saved; it is also
 saved on shutdown when anything changed since the last save, so an edit
 made a second before Ctrl+C is on disk when the server starts again.
+
+**Memory between saves.** A loaded index reads its posting lists from the
+index file; a file changed since is indexed again on the heap, and its old
+entries in the file are masked out. So the server's own memory grows with
+the number of different files changed since the last save, and a save
+(or a restart) gives it back. Measured on tokio + Django (6,600 files, 10
+changes a second, `save_after_updates = 0`): changing the same 300 files
+over and over levelled off at 23 MB more after 2.5 minutes; changing 3,500
+different files added about 50 MB. With `save_after_updates = 1000` it
+stayed between 115 and 135 MB, against 83 MB after a restart. Searches
+do not slow down as the changes pile up: after 3,500 changed files, text
+search, symbol search and `/api/symbols` took the same time as before
+the first change, and `/api/status` 1.1 ms instead of 0.4 ms. Until
+December 2026 they took 1.5, 2.7, 4 and 20 times as long by then.
+
+**Removed files' slots.** A removed file keeps its id, with its path,
+until the server stops: a checkpoint saves it as an empty slot, and the
+save at shutdown drops it (see [Index format](../reference/index-format.md)).
+A server that runs for months over a tree where files keep being created
+and deleted holds one such slot per file removed since it started.
 
 ## How this is tested
 

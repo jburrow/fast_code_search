@@ -8,7 +8,7 @@
 //! kind, file); only the page returned reads files, to place each name in
 //! its line in characters and UTF-16 units. The total is exact.
 
-use super::text::contains_case_insensitive;
+use super::text::{contains_case_insensitive, AsciiCiNeedle};
 use super::SearchEngine;
 use crate::search::fold::fold_str;
 use crate::search::ranking::RankingWeights;
@@ -149,8 +149,29 @@ impl SearchEngine {
         let query_lower = fold_str(query).into_owned();
         // Fuzzy matching ignores case: `srcheng` should find `SearchEngine`.
         let fuzzy = q.fuzzy && !q.case_sensitive;
+        // Built once: names are checked one by one, in every file the
+        // dictionary does not cover yet (files changed since it was built).
+        let ascii_needle = (!q.case_sensitive && query_lower.is_ascii())
+            .then(|| AsciiCiNeedle::new(query_lower.as_bytes()));
         let matches = |name: &str| -> Option<f64> {
             let w = &RankingWeights::DEFAULT;
+            // An ASCII name folds to its ASCII lowercase: compare without
+            // folding it.
+            if let (Some(needle), true) = (&ascii_needle, name.is_ascii()) {
+                let (n, ql) = (name.as_bytes(), query_lower.as_bytes());
+                if n.eq_ignore_ascii_case(ql) {
+                    return Some(w.symbol_exact_name);
+                }
+                if n.len() > ql.len() && n[..ql.len()].eq_ignore_ascii_case(ql) {
+                    return Some(w.symbol_prefix_name);
+                }
+                if needle.contains_bytes(n) {
+                    return Some(1.0);
+                }
+                if !fuzzy {
+                    return None;
+                }
+            }
             let lower = fold_str(name);
             if q.case_sensitive {
                 if name == query {

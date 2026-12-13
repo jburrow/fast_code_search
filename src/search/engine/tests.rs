@@ -407,6 +407,115 @@ fn test_load_paths_share_one_implementation() {
     assert_eq!(ids(&legacy), ids(&reconciled));
 }
 
+/// A loaded index that has changed since (files re-indexed, removed and
+/// added, so posting lists come from both the mapped file and the heap,
+/// with void documents) finds what a fresh build of the same tree finds.
+/// Its trigram candidates equal the simple per-list computation, and so
+/// does its trigram count.
+#[test]
+fn loaded_index_with_changes_searches_like_a_fresh_build() {
+    use crate::config::IndexerConfig;
+    use crate::search::FileChange;
+
+    let temp_dir = TempDir::new().unwrap();
+    let root = temp_dir.path().canonicalize().unwrap().join("tree");
+    fs::create_dir_all(&root).unwrap();
+    let words = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot"];
+    let body = |i: usize, salt: &str| {
+        format!(
+            "def f{i}():\n    return \"{} {} {salt}{i}\"\n# common line\n",
+            words[i % 6],
+            words[(i * 7) % 6]
+        )
+    };
+    let mut paths = Vec::new();
+    for i in 0..60 {
+        let p = root.join(format!("m{i}.py"));
+        fs::write(&p, body(i, "old")).unwrap();
+        paths.push(p);
+    }
+    age_files(&root);
+    let config = IndexerConfig {
+        paths: vec![root.to_string_lossy().to_string()],
+        ..Default::default()
+    };
+    let mut built = SearchEngine::new();
+    for p in &paths {
+        built.index_file(p).unwrap();
+    }
+    built.finalize();
+    let index_path = temp_dir.path().join("index.bin");
+    built.save_index(&index_path, &config).unwrap();
+    let mut engine = SearchEngine::new();
+    engine.load_index(&index_path).unwrap();
+    // Windows loads the posting lists onto the heap (no mapped base).
+    assert_eq!(engine.trigram_index.has_base(), cfg!(not(windows)));
+
+    // Re-index a third, remove some, add new ones.
+    let mut changes = Vec::new();
+    for (i, p) in paths.iter().enumerate() {
+        if i % 3 == 0 {
+            fs::write(p, body(i + 1, "new")).unwrap();
+            changes.push(FileChange::Modified(p.clone()));
+        } else if i % 11 == 0 {
+            fs::remove_file(p).unwrap();
+            changes.push(FileChange::Deleted(p.clone()));
+        }
+    }
+    for i in 60..75 {
+        let p = root.join(format!("m{i}.py"));
+        fs::write(&p, body(i, "new")).unwrap();
+        changes.push(FileChange::Modified(p));
+    }
+    crate::search::apply_changes(&mut engine, &changes, &config);
+
+    let mut fresh = SearchEngine::new();
+    for e in fs::read_dir(&root).unwrap().flatten() {
+        fresh.index_file(e.path()).unwrap();
+    }
+    fresh.finalize();
+
+    let hits = |e: &SearchEngine, q: &str| {
+        let mut v: Vec<(String, usize)> = e
+            .search(q, 10_000)
+            .into_iter()
+            .map(|m| (m.file_path, m.line_number))
+            .collect();
+        v.sort();
+        v
+    };
+    for q in [
+        "alpha",
+        "bravo",
+        "charlie",
+        "delta",
+        "echo",
+        "foxtrot",
+        "old1",
+        "new4",
+        "new6",
+        "common line",
+        "return",
+        "def f",
+        "alpha old",
+        "charlie new",
+        "f61",
+        "zzz",
+    ] {
+        assert_eq!(hits(&engine, q), hits(&fresh, q), "query {q:?}");
+        let folded = q.to_lowercase();
+        assert_eq!(
+            engine.trigram_index.search(&folded),
+            engine.trigram_index.search_reference(&folded),
+            "candidates for {q:?}"
+        );
+    }
+    assert_eq!(
+        engine.trigram_index.num_trigrams(),
+        engine.trigram_index.num_trigrams_reference()
+    );
+}
+
 #[test]
 fn test_can_load_index() {
     let temp_dir = TempDir::new().unwrap();
@@ -4662,6 +4771,83 @@ fn test_racy_file_is_read_again_by_reconcile_and_restart() {
         "the reconcile read it again"
     );
     assert!(engine.search("alpha_one", 10).is_empty());
+}
+
+/// A racy file is read again once its time is far enough in the past: if
+/// it still holds what was indexed, it is no longer racy and a restart
+/// trusts its size and time; if its bytes changed (same size and time),
+/// it stays racy. Each racy read is checked once.
+#[test]
+fn test_racy_file_is_cleared_once_read_again_unchanged() {
+    use crate::config::IndexerConfig;
+    use crate::index::persistence::PersistedIndex;
+    use crate::search::FileChange;
+
+    let temp_dir = TempDir::new().unwrap();
+    let root = temp_dir.path().canonicalize().unwrap().join("tree");
+    fs::create_dir_all(&root).unwrap();
+    let same = root.join("same.py");
+    let changed = root.join("changed.py");
+    fs::write(&same, "alpha_one\n").unwrap();
+    fs::write(&changed, "alpha_two\n").unwrap();
+    let config = IndexerConfig {
+        paths: vec![root.to_string_lossy().to_string()],
+        ..Default::default()
+    };
+    let mut engine = SearchEngine::new();
+    engine.add_root_path(&root);
+    for f in [&same, &changed] {
+        crate::search::apply_change(&mut engine, &FileChange::Modified(f.clone()), &config);
+    }
+    let same_id = engine.find_file_id_exact(&same).unwrap();
+    let changed_id = engine.find_file_id_exact(&changed).unwrap();
+    assert!(engine.is_racy(same_id) && engine.is_racy(changed_id));
+
+    // Not due while the change is recent.
+    let now_ns = crate::search::unix_now_ms() * 1_000_000;
+    assert!(engine.racy_due(now_ns, 100).is_empty());
+
+    // Same size and time, other bytes.
+    let modified = fs::metadata(&changed).unwrap().modified().unwrap();
+    fs::write(&changed, "bravo_two\n").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&changed)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+
+    let later = now_ns + 10_000_000_000;
+    let due = engine.racy_due(later, 100);
+    assert_eq!(due.len(), 2);
+    let results = crate::search::engine::check_racy(due);
+    assert_eq!(engine.finish_racy_checks(&results), 1);
+    assert!(!engine.is_racy(same_id), "unchanged: no longer racy");
+    assert!(engine.is_racy(changed_id), "other bytes: still racy");
+    assert!(
+        engine.racy_due(later, 100).is_empty(),
+        "each racy read is checked once"
+    );
+
+    let index_path = temp_dir.path().join("index.bin");
+    engine.save_index(&index_path, &config).unwrap();
+    let persisted = PersistedIndex::load(&index_path).unwrap();
+    let mtime_of = |p: &std::path::Path| {
+        persisted
+            .files
+            .iter()
+            .find(|f| f.path == p)
+            .map(|f| f.mtime)
+            .unwrap()
+    };
+    assert_ne!(mtime_of(&same), 0, "a restart trusts it");
+    assert_eq!(mtime_of(&changed), 0, "a restart reads it again");
+
+    // Indexed again: racy again, and due for its own check.
+    fs::write(&same, "alpha_three\n").unwrap();
+    crate::search::apply_change(&mut engine, &FileChange::Modified(same.clone()), &config);
+    assert!(engine.is_racy(same_id));
+    assert_eq!(engine.racy_due(later + 10_000_000_000, 100).len(), 1);
 }
 
 /// Remapping trigram postings drops ids with no new id and translates the
