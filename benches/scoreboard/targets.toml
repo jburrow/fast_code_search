@@ -3,22 +3,26 @@
 # target fails (the nightly "Scale scoreboard" workflow).
 #
 # The zero targets hold for every run, at any size. The others (times,
-# memory) were set from two full runs on 200,000 files of the realistic
+# memory) apply only to runs with `files` below. They were set from the
+# two runs of nightly "Scale scoreboard" run 49058265501 (attempts 1 and
+# 2, commit d531108, 2026-12-13) on 200,000 files of the realistic
 # generated tree (generator `real-shaped-1`, examples/support/load_tree.rs)
-# on a 4 vCPU, 16 GB Linux VM (2026-10-25), at 1.3x the worse of the two
-# (memory: 1.15x), and apply only to runs with `files` below. They are
-# today's numbers, not goals: indexing throughput is the bottleneck on this
-# tree, and they are tightened as the fixes land (plan items B1, B2, C1).
-# The measurements are on the book's "Scale scoreboard" page; change a
-# target only with a new measurement there.
+# on a GitHub 4 vCPU Linux runner: 1.3x the worse of the two (memory:
+# 1.15x), rounded up to 10 ms, 10 MB or the next whole second. The
+# October targets (two runs on 2026-10-25) had become 3-4x slack after the
+# speed-ups and could no longer fail.
+# They are today's numbers, not goals. The measurements are on the book's
+# "Scale scoreboard" page; change a target only with a new measurement
+# there.
 #
 # The memory targets (`peak_anon_mb`) count the server's own memory: its
-# resident anonymous pages (heap, stacks). Since v0.20.0 the loaded index
-# reads posting lists from the mapped index file, and those page-cache
-# pages show in RSS but belong to the kernel's file cache, which the
-# kernel drops under pressure. The run still reports `peak_rss_mb`. The
-# values below were measured when all memory was heap, so they bound the
-# server's own memory as they did before.
+# resident anonymous pages (heap, stacks), not the mapped index file's
+# page cache, which shows in RSS but belongs to the kernel. The run still
+# reports `peak_rss_mb`.
+#
+# `symbol_p99_ms` is symbol and reference searches, which the searchers
+# mix in since PR #290. Like `p99_ms`, it is checked only on 100 searches
+# or more.
 
 files = 200000
 
@@ -31,64 +35,74 @@ not_settled = 0
 check_problems = 0
 stall_captures = 0
 
-# Measured: ready 564 / 618 s, p99 2.30 / 2.48 s, max 3.78 / 4.17 s,
-# 1,185 / 1,177 MB.
+# Measured: ready 93.4 / 128.0 s, p99 434 / 633 ms, max 547 ms / 1.20 s,
+# symbol p99 277 / 481 ms, own memory 930 / 911 MB.
 [cold-build]
-ready_secs = 800
-p99_ms = 3200
-max_ms = 5400
-peak_anon_mb = 1360
+ready_secs = 167
+p99_ms = 830
+max_ms = 1560
+symbol_p99_ms = 630
+peak_anon_mb = 1070
 
-# Measured: listening 0.05 / 0.05 s, ready 4.3 / 4.6 s, p99 1.95 / 1.78 s,
-# max 2.40 / 2.16 s, 1,268 / 1,267 MB.
+# Measured: listening 0.1 / 0.1 s, ready 0.5 / 0.5 s, p99 570 / 724 ms,
+# max 585 / 793 ms, symbol p99 419 / 721 ms, own memory 812 / 589 MB.
 [warm-restart]
 listen_secs = 1
-ready_secs = 6
-p99_ms = 2500
-max_ms = 3100
-peak_anon_mb = 1460
+ready_secs = 1
+p99_ms = 950
+max_ms = 1060
+symbol_p99_ms = 940
+peak_anon_mb = 940
 
-# 40,000 files rewritten at once. Measured: fresh 149 / 169 s,
-# p99 4.19 / 4.46 s, max 5.72 / 4.60 s, 1,268 / 1,268 MB.
+# 40,000 files rewritten at once. Measured: fresh 31.6 / 36.2 s,
+# p99 807 ms / 1.74 s, max 968 ms / 2.18 s, symbol p99 464 / 896 ms,
+# own memory 1,111 / 1,005 MB.
 [branch-switch]
-fresh_secs = 220
-p99_ms = 5800
-max_ms = 7400
-peak_anon_mb = 1460
+fresh_secs = 48
+p99_ms = 2270
+max_ms = 2840
+symbol_p99_ms = 1170
+peak_anon_mb = 1280
 
-# 200 files a second for ten minutes. Measured: fresh 26.9 / 30.7 s,
-# p99 4.38 / 4.43 s, max 5.26 / 4.87 s, 1,494 / 1,556 MB.
+# 200 files a second for ten minutes. Measured: fresh 1.3 / 1.4 s,
+# p99 718 / 883 ms, max 1.07 / 1.25 s, symbol p99 455 / 585 ms,
+# own memory 963 / 912 MB.
 [stream]
-fresh_secs = 40
-p99_ms = 5800
-max_ms = 6800
-peak_anon_mb = 1790
+fresh_secs = 2
+p99_ms = 1150
+max_ms = 1630
+symbol_p99_ms = 770
+peak_anon_mb = 1110
 
 # Eight searchers and a regex that reads every file, on four CPUs: slow
-# searches are expected here. Measured: fresh 21.2 / 14.5 s,
-# p99 11.5 / 8.7 s, max 15.2 / 13.2 s, 1,455 / 1,454 MB.
+# searches are expected here. Measured: fresh 0.9 / 1.6 s,
+# p99 2.64 / 2.78 s, max 4.22 / 4.07 s, symbol p99 1.34 / 1.52 s,
+# own memory 1,039 / 1,016 MB.
 [slow-mix]
-fresh_secs = 28
-p99_ms = 14900
-max_ms = 19800
-peak_anon_mb = 1670
+fresh_secs = 3
+p99_ms = 3620
+max_ms = 5490
+symbol_p99_ms = 1980
+peak_anon_mb = 1200
 
-# Saves every 5,000 applied changes. Measured: fresh 157 / 163 s,
-# p99 4.50 / 4.38 s, max 5.97 / 5.44 s, 1,986 / 2,037 MB.
+# Saves every 5,000 applied changes. Measured: fresh 1.7 / 6.0 s,
+# p99 824 ms / 1.17 s, max 1.07 / 1.65 s, symbol p99 457 / 585 ms,
+# own memory 1,015 / 1,019 MB.
 [save-under-load]
-fresh_secs = 210
-p99_ms = 5900
-max_ms = 7800
-peak_anon_mb = 2340
+fresh_secs = 8
+p99_ms = 1530
+max_ms = 2150
+symbol_p99_ms = 770
+peak_anon_mb = 1180
 
 # 100,000 files rewritten at once: the event queue fills and the tree is
-# rescanned. Measured: fresh 530 / 496 s, p99 4.77 / 4.65 s,
-# max 5.91 / 6.54 s, 2,818 / 2,582 MB. Both runs also wrote a `backlog`
-# capture (changes pending over 300 s without draining), which the zero
-# `stall_captures` target fails: the watcher applies about 200 files a
-# second here, too slow for this change. Tracked as a bug, not excused.
+# rescanned (one rescan in each run). Measured: fresh 125.8 / 131.6 s,
+# p99 1.06 / 1.27 s, max 2.07 / 1.52 s, symbol p99 568 / 819 ms,
+# own memory 1,984 / 2,206 MB. Neither run wrote a `backlog` capture
+# (issue #205, closed).
 [overflow]
-fresh_secs = 690
-p99_ms = 6200
-max_ms = 8500
-peak_anon_mb = 3240
+fresh_secs = 172
+p99_ms = 1660
+max_ms = 2700
+symbol_p99_ms = 1070
+peak_anon_mb = 2540

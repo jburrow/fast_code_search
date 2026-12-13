@@ -523,7 +523,11 @@ fn client_loop(run: Arc<Run>, seed: u64) {
                 match walk(&http, base, q, "text", 200) {
                     Ok((_, None)) => Ok(200),
                     // The index changed between pages: report apart.
-                    Ok((_, Some(p))) if index_updated_at(&http, base) != before => {
+                    // A walk with no reading on either side cannot tell, so
+                    // it counts as moved too (reported, not failed).
+                    Ok((_, Some(p)))
+                        if before.is_none() || index_updated_at(&http, base) != before =>
+                    {
                         let mut s = run.shared.lock().unwrap();
                         s.walks_moved += 1;
                         if s.walks_moved_samples.len() < 5 {
@@ -725,12 +729,26 @@ impl Editor {
 
 /// When the watcher last changed the index (`/api/status`), to tell
 /// whether the index changed during a page walk.
+///
+/// `/api/status` leaves `index` out when the watcher holds the write lock
+/// at that moment (it never waits for the lock), so a missing value says
+/// nothing: ask again. Two missing readings once compared equal and made a
+/// walk the index had changed under count as a failure (nightly scoreboard
+/// of 2026-12-13, run 49058265501, second attempt).
 fn index_updated_at(http: &reqwest::blocking::Client, base: &str) -> Option<u64> {
-    http.get(format!("{base}/api/status"))
-        .send()
-        .and_then(|r| r.json::<Value>())
-        .ok()
-        .and_then(|v| v["index"]["updated_at_ms"].as_u64())
+    for _ in 0..200 {
+        let at = http
+            .get(format!("{base}/api/status"))
+            .send()
+            .and_then(|r| r.json::<Value>())
+            .ok()
+            .and_then(|v| v["index"]["updated_at_ms"].as_u64());
+        if at.is_some() {
+            return at;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    None
 }
 
 /// `/api/status`'s count of watcher changes not applied yet. The field is
