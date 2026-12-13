@@ -353,9 +353,9 @@ fn check_on_this_pool(
 
     if opts.discovery {
         let mut diff = discovery_diff(engine, config);
-        if !diff.missing.is_empty() || !diff.extra.is_empty() {
+        if !diff.missing.is_empty() || !diff.extra.is_empty() || !diff.unreadable.is_empty() {
             settle(engine);
-            diff = discovery_diff(engine, config);
+            diff = diff.still_in(discovery_diff(engine, config));
         }
         report.on_disk = Some(diff.on_disk);
         let e = read(engine);
@@ -472,6 +472,25 @@ pub struct DiscoveryDiff {
     pub extra: Vec<PathBuf>,
     /// On disk, not in the index, and can't be read.
     pub unreadable: Vec<PathBuf>,
+}
+
+impl DiscoveryDiff {
+    /// The differences of `self` that `again`, a later walk, finds too
+    /// (with `again`'s file count). A second walk while files keep changing
+    /// finds other passing differences, the files changed during it; only a
+    /// path that differs both times is out of step.
+    pub fn still_in(&self, again: DiscoveryDiff) -> DiscoveryDiff {
+        let keep = |first: &[PathBuf], second: Vec<PathBuf>| -> Vec<PathBuf> {
+            let first: HashSet<&PathBuf> = first.iter().collect();
+            second.into_iter().filter(|p| first.contains(p)).collect()
+        };
+        DiscoveryDiff {
+            on_disk: again.on_disk,
+            missing: keep(&self.missing, again.missing),
+            extra: keep(&self.extra, again.extra),
+            unreadable: keep(&self.unreadable, again.unreadable),
+        }
+    }
 }
 
 /// Walk the configured paths (no lock held) and compare with the index.
@@ -740,6 +759,32 @@ mod tests {
             shutdown: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         });
         engine
+    }
+
+    /// A second walk while files keep changing finds other passing
+    /// differences; only a path that differs in both walks is reported
+    /// (found by the soak: a check while files changed reported a file
+    /// renamed during the second walk).
+    #[test]
+    fn discovery_keeps_only_what_differs_twice() {
+        let p = |s: &str| PathBuf::from(s);
+        let first = DiscoveryDiff {
+            on_disk: 10,
+            missing: vec![p("/r/lost.rs"), p("/r/new_then_indexed.rs")],
+            extra: vec![p("/r/stale.rs"), p("/r/renamed_from.rs")],
+            unreadable: vec![p("/r/locked.rs"), p("/r/gone_meanwhile.rs")],
+        };
+        let again = DiscoveryDiff {
+            on_disk: 11,
+            missing: vec![p("/r/lost.rs"), p("/r/renamed_during_second.rs")],
+            extra: vec![p("/r/stale.rs"), p("/r/deleted_during_second.rs")],
+            unreadable: vec![p("/r/locked.rs")],
+        };
+        let kept = first.still_in(again);
+        assert_eq!(kept.on_disk, 11);
+        assert_eq!(kept.missing, vec![p("/r/lost.rs")]);
+        assert_eq!(kept.extra, vec![p("/r/stale.rs")]);
+        assert_eq!(kept.unreadable, vec![p("/r/locked.rs")]);
     }
 
     /// Clean after a build; then, with nothing watching, a changed, a

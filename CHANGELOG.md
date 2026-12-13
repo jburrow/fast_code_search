@@ -37,6 +37,12 @@ the upgrade; an index saved by this version cannot be read by 0.25.0.
 
 ### Fixed
 
+- **`/api/check` no longer reports files that changed while it ran.**
+  The check (and `fcs check --server`) could report a file as missing or
+  extra just because it was renamed or deleted while the check ran. A difference is now reported only when the same file differs in
+  both passes over the disk, as the guide already said; before, the second
+  pass reported whatever changed during it. Found by the soak, which now
+  runs a check while files keep changing.
 - **The import graph links `use super::f;` in Rust.** An import of an
   item that sits directly in a parent or grandparent module
   (`use super::f;`, `use super::super::Config;`) drew no edge, so
