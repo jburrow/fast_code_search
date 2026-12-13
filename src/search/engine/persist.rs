@@ -17,23 +17,95 @@ impl SearchEngine {
     /// and dependency edges are discarded rather than aliased onto another file.
     /// Record the (mtime, size) of the content just indexed under `id`,
     /// and whether it was read too soon after a change to vouch for it.
-    pub(super) fn set_indexed_meta(&mut self, id: u32, mtime: u64, size: u64, racy: bool) {
+    pub(super) fn set_indexed_meta(&mut self, id: u32, mtime: u64, size: u64, racy: Option<u32>) {
         let idx = id as usize;
         if self.indexed_meta.len() <= idx {
             self.indexed_meta.resize(idx + 1, (0, 0));
         }
         self.indexed_meta[idx] = (mtime, size);
-        if racy {
-            self.racy_files.insert(id);
-        } else {
-            self.racy_files.remove(id);
+        let state = self.racy.get_mut().unwrap_or_else(|p| p.into_inner());
+        match racy {
+            Some(crc) => {
+                state.files.insert(id);
+                state.unchecked.insert(id, crc);
+            }
+            None => {
+                state.files.remove(id);
+                state.unchecked.remove(&id);
+            }
         }
     }
 
     /// Was file `id` read so soon after a change that its size and mtime
     /// cannot vouch for its content?
     pub fn is_racy(&self, id: u32) -> bool {
-        self.racy_files.contains(id)
+        self.racy
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .files
+            .contains(id)
+    }
+
+    /// Up to `max` racy files whose time is far enough in the past
+    /// (`now_ns`) to be read again and checked ([`super::check_racy`]).
+    pub fn racy_due(&self, now_ns: u64, max: usize) -> Vec<super::RacyCheck> {
+        let window = super::RACY_WINDOW.as_nanos() as u64;
+        let mut state = self.racy.lock().unwrap_or_else(|p| p.into_inner());
+        let mut due = Vec::new();
+        let mut gone = Vec::new();
+        for (&id, &crc) in &state.unchecked {
+            if due.len() >= max {
+                break;
+            }
+            let Some(path) = self.file_store.get_path(id) else {
+                // Removed since: nothing to check.
+                gone.push(id);
+                continue;
+            };
+            let meta = self
+                .indexed_meta
+                .get(id as usize)
+                .copied()
+                .unwrap_or((0, 0));
+            // No time: nothing can vouch for the file; it stays racy.
+            if meta.0 == 0 {
+                gone.push(id);
+                continue;
+            }
+            if now_ns >= meta.0.saturating_add(window) {
+                due.push(super::RacyCheck {
+                    id,
+                    path: path.to_path_buf(),
+                    meta,
+                    crc,
+                });
+            }
+        }
+        for id in gone {
+            state.unchecked.remove(&id);
+        }
+        due
+    }
+
+    /// Record what [`super::check_racy`] found: a file that still holds
+    /// what was indexed is no longer racy. A result for a file indexed
+    /// again since it was taken is dropped. Needs only the read lock.
+    pub fn finish_racy_checks(&self, results: &[(super::RacyCheck, bool)]) -> usize {
+        let mut state = self.racy.lock().unwrap_or_else(|p| p.into_inner());
+        let mut cleared = 0;
+        for (c, same) in results {
+            if state.unchecked.get(&c.id) != Some(&c.crc)
+                || self.indexed_meta.get(c.id as usize) != Some(&c.meta)
+            {
+                continue;
+            }
+            state.unchecked.remove(&c.id);
+            if *same {
+                state.files.remove(c.id);
+                cleared += 1;
+            }
+        }
+        cleared
     }
 
     /// Does `path` (the file indexed as `id`) still have the size and mtime
@@ -67,7 +139,7 @@ impl SearchEngine {
         for (&idx, &id) in valid_file_indices.iter().zip(new_ids.iter()) {
             if id != u32::MAX {
                 let m = &persisted.files[idx];
-                self.set_indexed_meta(id, m.mtime, m.size, false);
+                self.set_indexed_meta(id, m.mtime, m.size, None);
                 self.update_short_doc(id, m.size, &m.path);
             }
         }
@@ -458,6 +530,7 @@ impl SearchEngine {
         let all_roots_ascii = root_keys.iter().all(|(_, _, _, ascii)| *ascii);
 
         let total_ids = self.file_store.len() as u32;
+        let racy = self.racy.lock().unwrap_or_else(|p| p.into_inner());
         let mut files = Vec::with_capacity(total_ids as usize);
         let mut live_ids: Vec<u32> = Vec::with_capacity(total_ids as usize);
         let mut dead_slots: Vec<u32> = Vec::new();
@@ -488,7 +561,7 @@ impl SearchEngine {
                     .filter(|&(m, sz)| m != 0 || sz != 0);
                 let mtime = match recorded {
                     // Saved as unknown, so the next load reads it again.
-                    Some(_) if self.racy_files.contains(id) => 0,
+                    Some(_) if racy.files.contains(id) => 0,
                     Some((m, _)) => m,
                     None => get_mtime(&mapped_file.path).unwrap_or(0),
                 };
@@ -545,6 +618,8 @@ impl SearchEngine {
                 });
             }
         }
+
+        drop(racy);
 
         // The live id at each position of `files` (`None` for an empty slot).
         let slots: Vec<Option<u32>> = if keep_ids {

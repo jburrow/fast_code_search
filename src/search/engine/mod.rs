@@ -876,8 +876,9 @@ pub struct PartialIndexedFile {
     /// read*.
     pub mtime: u64,
     /// Read so soon after it was modified that its size and time cannot
-    /// vouch for its content later (within 3 seconds of the change).
-    pub racy: bool,
+    /// vouch for its content later (within 3 seconds of the change): the
+    /// CRC-32 of the bytes read, else `None`.
+    pub racy: Option<u32>,
     /// Size in bytes of the file *as read*.
     pub size: u64,
     /// Full-precision modification time of the file *as read*, used to tell
@@ -893,6 +894,53 @@ pub struct PartialIndexedFile {
 /// reads it again instead of trusting its size and time, as git does with
 /// "racily clean" index entries.
 const RACY_WINDOW: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// The racy files, and those of them not checked again yet.
+///
+/// Nearly every file the watcher reads is racy: it reads a change about
+/// 200 ms after it was written. Without a second look every such file
+/// stayed racy until the next restart, which read them all again (59% of
+/// a tree after a long run of changes). So a racy read keeps the CRC-32
+/// of the bytes it read, and once its time is [`RACY_WINDOW`] in the past
+/// the watcher reads the file again ([`check_racy`]): same bytes, same
+/// size and time, and the mark goes, because any later write now gets a
+/// later time. A file that differs keeps its mark (its change is on the
+/// way); each read is checked once.
+#[derive(Debug, Default)]
+pub(super) struct RacyFiles {
+    pub(super) files: roaring::RoaringBitmap,
+    /// Racy files not checked again yet, with the CRC-32 of what was read.
+    pub(super) unchecked: rustc_hash::FxHashMap<u32, u32>,
+}
+
+/// A racy file to read again: what it was when it was indexed.
+#[derive(Debug, Clone)]
+pub struct RacyCheck {
+    pub id: u32,
+    pub path: std::path::PathBuf,
+    /// (mtime in ns, size) as indexed.
+    pub meta: (u64, u64),
+    pub crc: u32,
+}
+
+/// Read each file of `checks` again: whether it still holds the bytes
+/// that were indexed, with the same size and time. Takes no lock.
+pub fn check_racy(checks: Vec<RacyCheck>) -> Vec<(RacyCheck, bool)> {
+    checks
+        .into_iter()
+        .map(|c| {
+            // Read, then stat: a write during the read changes the time,
+            // which is now far enough in the past to tell.
+            let same = std::fs::read(&c.path).is_ok_and(|bytes| {
+                crate::index::persistence::crc32(&bytes) == c.crc
+                    && std::fs::metadata(&c.path).is_ok_and(|m| {
+                        (crate::index::persistence::mtime_secs_of(&m), m.len()) == c.meta
+                    })
+            });
+            (c, same)
+        })
+        .collect()
+}
 
 fn is_racy(modified: std::time::SystemTime) -> bool {
     match std::time::SystemTime::now().duration_since(modified) {
@@ -1005,6 +1053,9 @@ impl PartialIndexedFile {
             }
         }
         raw_bytes.truncate(filled);
+        // A racy read records what it read, for the check a few seconds
+        // later that clears the mark (`SearchEngine::racy_due`).
+        let racy = racy.then(|| crate::index::persistence::crc32(&raw_bytes));
 
         // Attempt zero-copy consume: pure ASCII is valid UTF-8 with no BOM.
         let content_is_ascii = crate::index::lazy_file_store::is_ascii_fast(&raw_bytes);
@@ -1150,7 +1201,7 @@ pub struct PreIndexedFile {
     /// was indexed
     pub mtime: u64,
     /// See [`PartialIndexedFile::racy`].
-    pub racy: bool,
+    pub racy: Option<u32>,
     /// Size in bytes of the content that was indexed
     pub size: u64,
     /// Full-precision modification time of the content that was indexed
@@ -1621,8 +1672,9 @@ pub struct SearchEngine {
     /// `(0, 0)` means unknown (fall back to a stat at save time).
     indexed_meta: Vec<(u64, u64)>,
     /// Files whose (mtime, size) cannot vouch for their content: they were
-    /// read within [`RACY_WINDOW`] of being modified.
-    racy_files: roaring::RoaringBitmap,
+    /// read within [`RACY_WINDOW`] of being modified. Behind a mutex so the
+    /// watcher can clear marks it has checked under the read lock.
+    racy: std::sync::Mutex<RacyFiles>,
     /// Live documents whose on-disk size is tiny (`<= 16` bytes) or whose
     /// filename stem is `< 3` bytes, so a 2-byte query may match them even
     /// without producing a 3-byte trigram.
@@ -1726,7 +1778,7 @@ impl SearchEngine {
             ref_names: Vec::new(),
             ref_name_ids: hashbrown::HashTable::new(),
             indexed_meta: Vec::new(),
-            racy_files: roaring::RoaringBitmap::new(),
+            racy: Default::default(),
             short_docs: roaring::RoaringBitmap::new(),
             file_metadata: Vec::new(),
             pending_imports: Vec::new(),

@@ -30,6 +30,9 @@ use rustc_hash::FxHashMap;
 /// is not filtered; a name that contains it marks its file stale.
 const SEP: char = '\n';
 
+/// Changed files a rebuild waits for, at least (see `mark_stale`).
+const STALE_FLOOR: u64 = 256;
+
 /// A type, function or anything not below.
 pub(super) const KIND_OTHER: u8 = 1;
 /// A variable or constant.
@@ -250,7 +253,11 @@ impl SymbolNameIndex {
         let added = u64::from(self.files_seen.saturating_sub(self.built_files));
         // One rebuild per this many changed files keeps the rebuild (about
         // 2 s at 302,000 files) a small share of the updates themselves.
-        self.stale.len() + added > (u64::from(self.built_files) / 16).max(4096)
+        // The floor is for small trees, where a rebuild costs little and
+        // every lookup reads the changed files' names one by one: with a
+        // floor of 4,096, half of a 7,000-file tree could change before a
+        // rebuild, and symbol lookups took four times as long by then.
+        self.stale.len() + added > (u64::from(self.built_files) / 16).max(STALE_FLOOR)
     }
 
     /// How many files the dictionary covers (files from this id on are new).
@@ -527,6 +534,23 @@ mod tests {
         // A match never spans two names.
         assert_eq!(ids(idx.files_matching("tparse", 4)), Vec::<u32>::new());
         assert!(idx.files_matching("a\nb", 4).is_none());
+    }
+
+    /// A small tree's dictionary is rebuilt after `STALE_FLOOR` changed
+    /// files, not after half the tree (every lookup reads the changed
+    /// files' names one by one until then); a large tree's after a
+    /// sixteenth of it.
+    #[test]
+    fn rebuild_is_due_after_the_floor_or_a_sixteenth() {
+        let small: Vec<_> = (0..1_000).map(|_| file(&["name"])).collect();
+        let mut idx = SymbolNameIndex::build(&store(&small));
+        assert!((0..STALE_FLOOR as u32).all(|f| !idx.mark_stale(f)));
+        assert!(idx.mark_stale(STALE_FLOOR as u32));
+
+        let large: Vec<_> = (0..16_000).map(|_| file(&["name"])).collect();
+        let mut idx = SymbolNameIndex::build(&store(&large));
+        assert!((0..1_000).all(|f| !idx.mark_stale(f)));
+        assert!(idx.mark_stale(1_000));
     }
 
     #[test]

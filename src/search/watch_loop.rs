@@ -226,6 +226,7 @@ pub fn run(mut watcher: FileWatcher, cfg: WatchLoopConfig) {
             });
             applied(&applying, before - changes.len());
         }
+        check_racy_files(&cfg.engine);
         if changes.is_empty() && retrying.is_empty() {
             continue;
         }
@@ -304,6 +305,25 @@ pub fn run(mut watcher: FileWatcher, cfg: WatchLoopConfig) {
                 updates_since_save = 0;
             }
         }
+    }
+}
+
+/// Files read again per wake to clear their racy mark
+/// ([`crate::search::engine::check_racy`]).
+const RACY_CHECKS_PER_WAKE: usize = 2_000;
+
+/// Read again the racy files whose time is far enough in the past, and
+/// clear the mark of those that still hold what was indexed. The reads
+/// take no lock; recording them takes the read lock.
+fn check_racy_files(engine: &Arc<RwLock<SearchEngine>>) {
+    let now_ns = crate::search::unix_now_ms().saturating_mul(1_000_000);
+    let due = read_engine(engine, |e| e.racy_due(now_ns, RACY_CHECKS_PER_WAKE)).unwrap_or_default();
+    if due.is_empty() {
+        return;
+    }
+    let results = crate::search::engine::check_racy(due);
+    if let Some(cleared) = read_engine(engine, |e| e.finish_racy_checks(&results)) {
+        debug!(checked = results.len(), cleared, "Racy files read again");
     }
 }
 

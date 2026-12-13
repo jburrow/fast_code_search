@@ -37,6 +37,21 @@ the upgrade; an index saved by this version cannot be read by 0.25.0.
 
 ### Fixed
 
+- **A server that runs for a long time no longer slows down as files
+  change.** Until the next save, text search, symbol search,
+  `/api/symbols` and `/api/status` (MCP `index_status`) got slower with
+  every file changed since the server started: after 3,500 changed files
+  of tokio + Django they took 1.5, 2.7, 4 and 20 times as long. Now text
+  and symbol searches take the same time as before the first change, and
+  `/api/status` 1.1 ms instead of 0.4 ms (it was 8 ms). The symbol name
+  dictionary is now rebuilt after 256 changed files on small trees (it
+  waited for 4,096); large trees are unchanged (a sixteenth of the files).
+- **A restart no longer reads again every file changed while the server
+  ran.** A file read within 3 seconds of being written is marked as not
+  trustworthy by its size and time, and nearly every change the watcher
+  reads is. The mark now goes once the watcher has read the file again a
+  few seconds later and found the same bytes. After 6 minutes of changes
+  to tokio + Django, a restart read 3,883 of 6,627 files again; now none.
 - **`/api/check` no longer reports files that changed while it ran.**
   The check (and `fcs check --server`) could report a file as missing or
   extra just because it was renamed or deleted while the check ran. A difference is now reported only when the same file differs in
