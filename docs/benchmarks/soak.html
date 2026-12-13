@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-625c9333.js";
+            window.path_to_searchindex_js = "../searchindex-1ff9c3a6.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-a766537b.js"></script>
@@ -195,7 +195,11 @@ target/release/examples/soak --dir /tmp/fcs-soak --minutes 30 \
 </code></pre>
 <p>The corpus folders are copied into <code>--dir/tree</code> once, and the editor
 changes the copy. The server watches it (<code>[indexer] watch = true</code>), and it
-saves after every <code>--save-after-updates</code> changes (2,000 by default).</p>
+saves after every <code>--save-after-updates</code> changes (2,000 by default). Its
+<code>[search] max_page_size</code> and <code>[mcp] max_limit</code> are raised to 50,000 so
+that each steady search is one page. Offset paging is only stable while
+the index stands still, so a walk over several pages could not be held to
+one answer while files change.</p>
 <h2 id="what-runs-at-the-same-time"><a class="header" href="#what-runs-at-the-same-time">What runs at the same time</a></h2>
 <div class="table-wrapper">
 <table>
@@ -204,22 +208,33 @@ saves after every <code>--save-after-updates</code> changes (2,000 by default).<
 </thead>
 <tbody>
 <tr><td>Clients (<code>--clients</code>, 8)</td><td>Call a weighted mix of APIs and time each call. REST: <code>/api/search</code> as text, as a common word (<code>self</code>, <code>return</code>, <code>test</code>, <code>the</code>), as regex, symbols and references, plus <code>/api/symbols</code> and <code>/api/file</code>, and a search walked page by page to its last hit. MCP over HTTP: <code>search_code</code> in every mode, <code>read_file</code> and <code>index_status</code>. Any answer other than 200 is an error. A 429 “busy” is counted on its own. A page walk must not list a hit twice and must end where <code>total_matches</code> says, unless the index changed during the walk: offset paging is only stable while the index stands still (see <a href="../reference/matching.html">How matching compares</a>), so those walks are counted apart and do not fail the run. The settle walks run with the editor paused, and there any repeat fails.</td></tr>
-<tr><td>Editor (<code>--edits-per-sec</code>, 5)</td><td>Appends a line to an existing <code>.rs</code> or <code>.py</code> file, creates a new file under <code>_soak/</code>, or deletes or renames a file it created. Every change carries a unique made-up word, called a canary.</td></tr>
-<tr><td>Canary checker</td><td>Searches for each canary until it shows up, or until it is gone after a delete, and records how long that took. A canary that has not shown up after <code>--max-canary-secs</code> (30) is late.</td></tr>
+<tr><td>Editor (<code>--edits-per-sec</code>, 5)</td><td>Appends a comment to an existing <code>.rs</code> or <code>.py</code> file, half the time in one append and half by renaming a whole new copy over the file (as many editors save). Creates a file under <code>_soak/</code> that defines a function, renames or deletes one of those, or renames or deletes a whole <code>_soak/</code> folder. Every <code>--burst-every</code> seconds (60) it adds <code>--burst-files</code> files (100) in one new folder at once, as a checkout or an unpacked archive does. Every change carries a unique made-up word, called a canary. The editor never changes a line that was there at the start.</td></tr>
+<tr><td>Canary checker</td><td>Waits until every API agrees on each change, and records how long that took. REST text search must find the canary in exactly the file it is in now: after a rename, at the new path and not the old one; after a delete, nowhere. For a canary that is a function name, REST and MCP symbol search must say the same. A canary not agreed on after <code>--max-canary-secs</code> (30) is late. A canary whose file is renamed again before the first rename showed is replaced by the new one (counted in the report).</td></tr>
+<tr><td>Steady checker</td><td>Asks 24 searches whose answer cannot change while the editor runs, because the editor never touches an original line and writes nothing they match: the seven words and five regexes of the settle, plus seven symbol and five reference searches. Each is asked as one page, through REST and MCP in turn, the whole run long, while files change. The word and regex answers must equal <code>rg</code> over the tree before the first change; the symbol and reference answers must equal the server’s own first answer (there is no outside oracle for those). Any other answer is a difference. This is what catches a hit that drops out while its file, or a file near it, is being re-indexed.</td></tr>
 <tr><td>Sampler</td><td>Every 5 seconds: the server’s <code>RssAnon</code>, the changes it has not applied yet, and the latency of the calls made since the last sample.</td></tr>
 </tbody>
 </table>
 </div>
+<p>Halfway between settle points, <code>GET /api/check?all=true</code> runs while the
+editor keeps changing files. Under changes it takes longer than when idle
+(about 13 to 16 s against 2 to 3 s on tokio + Django), because it checks
+again whatever is still pending, but it must still find no problem.</p>
 <p>Every <code>--settle-every</code> minutes (5), and once more at the end, the editor
 pauses while the clients keep going. Once <code>/api/status</code> reports nothing
 pending twice in a row, seven words and five regexes are each walked to
 their last hit through REST. Each result is compared line by line with
 <code>rg -F -i</code> (or <code>rg -i</code> for a regex) over the same tree. Then
-<code>GET /api/check?all=true</code> must find no problem. The report also gives the
-client p99 while the check ran: <code>/api/check</code> has its own threads, so
-searches should not slow down while it runs.</p>
-<p>The run fails (exit 1) on any error, a late canary, a difference from
-<code>rg</code>, a check problem or a crash. The memory slope (least squares over the
+<code>GET /api/check?all=true</code> must find no problem.</p>
+<p>Around every check, the REST text search p95 while it ran is compared with
+the p95 in as long a time (at least 30 s) just before it. <code>/api/check</code> has
+threads of its own, so searches must not slow down: more than 3 times the
+p95 before, plus 25 ms, fails the run. This gate was tried against the old
+behaviour (the check back on the search threads, as in 0.25.0): text p95
+went from 28 ms to 191 and 344 ms during the two settle checks, and the
+run failed. With the check’s own threads it stays at 28 to 32 ms.</p>
+<p>The run fails (exit 1) on any error, a late canary, a steady search that
+answered differently, a difference from <code>rg</code>, a check problem, searches
+slowed by a check, or a crash. The memory slope (least squares over the
 second half of the run, in MB per hour) is reported but not judged. Memory
 grows while caches warm up, so a short run’s slope means little. On a long
 run, a slope that keeps climbing is the thing to look at.</p>
@@ -263,9 +278,11 @@ and reference answers under change are checked by
 here.</li>
 <li>gRPC is not part of the load. <code>tests/frontend_parity.rs</code> and
 <code>tests/contract_walk.rs</code> check that it gives the same answers.</li>
-<li>The editor touches <code>.rs</code> and <code>.py</code> files only, and never changes ignore
-files or swaps whole folders. Branch switches are covered by the
-scoreboard’s <code>branch-switch</code> scenario and by <code>tests/lifecycle_model.rs</code>.</li>
+<li>The editor touches <code>.rs</code> and <code>.py</code> files only, never changes ignore
+files, and never edits or deletes an original line (that is what keeps
+the steady answers fixed). Edits that change existing lines, and
+branch switches, are covered by the scoreboard’s <code>branch-switch</code>
+scenario, <code>tests/lifecycle_model.rs</code> and <code>tests/branch_oracle.rs</code>.</li>
 </ul>
 
                     </main>

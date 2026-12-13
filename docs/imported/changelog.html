@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-625c9333.js";
+            window.path_to_searchindex_js = "../searchindex-1ff9c3a6.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-a766537b.js"></script>
@@ -215,6 +215,12 @@ after the faster build. tokio + Django: +4%, within noise.</li>
 </ul>
 <h3 id="fixed"><a class="header" href="#fixed">Fixed</a></h3>
 <ul>
+<li><strong><code>/api/check</code> no longer reports files that changed while it ran.</strong>
+The check (and <code>fcs check --server</code>) could report a file as missing or
+extra just because it was renamed or deleted while the check ran. A difference is now reported only when the same file differs in
+both passes over the disk, as the guide already said; before, the second
+pass reported whatever changed during it. Found by the soak, which now
+runs a check while files keep changing.</li>
 <li><strong>The import graph links <code>use super::f;</code> in Rust.</strong> An import of an
 item that sits directly in a parent or grandparent module
 (<code>use super::f;</code>, <code>use super::super::Config;</code>) drew no edge, so
