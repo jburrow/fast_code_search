@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-9e985ff3.js";
+            window.path_to_searchindex_js = "../searchindex-e72be564.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-a766537b.js"></script>
@@ -191,6 +191,13 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 the upgrade; an index saved by this version cannot be read by 0.25.0.</p>
 <h3 id="changed"><a class="header" href="#changed">Changed</a></h3>
 <ul>
+<li><strong>Benchmark charts use linear axes.</strong> The comparison with ripgrep and
+ugrep on the benchmark trends page was drawn on log axes, which made a
+15x gap look like a small step. Every chart there is now linear, and
+the latest-run bar chart prints each bar’s time above it, so a
+microsecond engine answer stays readable next to ripgrep’s tens of
+milliseconds, and its tooltip says how many times faster or slower
+than ripgrep each tool was.</li>
 <li><strong>Faster index loading.</strong> On restart, files in folders whose ignore files
 (<code>.gitignore</code>, <code>.ignore</code>, <code>.rgignore</code>, <code>.git/info/exclude</code>) have not
 changed since the last full scan are no longer matched against those
