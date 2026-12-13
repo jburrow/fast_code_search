@@ -159,7 +159,9 @@ case it did not cause; pushes to `main` use new seeds each time and keep
 exploring. CI runs the lifecycle model 600 times, the search properties
 2,000 times and the discovery oracle 1,000 times (job "fcs vs ripgrep",
 which also runs the backtest on a reloaded and a watched index) and 40
-generated Python trees with grimp (job "graph oracle").
+generated Python trees with grimp (job "graph oracle"). A seed that failed
+on `main` and was fixed is replayed on every later run; the backtest's are
+listed in `benches/backtest_seeds.txt`.
 
 ## What these tests found
 

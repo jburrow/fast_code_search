@@ -22,6 +22,7 @@ on:
       - "tests/search_properties.rs"
       - "tests/discovery_oracle.rs"
       - "benches/rg_backtest.toml"
+      - "benches/backtest_seeds.txt"
       - "benches/parity/**"
       - "tests/fixtures/backtest/**"
       - "Cargo.toml"
@@ -136,6 +137,20 @@ jobs:
             --seed "$SEED" --markdown backtest.md --json backtest.json
         env:
           SEED: ${{ github.event.inputs.seed || (github.event_name == 'pull_request' && '1' || github.run_id) }}
+
+      # Seeds whose generated queries once failed on main, replayed after the
+      # fix (CLAUDE.md: "A seeded failure is a bug until a replay says
+      # otherwise"). `--only` matches no hand-written query, so only the
+      # generated ones run.
+      - name: Replay fixed seeds
+        run: |
+          grep -v '^#' benches/backtest_seeds.txt | while read -r seed _; do
+            [ -n "$seed" ] || continue
+            cargo run --release --example rg_backtest -- \
+              bench-corpus/tokio bench-corpus/django tests/fixtures/backtest \
+              --generate 500 --generate-regex 500 --seed "$seed" \
+              --only __generated_only__ --markdown "replay-$seed.md"
+          done
 
       # Rust, Python, JavaScript, TypeScript and Go symbols come from fcs's own
       # single-pass parsers (src/symbols/*_fast.rs). On these corpora, they must
