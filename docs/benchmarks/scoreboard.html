@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-1ff9c3a6.js";
+            window.path_to_searchindex_js = "../searchindex-b079be19.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-a766537b.js"></script>
@@ -240,7 +240,7 @@ finished (see <a href="#known-gaps">Known gaps</a>).</p>
 <tr><td><code>refused</code>, <code>errors</code></td><td>No connection after the server first answered; any other failure</td><td>0</td></tr>
 <tr><td><code>incomplete</code></td><td>Answered while the index was still being built or checked (the answer says so)</td><td>reported</td></tr>
 <tr><td><code>p50_ms</code>, <code>p99_ms</code>, <code>max_ms</code></td><td>Search time of text and regex searches as the client sees it, HTTP included. A p99 target is checked only on 100 searches or more (fewer, and the 99th percentile is the slowest one); the start-up scenarios keep searching until they have 100 of each kind, at most two minutes past ready</td><td>per scenario</td></tr>
-<tr><td><code>symbol_p50_ms</code>, <code>symbol_p99_ms</code>, <code>symbol_max_ms</code></td><td>The same for symbol and reference searches, which the searchers mix in</td><td>reported</td></tr>
+<tr><td><code>symbol_p50_ms</code>, <code>symbol_p99_ms</code>, <code>symbol_max_ms</code></td><td>The same for symbol and reference searches, which the searchers mix in; p99 on 100 searches or more</td><td>p99 per scenario</td></tr>
 <tr><td><code>latency_samples</code>, <code>symbol_samples</code></td><td>How many searches of each kind the percentiles rest on</td><td>reported</td></tr>
 <tr><td><code>listen_secs</code>, <code>ready_secs</code></td><td>From start until the server answers anything, and until <code>/api/ready</code></td><td>per scenario</td></tr>
 <tr><td><code>fresh_secs</code></td><td>From the last change until the index matches the disk: nothing pending, and 100 of the changed files checked against the disk with <code>/api/status?paths=</code></td><td>per scenario</td></tr>
@@ -258,59 +258,59 @@ finished (see <a href="#known-gaps">Known gaps</a>).</p>
 </div>
 <p>The zero targets hold at any size. The others are in
 <code>benches/scoreboard/targets.toml</code>, set at 1.3 times the worse of two runs
-(memory: 1.15 times), and apply only to runs with the same number of
-files. They are today’s numbers, not goals: they are tightened as the
-indexing-throughput fixes land.</p>
+(memory: 1.15 times), rounded up to 10 ms, 10 MB or the next whole
+second, and apply only to runs with the same number of files. They are
+today’s numbers, not goals, and are re-baselined when a speed-up lands,
+so that they can still fail.</p>
 <p>The memory targets apply to <code>peak_anon_mb</code>, not to <code>peak_rss_mb</code>. Since
 v0.20.0 a loaded index reads its posting lists from the mapped index
 file. Those pages count in RSS, but they are the kernel’s file cache: the
 kernel shares them and drops them under memory pressure, and how many are
 resident depends on what was read recently, not on what the server holds.
-The targets were set when all of the server’s memory was heap (the Peak
-RSS column below), so they bound the server’s own memory as before.</p>
+The targets bound the server’s own memory (the Own memory column below).</p>
 <h2 id="measured"><a class="header" href="#measured">Measured</a></h2>
-<p>200,000 files of the realistic tree on a 4 vCPU, 16 GB Linux VM,
-2026-10-25 (commit d943516). These are the second of the two runs behind
-the targets.</p>
+<p>200,000 files of the realistic tree on a GitHub 4 vCPU Linux runner:
+nightly “Scale scoreboard” run 49058265501, attempt 1 (2026-12-13 02:48
+UTC) and attempt 2 (08:42 UTC), both on commit d531108. Each cell is
+attempt 1 / attempt 2. These two runs are behind the targets.</p>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>Scenario</th><th>Searches</th><th>Incomplete</th><th>p50</th><th>p99</th><th>Max</th><th>Ready</th><th>Fresh after</th><th>Max pending</th><th>Peak RSS</th><th>Stall captures</th></tr>
+<tr><th>Scenario</th><th>p50</th><th>p99</th><th>Max</th><th>Symbol p99</th><th>Ready</th><th>Fresh after</th><th>Max pending</th><th>Own memory</th></tr>
 </thead>
 <tbody>
-<tr><td>cold-build</td><td>1,835</td><td>1,835</td><td>1.09 s</td><td>2.48 s</td><td>4.17 s</td><td>618 s</td><td>–</td><td>–</td><td>1,177 MB</td><td>0</td></tr>
-<tr><td>warm-restart</td><td>86</td><td>79</td><td>1 ms</td><td>1.78 s</td><td>2.16 s</td><td>4.6 s</td><td>–</td><td>–</td><td>1,267 MB</td><td>0</td></tr>
-<tr><td>branch-switch</td><td>436</td><td>76</td><td>1.82 s</td><td>4.46 s</td><td>4.60 s</td><td>–</td><td>169 s</td><td>40,000</td><td>1,268 MB</td><td>0</td></tr>
-<tr><td>stream</td><td>1,349</td><td>109</td><td>1.96 s</td><td>4.43 s</td><td>4.87 s</td><td>–</td><td>30.7 s</td><td>9,764</td><td>1,556 MB</td><td>0</td></tr>
-<tr><td>slow-mix</td><td>628</td><td>253</td><td>2.48 s</td><td>8.68 s</td><td>13.2 s</td><td>–</td><td>14.5 s</td><td>1,615</td><td>1,454 MB</td><td>0</td></tr>
-<tr><td>save-under-load</td><td>655</td><td>120</td><td>1.93 s</td><td>4.38 s</td><td>5.44 s</td><td>–</td><td>163 s</td><td>43,175</td><td>2,037 MB</td><td>0</td></tr>
-<tr><td>overflow</td><td>1,080</td><td>126</td><td>2.14 s</td><td>4.65 s</td><td>6.54 s</td><td>–</td><td>496 s</td><td>132,684</td><td>2,582 MB</td><td>1</td></tr>
+<tr><td>cold-build</td><td>156 / 197 ms</td><td>434 / 633 ms</td><td>0.55 / 1.20 s</td><td>277 / 481 ms</td><td>93 / 128 s</td><td>–</td><td>–</td><td>930 / 911 MB</td></tr>
+<tr><td>warm-restart</td><td>257 / 326 ms</td><td>570 / 724 ms</td><td>585 / 793 ms</td><td>419 / 721 ms</td><td>0.5 / 0.5 s</td><td>–</td><td>–</td><td>812 / 589 MB</td></tr>
+<tr><td>branch-switch</td><td>373 / 487 ms</td><td>0.81 / 1.74 s</td><td>0.97 / 2.18 s</td><td>464 / 896 ms</td><td>–</td><td>31.6 / 36.2 s</td><td>40,000</td><td>1,111 / 1,005 MB</td></tr>
+<tr><td>stream</td><td>288 / 371 ms</td><td>718 / 883 ms</td><td>1.07 / 1.25 s</td><td>455 / 585 ms</td><td>–</td><td>1.3 / 1.4 s</td><td>1,406 / 1,478</td><td>963 / 912 MB</td></tr>
+<tr><td>slow-mix</td><td>449 / 579 ms</td><td>2.64 / 2.78 s</td><td>4.22 / 4.07 s</td><td>1.34 / 1.52 s</td><td>–</td><td>0.9 / 1.6 s</td><td>366 / 409</td><td>1,039 / 1,016 MB</td></tr>
+<tr><td>save-under-load</td><td>297 / 393 ms</td><td>0.82 / 1.17 s</td><td>1.07 / 1.65 s</td><td>457 / 585 ms</td><td>–</td><td>1.7 / 6.0 s</td><td>4,711 / 7,173</td><td>1,015 / 1,019 MB</td></tr>
+<tr><td>overflow</td><td>426 / 548 ms</td><td>1.06 / 1.27 s</td><td>2.07 / 1.52 s</td><td>568 / 819 ms</td><td>–</td><td>126 / 132 s</td><td>98,486 / 127,682</td><td>1,984 / 2,206 MB</td></tr>
 </tbody>
 </table>
 </div>
-<p>In every scenario: no search turned away, refused or failed, no crash,
-and the check found nothing. The server answered within 0.1 s of starting
-in both start-up scenarios. Searches slower than 5 s wrote <code>slow_search</code>
-captures in four scenarios, with up to nine searches sharing four CPUs.
-<code>overflow</code> wrote a <code>backlog</code> capture in both runs, which fails the zero
-<code>stall_captures</code> target (see below).</p>
-<p>On the earlier tree of small Python files (2026-10-23) the same machine
-built the index in 50 s, caught up with a branch switch in 7 s and kept
-search p50 under 0.7 s. Nothing got slower in between: the realistic
-tree holds 1.75 GB where the old one held about 40 MB (200-byte files),
-and its files cost what real files cost to parse.</p>
+<p>In every scenario of both runs: no search turned away, refused or failed,
+no crash, no stall capture, and the check found nothing. <code>overflow</code>
+rescanned the tree once in each run, as it is meant to. The same code
+moved by up to 2x between the two runs on the same kind of runner
+(branch-switch p99, save-under-load fresh), which is why the targets take
+the worse run.</p>
+<p>On 2026-10-25 (commit d943516, a 4 vCPU, 16 GB VM) the same scenarios
+measured: cold build ready in 618 s, branch switch fresh in 169 s,
+overflow fresh in 496 s, search p99 2.5 to 4.7 s and p50 1 to 2.5 s,
+and 1.2 to 2.6 GB of memory.</p>
 <h2 id="what-it-found"><a class="header" href="#what-it-found">What it found</a></h2>
 <ul>
 <li>
-<p><strong>Indexing throughput is the bottleneck.</strong> With realistic files the
-watcher applies about 200 to 300 files a second on four CPUs. A 40,000
+<p><strong>Indexing throughput was the bottleneck (October 2026).</strong> With
+realistic files the watcher applied about 200 to 300 files a second on
+four CPUs. A 40,000
 file branch switch takes about 2.5 minutes to catch up, and rewriting
 half the tree takes over 8 minutes, long enough for the <code>backlog</code>
 capture to fire (changes pending for 300 s without draining). That
-failure is a bug report, not a target to loosen. The plan’s next items
-are aimed at it: the batch merge runs on one thread (most of a build’s
-time on the real corpus), and every removed file costs a pass over
-every posting list.</p>
+failure was a bug report, not a target to loosen. The sharded index
+build and the later speed-ups fixed it: by December the branch switch
+caught up in about 35 s and the 100,000 file rewrite in about 130 s.</p>
 </li>
 <li>
 <p><strong><code>fcs check --live</code> was cut off at 30 s.</strong> On a 200,000 file index
@@ -345,11 +345,13 @@ the time a writer kept the search out.</p>
 <h2 id="known-gaps"><a class="header" href="#known-gaps">Known gaps</a></h2>
 <ul>
 <li>
-<p><strong>The table above is from October.</strong> The perf work since then made
-most of these 3-4x faster; the nightly’s own table is in its job
-summary and, since December 2026, in a <code>Scoreboard</code> annotation on the
-run (readable through the checks API). The targets are re-baselined
-from two nightly runs.</p>
+<p><strong>Two runs behind each target.</strong> The same code moves by up to 2x
+between nightly runs, so a target set from two runs can still be
+crossed by noise; when that happens, the failure gets an issue with
+the measured rate (see <a href="https://github.com/jburrow/fast_code_search/blob/main/CLAUDE.md">CLAUDE.md</a>),
+not a looser target. The nightly’s own table is in its job summary and
+in a <code>Scoreboard</code> annotation on the run (readable through the checks
+API).</p>
 </li>
 <li>
 <p>The overflow scenario’s <code>backlog</code> capture (issue #205) has not
@@ -394,7 +396,7 @@ job summary, and the JSON and server logs are kept as an artifact.</li>
 <li><strong>On pull requests</strong> that touch locking, watching, saving, the web
 server or limits: 50,000 files with a two-minute stream. The zero
 targets apply; the time and memory targets are only for 200,000 files.
-A 200,000 file run takes about an hour on the realistic tree.</li>
+A 200,000 file nightly takes about 30 minutes on the realistic tree.</li>
 <li><strong>Before a release, on a large machine</strong>: a million files (<code>--files 1000000</code>), or your own tree with a sanitised report. The time and memory
 targets apply only to 200,000 files, so such a run checks the zero
 targets and records its numbers for comparison with the previous release.</li>
