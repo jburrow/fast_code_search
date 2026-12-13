@@ -448,7 +448,8 @@ fn loaded_index_with_changes_searches_like_a_fresh_build() {
     built.save_index(&index_path, &config).unwrap();
     let mut engine = SearchEngine::new();
     engine.load_index(&index_path).unwrap();
-    assert!(engine.trigram_index.has_base());
+    // Windows loads the posting lists onto the heap (no mapped base).
+    assert_eq!(engine.trigram_index.has_base(), cfg!(not(windows)));
 
     // Re-index a third, remove some, add new ones.
     let mut changes = Vec::new();

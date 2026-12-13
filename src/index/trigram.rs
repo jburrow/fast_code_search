@@ -1717,7 +1717,7 @@ impl TrigramIndex {
     /// Get total number of trigrams in the index
     ///
     /// With a mapped base, the heap's trigrams that the base lacks are
-    /// counted by a bit test each ([`Base::has_trigram`]), not a search of
+    /// counted by a bit test each (`Base::has_trigram`), not a search of
     /// the base's directory: `/api/status` and MCP `index_status` read this
     /// count, and the heap grows with every change until the next save.
     pub fn num_trigrams(&self) -> usize {
