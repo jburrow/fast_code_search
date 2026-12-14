@@ -94,6 +94,10 @@ struct Disk {
     case: bool,
     word: bool,
     under: &'static str,
+    /// Only the files the query's `deps:`/`rdeps:` scope holds (as the
+    /// engine resolves it: which files are in the scope is the graph
+    /// oracles' job; here, matching inside it must be a plain scan's).
+    scoped: bool,
 }
 
 impl Disk {
@@ -105,6 +109,7 @@ impl Disk {
             case: false,
             word: false,
             under: "",
+            scoped: false,
         })
     }
     fn regex(pattern: &str) -> Option<Self> {
@@ -148,7 +153,51 @@ fn queries() -> Vec<Query> {
         .iter()
         .map(|(p, l)| (format!("{ROOT}/py/{p}"), *l))
         .collect();
+    // Graph scopes: the module imported by the most others, and the one
+    // importing the most (never a package's `__init__.py`).
+    let mut importers: BTreeMap<&str, usize> = BTreeMap::new();
+    for (from, tos) in cb.imports() {
+        for to in tos {
+            *importers.entry(to).or_default() += 1;
+        }
+        let _ = from;
+    }
+    let pick = |counts: Vec<(&str, usize)>| -> String {
+        counts
+            .into_iter()
+            .filter(|(m, _)| !m.ends_with("__init__.py"))
+            .max_by_key(|(m, n)| (*n, std::cmp::Reverse(m.to_string())))
+            .map(|(m, _)| m.to_string())
+            .unwrap()
+    };
+    let most_imported = pick(importers.into_iter().collect());
+    let most_importing = pick(
+        cb.imports()
+            .into_iter()
+            .map(|(m, tos)| (m, tos.len()))
+            .collect(),
+    );
+    let scoped = |pattern: &str| {
+        Some(Disk {
+            scoped: true,
+            ..Disk::text(pattern).unwrap()
+        })
+    };
     vec![
+        Query {
+            name: "text in the files that import a module (rdeps:)",
+            text: format!("def rdeps:{ROOT}/py/{most_imported}:*"),
+            mode: SearchMode::Text,
+            key: None,
+            disk: scoped("def"),
+        },
+        Query {
+            name: "text in a module and what it imports (deps:)",
+            text: format!("def deps:{ROOT}/py/{most_importing}:*"),
+            mode: SearchMode::Text,
+            key: None,
+            disk: scoped("def"),
+        },
         Query {
             name: "text, many files and a capped file",
             text: "needle".into(),
@@ -302,6 +351,26 @@ fn disk_hits(root: &Path, d: &Disk) -> BTreeSet<Hit> {
         }
     }
     out
+}
+
+/// The display paths of the files in `q`'s graph scope, as the engine
+/// resolves it.
+fn scope_files(engine: &SearchEngine, q: &Query) -> Result<BTreeSet<String>> {
+    let req = SearchRequest {
+        query: q.text.clone(),
+        mode: q.mode,
+        max_results: 1,
+        ..Default::default()
+    };
+    let limits = req
+        .limits(&SearchSettings::default(), None)
+        .map_err(anyhow::Error::msg)?;
+    let out = engine.run(&req, limits).map_err(anyhow::Error::msg)?;
+    let scope = out.scope.context("a deps:/rdeps: query has a scope")?;
+    Ok((0..engine.file_store.len() as u32)
+        .filter(|&id| scope.allows(id))
+        .filter_map(|id| engine.get_file_path(id))
+        .collect())
 }
 
 /// The exhaustive ordered list: the engine's pages of 1000.
@@ -876,7 +945,26 @@ async fn every_surface_shows_the_whole_list_in_order() -> Result<()> {
 
         // The list against the disk, for the queries a line scan answers.
         if let Some(d) = &q.disk {
-            let disk = disk_hits(&s.root, d);
+            let mut disk = disk_hits(&s.root, d);
+            if d.scoped {
+                let engine = s.engine.read().unwrap();
+                let files = scope_files(&engine, q)?;
+                let py = disk.iter().filter(|h| h.0.ends_with(".py")).count();
+                disk.retain(|h| files.contains(&h.0));
+                eprintln!(
+                    "{}: the scope holds {} files, {} of the {py} matching lines",
+                    q.name,
+                    files.len(),
+                    disk.len()
+                );
+                if files.len() < 2 || disk.len() >= py {
+                    problems.push(format!(
+                        "{}: the scope ({} files) should hold more than the anchor and less than everything",
+                        q.name,
+                        files.len()
+                    ));
+                }
+            }
             let listed: BTreeSet<Hit> = want.iter().filter(|h| h.1 > 0).cloned().collect();
             let capped: BTreeSet<&str> = items
                 .iter()
@@ -1111,4 +1199,145 @@ fn strip_timing(text: &str) -> String {
         .filter(|l| !l.contains(" ms"))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// The import graph through REST and MCP, against the generator's key:
+/// for every generated Python module, `/api/dependencies` and
+/// `/api/dependents` list exactly the modules it imports and that import
+/// it, and MCP `file_dependencies` lists the same under its two headings;
+/// MCP `dependency_overview` names the most imported module.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn graph_answers_match_the_key_on_rest_and_mcp() -> Result<()> {
+    let s = start().await?;
+    let cb = python();
+    let shown = |p: &str| format!("{ROOT}/py/{p}");
+    let mut imports: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut importers: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (from, tos) in cb.imports() {
+        for to in tos {
+            imports.entry(shown(from)).or_default().insert(shown(to));
+            importers.entry(shown(to)).or_default().insert(shown(from));
+        }
+    }
+    let http = reqwest::Client::new();
+    let mut problems = Vec::new();
+    let modules: Vec<String> = cb
+        .files
+        .keys()
+        .filter(|p| p.ends_with(".py"))
+        .map(|p| shown(p))
+        .collect();
+    assert!(modules.len() > 20, "{} modules", modules.len());
+    for (id, file) in modules.iter().enumerate() {
+        let mut rest = BTreeMap::new();
+        for side in ["dependencies", "dependents"] {
+            let v: Value = http
+                .get(format!("{}/api/{side}", s.web))
+                .query(&[("file", file.as_str())])
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            let got: BTreeSet<String> = v["files"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect();
+            let want = match side {
+                "dependencies" => imports.get(file),
+                _ => importers.get(file),
+            }
+            .cloned()
+            .unwrap_or_default();
+            if got != want {
+                problems.push(format!(
+                    "{file}: /api/{side} lists {got:?}, the key {want:?}"
+                ));
+            }
+            rest.insert(side, got);
+        }
+        let text = mcp_post(
+            &s,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": id + 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "file_dependencies",
+                    "arguments": {"path": file, "limit": 500},
+                }
+            }),
+        )
+        .await?;
+        let (mcp_imports, mcp_importers) = mcp_dependency_lists(&text);
+        if mcp_imports != rest["dependencies"] || mcp_importers != rest["dependents"] {
+            problems.push(format!(
+                "{file}: MCP file_dependencies lists imports {mcp_imports:?} and importers {mcp_importers:?}, REST {:?} and {:?}",
+                rest["dependencies"], rest["dependents"]
+            ));
+        }
+        let out = fcs(&s)
+            .args(["graph", "deps", "--limit", "500", "--"])
+            .arg(file)
+            .output()?;
+        let (cli_imports, cli_importers) =
+            mcp_dependency_lists(&String::from_utf8_lossy(&out.stdout));
+        if !out.status.success()
+            || cli_imports != rest["dependencies"]
+            || cli_importers != rest["dependents"]
+        {
+            problems.push(format!(
+                "{file}: `fcs graph deps` lists imports {cli_imports:?} and importers {cli_importers:?}, REST {:?} and {:?} ({})",
+                rest["dependencies"],
+                rest["dependents"],
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+    }
+    let most = importers
+        .iter()
+        .max_by_key(|(f, by)| (by.len(), std::cmp::Reverse((*f).clone())))
+        .map(|(f, _)| f.clone())
+        .unwrap();
+    let overview = mcp_post(
+        &s,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 0,
+            "method": "tools/call",
+            "params": {"name": "dependency_overview", "arguments": {}}
+        }),
+    )
+    .await?;
+    if !overview.contains(&most) {
+        problems.push(format!(
+            "dependency_overview does not name {most}, the most imported module:\n{overview}"
+        ));
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    Ok(())
+}
+
+/// The paths under MCP `file_dependencies`'s two headings, at one hop.
+fn mcp_dependency_lists(text: &str) -> (BTreeSet<String>, BTreeSet<String>) {
+    let (mut imports, mut importers) = (BTreeSet::new(), BTreeSet::new());
+    let mut section = None;
+    for line in text.lines() {
+        if line.starts_with("Imports (") {
+            section = Some(true);
+        } else if line.starts_with("Imported by (") {
+            section = Some(false);
+        } else if let Some(rest) = line.strip_prefix("  1  ") {
+            let path = rest.split("  ").next().unwrap_or(rest).to_string();
+            match section {
+                Some(true) => imports.insert(path),
+                Some(false) => importers.insert(path),
+                None => false,
+            };
+        }
+    }
+    (imports, importers)
 }

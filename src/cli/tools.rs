@@ -221,20 +221,60 @@ pub fn read(session: &Session, args: &ReadArgs) -> Result<(String, i32)> {
     Ok((text, 0))
 }
 
+/// Joins an imports-side and an importers-side neighbourhood: the second
+/// one's file (depth 0) is dropped, its other nodes, hidden levels and edges
+/// added, and `downstream` taken from it.
+fn merge_sides(mut first: Value, second: Value) -> Value {
+    for key in ["nodes", "hidden", "edges"] {
+        let (Some(into), Some(from)) = (
+            first.get_mut(key).and_then(Value::as_array_mut),
+            second.get(key).and_then(Value::as_array),
+        ) else {
+            continue;
+        };
+        for item in from {
+            let root = key == "nodes" && item["depth"].as_i64() == Some(0);
+            if !root && !into.contains(item) {
+                into.push(item.clone());
+            }
+        }
+    }
+    first["downstream"] = second["downstream"].clone();
+    first
+}
+
 /// `fcs graph …`.
 pub fn graph(session: &Session, cmd: &GraphCommand) -> Result<(String, i32)> {
     match cmd {
         GraphCommand::Deps(a) => {
             let sides = tool_text::Sides::parse(&a.direction).map_err(|e| anyhow!(e))?;
             let depth = usize::from(a.depth);
-            let mut set: Value = session.get_json(
-                "/api/graph/neighborhood",
-                &[
-                    ("file", a.path.clone()),
-                    ("depth", depth.to_string()),
-                    ("limit", a.limit.to_string()),
-                ],
-            )?;
+            // One walk per side: a file in an import cycle is both an import
+            // and an importer, and the both-sides neighbourhood would show it
+            // on one side only.
+            let mut set: Option<Value> = None;
+            for (wanted, side) in [
+                (sides.imports(), "imports"),
+                (sides.imported_by(), "imported_by"),
+            ] {
+                if !wanted {
+                    continue;
+                }
+                let part: Value = session.get_json(
+                    "/api/graph/neighborhood",
+                    &[
+                        ("file", a.path.clone()),
+                        ("depth", depth.to_string()),
+                        ("limit", a.limit.to_string()),
+                        ("side", side.to_string()),
+                    ],
+                )?;
+                set = Some(match set {
+                    None => part,
+                    Some(first) => merge_sides(first, part),
+                });
+            }
+            let mut set = set.expect("Sides covers at least one side");
             let file = set["file"].as_str().unwrap_or(&a.path).to_string();
             let imports: Option<Value> = if sides.imports() {
                 session

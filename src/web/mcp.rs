@@ -768,9 +768,29 @@ async fn file_dependencies(state: &WebState, a: DepsArgs) -> ToolResult {
     let depth = a.depth.unwrap_or(1).clamp(1, 4);
     let m = state.mcp_settings;
     let per_level = limit(a.limit, m.graph_default_limit, m.graph_max_limit);
-    let q = query(json!({ "file": a.path, "depth": depth, "limit": per_level }))?;
-    let Json(resp) = graph::neighborhood_handler(State(state.clone()), q).await?;
-    let set: tool_text::NeighborhoodJson = reshape(&resp)?;
+    // One walk per side: a file in an import cycle is both an import and an
+    // importer, and the both-sides neighbourhood would show it on one side only.
+    let mut set: Option<tool_text::NeighborhoodJson> = None;
+    for (wanted, side) in [
+        (sides.imports(), "imports"),
+        (sides.imported_by(), "imported_by"),
+    ] {
+        if !wanted {
+            continue;
+        }
+        let q = query(json!({ "file": a.path, "depth": depth, "limit": per_level, "side": side }))?;
+        let Json(resp) = graph::neighborhood_handler(State(state.clone()), q).await?;
+        let part: tool_text::NeighborhoodJson = reshape(&resp)?;
+        match &mut set {
+            None => set = Some(part),
+            Some(set) => {
+                set.nodes
+                    .extend(part.nodes.into_iter().filter(|n| n.depth != 0));
+                set.hidden.extend(part.hidden);
+            }
+        }
+    }
+    let set = set.expect("Sides covers at least one side");
     // The line of each direct import, from the file itself.
     let imports = if sides.imports() {
         let q = query(json!({ "file": set.file }))?;

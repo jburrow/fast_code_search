@@ -70,6 +70,12 @@ the upgrade; an index saved by this version cannot be read by 0.25.0.
 
 ### Fixed
 
+- **MCP `file_dependencies` and `fcs graph deps` list every importer.** A
+  file that both imports the file asked about and is imported by it (an
+  import cycle) was listed only under "Imports", so "Imported by" left it
+  out while its count said otherwise. Each side is now walked on its own,
+  so a file in a cycle is listed under both. `GET /api/graph/neighborhood`
+  takes a new `side` parameter (`imports` or `imported_by`) for this.
 - **A watched server no longer grows its memory with every edit.** Each
   time a file was indexed again, its imports that point outside the
   project were parked again without the old entries being dropped, and a
