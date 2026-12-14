@@ -1638,6 +1638,11 @@ struct SymbolNamesRebuild {
     replaced: bool,
 }
 
+/// The `spec_keys` key of every import that starts at `super::` or
+/// `crate::` (see `SearchEngine::note_added_rust_module`). No import path
+/// segment holds a `:`, so it names no file.
+const RUST_RELATIVE_KEY: &str = "::relative";
+
 pub struct SearchEngine {
     pub file_store: LazyFileStore,
     pub trigram_index: TrigramIndex,
@@ -2201,6 +2206,7 @@ impl SearchEngine {
             // path (no realpath walk per file). Batch new files so folder
             // ancestor counts are aggregated once per folder.
             if let Some(canonical) = self.file_store.shared_path(file_id).cloned() {
+                self.note_added_rust_module(&canonical);
                 if self.in_import_graph(&canonical) {
                     if reindexed {
                         self.dependency_index
@@ -2692,6 +2698,38 @@ impl SearchEngine {
         }
     }
 
+    /// A Rust file that is a module (`lib.rs`, `main.rs`, `mod.rs`, `x.rs`)
+    /// is where `super::` and `crate::` paths from the files below it end,
+    /// and those paths need not name it (`use super::super::f0;` names
+    /// neither `lib` nor its folder), so the stems in
+    /// [`Self::note_added_file`] do not reach them. Once the graph is
+    /// settled, the files below it with such an import are resolved again.
+    /// Costs the files below the new module, and only when one appears.
+    fn note_added_rust_module(&mut self, canonical: &Path) {
+        if !self.graph_settled {
+            return;
+        }
+        let Some(name) = crate::utils::file_name_fast(canonical).and_then(|s| s.to_str()) else {
+            return;
+        };
+        let Some(stem) = name.strip_suffix(".rs") else {
+            return;
+        };
+        let Some(relative) = self.spec_keys.get(RUST_RELATIVE_KEY) else {
+            return;
+        };
+        let Some(parent) = crate::utils::parent_fast(canonical) else {
+            return;
+        };
+        let below = match stem {
+            "lib" | "main" | "mod" => parent.to_path_buf(),
+            _ => parent.join(stem),
+        };
+        let ids = self.file_store.ids_under(&below);
+        self.dirty_importers
+            .extend(ids.into_iter().filter(|id| relative.contains(id)));
+    }
+
     /// Visit each lowercase path segment of an import string without allocating
     /// a `Vec<String>` or temporary `String`s for keys already present in the map.
     fn for_each_import_key(import: &str, mut f: impl FnMut(&str)) {
@@ -2716,6 +2754,9 @@ impl SearchEngine {
             }
         }
 
+        if import.starts_with("super::") || import.starts_with("crate::") {
+            f(RUST_RELATIVE_KEY);
+        }
         if import.is_ascii() {
             let bytes = import.as_bytes();
             let mut start = 0usize;

@@ -25,7 +25,8 @@
 //! after a save and reload, and when the watcher indexed the tree file by
 //! file.
 //!
-//! Seeds: `FCS_RSGEN_SEEDS=1,2,3` (default 1 to 6).
+//! Seeds: `FCS_RSGEN_SEEDS=1,2,3` (default 1 to 6), plus the seeds in
+//! [`FIXED_SEEDS`], which always run.
 
 use fast_code_search::check::{Corpus, History};
 use fast_code_search::config::IndexerConfig;
@@ -294,12 +295,24 @@ fn fcs_edges(corpus: &Corpus, root: &Path) -> BTreeSet<(String, String)> {
         .collect()
 }
 
+/// Seeds that once failed on `main`, run on every pull request and push.
+/// - 531197 (#299): `use super::super::super::super::f0;` in a file the
+///   watcher indexed before `lib.rs` never got its edge, because the path
+///   names neither `lib` nor its folder.
+const FIXED_SEEDS: &[u64] = &[531197];
+
 #[test]
 fn rust_import_graph_matches_the_generated_key() {
-    let seeds: Vec<u64> = std::env::var("FCS_RSGEN_SEEDS")
+    let mut seeds: Vec<u64> = std::env::var("FCS_RSGEN_SEEDS")
         .ok()
         .map(|v| v.split(',').filter_map(|s| s.trim().parse().ok()).collect())
         .unwrap_or_else(|| (1..=6).collect());
+    seeds.extend(
+        FIXED_SEEDS
+            .iter()
+            .filter(|s| !seeds.contains(s))
+            .collect::<Vec<_>>(),
+    );
     let has_rustc = Command::new("rustc").arg("--version").output().is_ok();
     let mut failures = Vec::new();
     for seed in seeds {

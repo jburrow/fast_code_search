@@ -44,6 +44,14 @@ the upgrade; an index saved by this version cannot be read by 0.25.0.
 
 ### Fixed
 
+- **The watcher no longer drops Rust `super::` edges to a module file
+  indexed after the importer.** `use super::super::f0;` names neither
+  `lib.rs` nor its folder, so when the watcher indexed the importing file
+  before `lib.rs` (or before the parent module file), the edge was never
+  drawn, and `deps:`/`rdeps:` and `fcs impact` missed it until a rebuild.
+  A new Rust module file now resolves the `super::` and `crate::` imports
+  of the files below it again. Found by the seeded Rust graph oracle
+  (#299).
 - **A server that runs for a long time no longer slows down as files
   change.** Until the next save, text search, symbol search,
   `/api/symbols` and `/api/status` (MCP `index_status`) got slower with
