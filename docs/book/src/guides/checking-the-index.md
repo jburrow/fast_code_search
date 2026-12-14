@@ -45,6 +45,15 @@ file watching off, files changed since the last scan show up as
 `changed`, `gone`, `missing` or `extra` until the server rescans them;
 the output says so.
 
+Branch folders ([`[indexer.branches]`](branches.md)) are not watched;
+the server rescans them every `rescan_secs`. When a branch file differs
+from the index, the check waits for the next rescan if that is due within
+30 seconds (`rescan_secs` of 15 or less), and reports the file only if a
+whole rescan missed it. With a longer `rescan_secs` (300 by default) it
+does not wait: branch files changed since the last rescan are listed as
+`branches: N files changed since the last rescan of the branch folders`
+(`awaiting_branch_rescan` in the JSON), not counted as problems.
+
 What each kind means:
 
 | Kind | Meaning |
@@ -58,6 +67,7 @@ What each kind means:
 | `*.unreadable` | Can't be read (reported, not counted as a problem) |
 | `folders: N could not be read` | Folders the last scan could not list, so their files are not indexed (reported, not counted as a problem; `--show-paths` names them) |
 | `folders: N could not be watched` | Folders the file watcher could not watch (reported, not counted) |
+| `branches: N files changed since the last rescan` | Branch-folder files the next timed rescan will index (reported, not counted) |
 | `invariants.*` | The index disagrees with itself: a bug, please report it |
 
 The same report is available as JSON from `GET /api/check`. It accepts

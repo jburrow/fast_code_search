@@ -28,7 +28,8 @@ use crate::config::IndexerConfig;
 use crate::search::engine::{FileCheck, InvariantReport};
 use crate::search::{engine_lock, FileDiscoveryIterator, PartialIndexedFile, SearchEngine};
 use std::collections::{BTreeMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
@@ -91,6 +92,13 @@ pub struct IntegrityReport {
     /// Folders the watcher could not watch (examples: `folders.unwatched`).
     #[serde(default)]
     pub unwatched_folders: usize,
+    /// Branch-folder files out of step with the disk while no timed rescan
+    /// of the branch folders (`[indexer.branches] rescan_secs`) has run
+    /// since the check began: expected, as the branch root is not watched,
+    /// so reported, not counted as problems. Examples under
+    /// `branches.awaiting_rescan`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub awaiting_branch_rescan: usize,
     /// The startup build was still running (differences are expected).
     pub building: bool,
     /// How long the check took.
@@ -104,6 +112,10 @@ pub struct IntegrityReport {
     /// Example paths (display form) per kind, `kind` prefixed by its group
     /// (`invariants.path_map`, `content.changed`, `discovery.missing`).
     pub examples: BTreeMap<String, Vec<String>>,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 impl IntegrityReport {
@@ -181,6 +193,26 @@ impl IntegrityReport {
                 &self.discovery,
             ),
             None => line(&mut out, "discovery: not run".into()),
+        }
+        if self.awaiting_branch_rescan > 0 {
+            line(
+                &mut out,
+                format!(
+                    "branches: {} files changed since the last rescan of the branch folders \
+                     (indexed at the next one)",
+                    self.awaiting_branch_rescan
+                ),
+            );
+            if with_paths {
+                for e in self
+                    .examples
+                    .get("branches.awaiting_rescan")
+                    .into_iter()
+                    .flatten()
+                {
+                    line(&mut out, format!("    {e}"));
+                }
+            }
         }
         for (n, kind, what) in [
             (
@@ -263,6 +295,18 @@ impl IntegrityReport {
         out
     }
 
+    /// Count a branch-folder file that no rescan has picked up yet.
+    fn add_awaiting_rescan(&mut self, example: String, max_examples: usize) {
+        self.awaiting_branch_rescan += 1;
+        let examples = self
+            .examples
+            .entry("branches.awaiting_rescan".to_string())
+            .or_default();
+        if examples.len() < max_examples {
+            examples.push(example);
+        }
+    }
+
     fn add(&mut self, group: &str, kind: &str, example: String, max_examples: usize) {
         let counts = match group {
             "content" => &mut self.content,
@@ -339,11 +383,33 @@ fn check_on_this_pool(
         }
     };
     report.content_checked = picked.len();
+    let rescans = BranchRescans::new(engine, config);
+    let since = rescans.as_ref().map(BranchRescans::count);
     let mut differing = check_files(engine, &picked);
     if !differing.is_empty() {
         settle(engine);
         let again: Vec<u32> = differing.iter().map(|(id, _, _)| *id).collect();
         differing = check_files(engine, &again);
+    }
+    if let (Some(r), Some(since)) = (&rescans, since) {
+        let in_branch = |id: u32| {
+            read(engine)
+                .file_store
+                .get_path(id)
+                .is_some_and(|p| p.starts_with(&*r.root))
+        };
+        if differing.iter().any(|(id, _, _)| in_branch(*id)) {
+            if r.wait_since(since) {
+                let again: Vec<u32> = differing.iter().map(|(id, _, _)| *id).collect();
+                differing = check_files(engine, &again);
+            } else {
+                let (waiting, rest) = differing.into_iter().partition(|(id, _, _)| in_branch(*id));
+                differing = rest;
+                for (_, path, _) in waiting {
+                    report.add_awaiting_rescan(path, opts.examples);
+                }
+            }
+        }
     }
     for (_, path, check) in differing {
         if let Some(kind) = file_check_kind(check) {
@@ -352,10 +418,21 @@ fn check_on_this_pool(
     }
 
     if opts.discovery {
+        let since = rescans.as_ref().map(BranchRescans::count);
         let mut diff = discovery_diff(engine, config);
         if !diff.missing.is_empty() || !diff.extra.is_empty() || !diff.unreadable.is_empty() {
             settle(engine);
             diff = diff.still_in(discovery_diff(engine, config));
+        }
+        let mut waiting = Vec::new();
+        if let (Some(r), Some(since)) = (&rescans, since) {
+            if diff.touches(&r.root) {
+                if r.wait_since(since) {
+                    diff = diff.still_in(discovery_diff(engine, config));
+                } else {
+                    waiting = diff.take_under(&r.root);
+                }
+            }
         }
         report.on_disk = Some(diff.on_disk);
         let e = read(engine);
@@ -367,6 +444,9 @@ fn check_on_this_pool(
             for p in paths {
                 report.add("discovery", kind, e.make_display_path(p), opts.examples);
             }
+        }
+        for p in waiting {
+            report.add_awaiting_rescan(e.make_display_path(&p), opts.examples);
         }
     }
 
@@ -461,6 +541,59 @@ fn settle(engine: &Arc<RwLock<SearchEngine>>) {
     }
 }
 
+/// The longest a check waits for a timed rescan of the branch folders.
+/// With a longer `rescan_secs` (300 by default), branch files changed
+/// since the last rescan are reported as awaiting it instead.
+const MAX_BRANCH_WAIT: Duration = Duration::from_secs(30);
+
+/// The timed rescans of the branch folders, when the server runs them. The
+/// branch root is not watched, so a branch file added, changed or removed
+/// since the last rescan differs from the index until the next one, which
+/// is how branch folders are meant to work, not a lost change.
+struct BranchRescans {
+    root: Arc<Path>,
+    every: Duration,
+    finished: Arc<AtomicU64>,
+}
+
+impl BranchRescans {
+    fn new(engine: &Arc<RwLock<SearchEngine>>, config: &IndexerConfig) -> Option<Self> {
+        let secs = config.branches.as_ref()?.rescan_secs;
+        let root = config.branch_layout()?.root;
+        let e = read(engine);
+        (secs > 0 && e.watching).then(|| Self {
+            root,
+            every: Duration::from_secs(secs),
+            finished: Arc::clone(&e.watch_backlog.branch_rescans),
+        })
+    }
+
+    fn count(&self) -> u64 {
+        self.finished.load(Ordering::Acquire)
+    }
+
+    /// Wait until a whole rescan has run since the count was `since` (the
+    /// second to finish after it started after it), if that can happen
+    /// within [`MAX_BRANCH_WAIT`]. Whether one has.
+    fn wait_since(&self, since: u64) -> bool {
+        let done = || self.count() >= since + 2;
+        if done() {
+            return true;
+        }
+        if self.every * 2 > MAX_BRANCH_WAIT {
+            return false;
+        }
+        let deadline = Instant::now() + self.every * 2 + SETTLE;
+        while Instant::now() < deadline {
+            if done() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        false
+    }
+}
+
 /// How the indexed file set differs from a fresh walk of the disk.
 #[derive(Debug, Default)]
 pub struct DiscoveryDiff {
@@ -475,6 +608,28 @@ pub struct DiscoveryDiff {
 }
 
 impl DiscoveryDiff {
+    /// Whether any difference is under `root`.
+    fn touches(&self, root: &Path) -> bool {
+        self.missing
+            .iter()
+            .chain(&self.extra)
+            .chain(&self.unreadable)
+            .any(|p| p.starts_with(root))
+    }
+
+    /// Take the differences under `root` out (all kinds together).
+    fn take_under(&mut self, root: &Path) -> Vec<PathBuf> {
+        let mut taken = Vec::new();
+        for list in [&mut self.missing, &mut self.extra, &mut self.unreadable] {
+            let (under, rest): (Vec<_>, Vec<_>) = std::mem::take(list)
+                .into_iter()
+                .partition(|p| p.starts_with(root));
+            *list = rest;
+            taken.extend(under);
+        }
+        taken
+    }
+
     /// The differences of `self` that `again`, a later walk, finds too
     /// (with `again`'s file count). A second walk while files keep changing
     /// finds other passing differences, the files changed during it; only a
@@ -881,5 +1036,87 @@ mod tests {
         let got = rx.recv_timeout(Duration::from_secs(60));
         release.store(true, Ordering::Release);
         assert_eq!(got.expect("the check waited for rayon's global pool"), 0);
+    }
+
+    /// The branch root is not watched: a branch file written since the last
+    /// timed rescan is not in the index yet, by design. With a rescan too
+    /// far off to wait for, the check reports it as awaiting the rescan,
+    /// not as a problem; a base file is still a problem. With a short
+    /// rescan the check waits for one, and a file a whole rescan missed is
+    /// a problem (found by the soak: `discovery.missing` for a branch
+    /// folder made just before a check).
+    #[test]
+    fn branch_files_wait_for_the_branch_rescan() {
+        let dir = tempfile::tempdir().unwrap();
+        let top = dir.path().canonicalize().unwrap();
+        let (base, branches) = (top.join("base"), top.join("branches"));
+        std::fs::create_dir_all(branches.join("feat")).unwrap();
+        std::fs::create_dir_all(&base).unwrap();
+        for i in 0..5 {
+            std::fs::write(base.join(format!("m{i}.py")), format!("x = {i}\n")).unwrap();
+        }
+        std::fs::write(branches.join("feat/m1.py"), "x = 'feat'\n").unwrap();
+        let config_with = |rescan_secs| {
+            let mut c = IndexerConfig {
+                paths: vec![base.to_string_lossy().to_string()],
+                watch: false,
+                branches: Some(crate::config::BranchesConfig {
+                    root: branches.to_string_lossy().into_owned(),
+                    base: Some(base.to_string_lossy().into_owned()),
+                    symbols: false,
+                    rescan_secs,
+                }),
+                ..Default::default()
+            };
+            c.include_branch_roots();
+            c
+        };
+        let config = config_with(300);
+        let engine = build(&config);
+        engine.write().unwrap().watching = true;
+        let opts = IntegrityOptions {
+            content_files: None,
+            ..Default::default()
+        };
+        let report = check(&engine, &config, &opts);
+        assert_eq!(report.problems(), 0, "{}", report.render(true));
+        assert_eq!(report.awaiting_branch_rescan, 0);
+
+        // A new branch folder and a changed branch file, plus a new base
+        // file (watched, so a lost change when nothing picks it up).
+        std::fs::create_dir_all(branches.join("fix")).unwrap();
+        std::fs::write(branches.join("fix/m2.py"), "x = 'fix'\n").unwrap();
+        std::fs::write(branches.join("feat/m1.py"), "x = 'feat, longer now'\n").unwrap();
+        std::fs::write(base.join("new.py"), "y = 1\n").unwrap();
+        let report = check(&engine, &config, &opts);
+        assert_eq!(report.awaiting_branch_rescan, 2, "{}", report.render(true));
+        assert_eq!(report.discovery.get("missing"), Some(&1));
+        assert_eq!(report.problems(), 1, "{}", report.render(true));
+        let text = report.render(true);
+        assert!(
+            text.contains("fix/m2.py") && text.contains("since the last rescan"),
+            "{text}"
+        );
+
+        // A one-second rescan: the check waits for one. These rescans
+        // index nothing, so the branch files are problems now.
+        let config = config_with(1);
+        let rescans = Arc::clone(&engine.read().unwrap().watch_backlog.branch_rescans);
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let ticker = {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Acquire) {
+                    std::thread::sleep(Duration::from_millis(200));
+                    rescans.fetch_add(1, Ordering::AcqRel);
+                }
+            })
+        };
+        let report = check(&engine, &config, &opts);
+        stop.store(true, Ordering::Release);
+        ticker.join().unwrap();
+        assert_eq!(report.awaiting_branch_rescan, 0, "{}", report.render(true));
+        assert_eq!(report.discovery.get("missing"), Some(&2));
+        assert_eq!(report.content.get("changed"), Some(&1));
     }
 }

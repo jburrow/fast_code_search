@@ -44,6 +44,13 @@ the upgrade; an index saved by this version cannot be read by 0.25.0.
 
 ### Fixed
 
+- `fcs check --live` and `/api/check` no longer report branch-folder files
+  as missing or changed when the timed branch rescan simply has not run
+  yet. With `rescan_secs` of 15 or less the check waits for the next
+  rescan; with a longer one, such files are listed under
+  `branches: N files changed since the last rescan` and not counted as
+  problems.
+
 - **gRPC on the shared port is no longer 40 ms slower than REST.** With
   `[server] single_port = true` (or `--single-port`), every gRPC call
   waited about 40 ms for Nagle's algorithm and the client's delayed
