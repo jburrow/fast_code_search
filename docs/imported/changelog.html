@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-04e585a4.js";
+            window.path_to_searchindex_js = "../searchindex-9cf604f9.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-a766537b.js"></script>
@@ -264,6 +264,21 @@ newer, the versions Tailwind 4 supports.</p>
 </ul>
 <h3 id="fixed"><a class="header" href="#fixed">Fixed</a></h3>
 <ul>
+<li>
+<p><strong>A watched server no longer grows its memory with every edit.</strong> Each
+time a file was indexed again, its imports that point outside the
+project were parked again without the old entries being dropped, and a
+deleted file stayed in the table that finds which files import a name.
+Under a steady stream of edits (tokio + Django, 50 edits a second) the
+import tables grew from 3 MB to 65 MB in a few minutes and kept going;
+they now stay at about 3 MB. A 3-hour soak at 5 edits a second had shown
+resident memory rising by about 40 MB an hour.</p>
+</li>
+<li>
+<p><code>fcs check --live</code> and <code>/api/check</code> no longer report a file that was
+edited again while the check ran as changed; such a file is looked at
+again (up to four times) once the watcher has caught up.</p>
+</li>
 <li>
 <p><strong>The branch filters stay hidden when the server has no branch folders.</strong>
 The search page meant to show <strong>BRANCH</strong> and <strong>ONLY FILES CHANGED ON</strong>

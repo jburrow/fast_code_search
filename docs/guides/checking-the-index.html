@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-04e585a4.js";
+            window.path_to_searchindex_js = "../searchindex-9cf604f9.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-a766537b.js"></script>
@@ -219,7 +219,10 @@ second gets 429 until the first is done.</li>
 </ul>
 <p>A change the watcher has not applied yet looks like a difference for a
 moment. Anything found is checked a second time, once the watcher has
-caught up (or after ten seconds), and only what remains is reported. With
+caught up (or after ten seconds), and only what remains is reported. A
+file that changed on disk again in between is looked at again, up to four
+times, so a file that is being edited all the time is not reported just
+for being busy. With
 file watching off, files changed since the last scan show up as
 <code>changed</code>, <code>gone</code>, <code>missing</code> or <code>extra</code> until the server rescans them;
 the output says so.</p>

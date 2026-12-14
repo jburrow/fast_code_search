@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-04e585a4.js";
+            window.path_to_searchindex_js = "../searchindex-9cf604f9.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-a766537b.js"></script>
@@ -215,10 +215,10 @@ one answer while files change.</p>
 </thead>
 <tbody>
 <tr><td>Clients (<code>--clients</code>, 8)</td><td>Call a weighted mix of APIs and time each call. REST: <code>/api/search</code> as text, as a common word (<code>self</code>, <code>return</code>, <code>test</code>, <code>the</code>), as regex, symbols and references, plus <code>/api/symbols</code> and <code>/api/file</code>, and a search walked page by page to its last hit. MCP over HTTP: <code>search_code</code> in every mode, <code>read_file</code> and <code>index_status</code>. gRPC <code>Search</code> as text, regex and symbols. The import graph: <code>/api/dependencies</code>, <code>/api/dependents</code> and <code>/api/graph/neighborhood</code> for files with imports or importers, MCP <code>file_dependencies</code> and <code>dependency_overview</code>. Branch folders: <code>branch:static-N</code> searches through REST and MCP, <code>/api/branches</code> and MCP <code>list_branches</code>. Any answer other than 200 is an error. A 429 “busy” is counted on its own. A page walk must not list a hit twice and must end where <code>total_matches</code> says, unless the index changed during the walk (or <code>/api/status</code> could not say when it last changed, because the server was applying changes at that moment): offset paging is only stable while the index stands still (see <a href="../reference/matching.html">How matching compares</a>), so those walks are counted apart and do not fail the run. The settle walks run with the editor paused, and there any repeat fails.</td></tr>
-<tr><td>Editor (<code>--edits-per-sec</code>, 5)</td><td>Appends a comment to an existing <code>.rs</code> or <code>.py</code> file, half the time in one append and half by renaming a whole new copy over the file (as many editors save). Creates a file under <code>_soak/</code> that defines a function, renames or deletes one of those, or renames or deletes a whole <code>_soak/</code> folder. Every <code>--burst-every</code> seconds (60) it adds <code>--burst-files</code> files (100) in one new folder at once, as a checkout or an unpacked archive does. One change in ten (with branches) is to a branch folder of its own (<code>dyn-N</code>): a new one holding canary copies of three base files, a canary appended to one of its files, the folder renamed, or the folder removed. Every change carries a unique made-up word, called a canary. The editor never changes a line that was there at the start, nor a <code>static-</code> branch.</td></tr>
+<tr><td>Editor (<code>--edits-per-sec</code>, 5)</td><td>Appends a comment to an existing <code>.rs</code> or <code>.py</code> file, half the time in one append and half by renaming a whole new copy over the file (as many editors save). Creates a file under <code>_soak/</code> that defines a function, renames or deletes one of those, or renames or deletes a whole <code>_soak/</code> folder. Every <code>--burst-every</code> seconds (60) it adds <code>--burst-files</code> files (100) in one new folder at once, as a checkout or an unpacked archive does. One change in ten (with branches) is to a branch folder of its own (<code>dyn-N</code>): a new one holding canary copies of three base files, a canary appended to one of its files, the folder renamed, or the folder removed; it keeps at most 24 such folders (at the cap, a new one is a removal instead), so the tree stays about the same size however long the run. Every change carries a unique made-up word, called a canary. The editor never changes a line that was there at the start, nor a <code>static-</code> branch.</td></tr>
 <tr><td>Canary checker</td><td>Waits until every API agrees on each change, and records how long that took. REST text search must find the canary in exactly the file it is in now: after a rename, at the new path and not the old one; after a delete, nowhere. For a canary that is a function name, REST and MCP symbol search must say the same. A branch canary is searched with <code>changed:*</code> (a search without a branch filter covers the base only): it must be in exactly its branch file, under the new name after a rename, and nowhere after a removal. A canary not agreed on after <code>--max-canary-secs</code> (30) is late. A canary whose file is renamed again before the first rename showed is replaced by the new one (counted in the report).</td></tr>
 <tr><td>Steady checker</td><td>Asks searches whose answer cannot change while the editor runs, because the editor never touches an original line and writes nothing they match: the seven words and five regexes of the settle; five words under <code>branch:static-N</code> for each fixed branch; seven symbol and five reference searches; and the dependencies and dependents of up to 12 files with imports or importers (the editor never changes an import). Each search is asked as one page, through REST, MCP and gRPC in turn, the whole run long, while files change; the graph answers through REST. The word and regex answers must equal <code>rg</code> over the tree before the first change, and a <code>branch:</code> answer must equal <code>rg</code> over the files the branches guide says that view covers (the branch’s own files, and the base’s at every path it does not hold); the symbol, reference and graph answers must equal the server’s own first answer (there is no outside oracle for those). Any other answer is a difference. This is what catches a hit that drops out while its file, or a file near it, is being re-indexed.</td></tr>
-<tr><td>Sampler</td><td>Every 5 seconds: the server’s <code>RssAnon</code>, the changes it has not applied yet, and the latency of the calls made since the last sample.</td></tr>
+<tr><td>Sampler</td><td>Every 5 seconds: the server’s <code>RssAnon</code>, the files in its index, the changes it has not applied yet, and the latency of the calls made since the last sample. The report gives the file count at the start and the end, so a memory or latency trend can be told apart from a tree that grew.</td></tr>
 </tbody>
 </table>
 </div>
@@ -297,6 +297,35 @@ differences from <code>rg</code> and a clean check. Memory went from 176 to 241 
 (max 254 MB), and grew by 79 MB/hour over the second half. One page walk
 listed a hit twice while files were changing. That run is what led to
 counting such walks apart and documenting the limitation.</p>
+<h2 id="three-hours-on-a-laptop-2026-12-14"><a class="header" href="#three-hours-on-a-laptop-2026-12-14">Three hours on a laptop (2026-12-14)</a></h2>
+<p>Main at <code>ad46256</code> (with #300, #302, #309), a 4-core / 8-thread laptop,
+tokio + Django, 8 clients, 5 edits a second, settles every 30 minutes,
+saves every 2,000 changes, 180 minutes: about 10 million calls with 0
+errors and 0 “busy”, 118,694 canaries with none late, 41,070 steady
+searches over REST, MCP and gRPC with 0 differences, 0 differences from
+<code>rg</code> at all six settles, and every check clean. <code>index_status</code> stayed at
+0.4 to 0.6 ms (median, first against last 15 minutes; 1.1 to 3.5 ms
+before #300).</p>
+<p>Two trends led to fixes:</p>
+<ul>
+<li><strong>Memory rose by about 42 MB an hour.</strong> Run here at 50 edits a second,
+the index’s own estimate showed the import tables growing from 37 to
+65 MB in 3 minutes while the file count stayed the same: a file indexed
+again parked its unresolved imports again without dropping the old
+entries, and a deleted file stayed in the import key map. With the fix
+they stay at 3.4 MB, and resident memory levelled off at about 260 MB
+for the last 15 minutes of a 20-minute run at that rate (it had kept
+climbing to 340 MB).</li>
+<li><strong>MCP search slowed (median text 8.5 to 11.9 ms), REST did not.</strong> The
+editor’s own branch folders were made more often than removed, so the
+tree gained about 2,000 files in 3 hours, and MCP search also matches
+every file’s path. The editor now caps them (above). At 50 edits a
+second with the cap, the file count stayed at about 6,450 and MCP and
+REST search stayed level.</li>
+</ul>
+<p>The faster run also found <code>/api/check</code> reporting a file as changed when
+it had been edited again during the check’s second look; the check now
+looks again while such a file keeps changing on disk.</p>
 <h2 id="known-gaps"><a class="header" href="#known-gaps">Known gaps</a></h2>
 <ul>
 <li>The settle compares only REST text and regex searches with <code>rg</code>. Symbol
