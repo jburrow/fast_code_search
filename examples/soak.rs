@@ -358,6 +358,9 @@ struct Sample {
     secs: f64,
     rss_anon_mb: Option<f64>,
     pending: Option<u64>,
+    /// Files in the index (`/api/status` `num_files`), to tell a server
+    /// that grows from a tree that grows.
+    files: Option<u64>,
     p50_ms: f64,
     p99_ms: f64,
     calls: usize,
@@ -763,6 +766,10 @@ fn client_loop(run: Arc<Run>, seed: u64) {
     }
 }
 
+/// Branch folders the editor keeps at most, so the tree stays about the
+/// same size however long the soak runs.
+const MAX_DYN_BRANCHES: usize = 24;
+
 /// Changes files at `rate` a second while not paused, each with a canary.
 ///
 /// It never changes a line that was there at the start: it appends canary
@@ -853,7 +860,14 @@ impl Editor {
     /// of three base files, a canary appended to a branch file, a branch
     /// renamed, or a branch removed.
     fn branch_step(&mut self, root: &Path) -> Result<Vec<Canary>> {
-        let roll = self.rng.below(100);
+        let mut roll = self.rng.below(100);
+        // At the cap, a new branch folder is a removal instead: creates
+        // outnumber removals, and without a cap the tree grew by about 2,000
+        // files over 3 hours, which looked like the server slowing down and
+        // growing (laptop soak, 2026-12-14).
+        if roll < 35 && self.dyn_branches.len() >= MAX_DYN_BRANCHES {
+            roll = 99;
+        }
         let mut out = Vec::new();
         if self.dyn_branches.is_empty() || roll < 35 {
             self.next += 1;
@@ -1854,12 +1868,16 @@ fn main() -> Result<()> {
             let mut last = Instant::now();
             while !run.stop.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_secs(5));
-                let pending = http
+                let status = http
                     .get(format!("{}/api/status", run.base))
                     .send()
                     .and_then(|r| r.json::<Value>())
-                    .ok()
-                    .and_then(|v| pending_changes(&v));
+                    .ok();
+                let pending = status.as_ref().and_then(pending_changes);
+                let files = status
+                    .as_ref()
+                    .and_then(|v| v.get("num_files"))
+                    .and_then(Value::as_u64);
                 let lat = if last.elapsed() >= Duration::from_secs(60) {
                     last = Instant::now();
                     std::mem::take(&mut run.shared.lock().unwrap().minute)
@@ -1870,6 +1888,7 @@ fn main() -> Result<()> {
                     secs: t0.elapsed().as_secs_f64(),
                     rss_anon_mb: rss_anon_mb(pid),
                     pending,
+                    files,
                     p50_ms: pct(&lat, 50.0),
                     p99_ms: pct(&lat, 99.0),
                     calls: lat.len(),
@@ -2170,6 +2189,12 @@ fn markdown(r: &Report) -> String {
     ));
     for w in &r.walks_moved_samples {
         s.push_str(&format!("  - {w}\n"));
+    }
+    let indexed: Vec<u64> = r.samples.iter().filter_map(|x| x.files).collect();
+    if let (Some(first), Some(last)) = (indexed.first(), indexed.last()) {
+        s.push_str(&format!(
+            "Files in the index: start {first}, end {last} (memory and latency trends move with this).\n"
+        ));
     }
     let mb = |v: Option<f64>| v.map_or("–".into(), |m| format!("{m:.0} MB"));
     s.push_str(&format!(

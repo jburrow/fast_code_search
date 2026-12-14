@@ -40,7 +40,10 @@ Add `--show-paths` to list example files for each kind of problem, or
 
 A change the watcher has not applied yet looks like a difference for a
 moment. Anything found is checked a second time, once the watcher has
-caught up (or after ten seconds), and only what remains is reported. With
+caught up (or after ten seconds), and only what remains is reported. A
+file that changed on disk again in between is looked at again, up to four
+times, so a file that is being edited all the time is not reported just
+for being busy. With
 file watching off, files changed since the last scan show up as
 `changed`, `gone`, `missing` or `extra` until the server rescans them;
 the output says so.

@@ -5802,3 +5802,47 @@ fn test_an_empty_branch_folder_is_a_branch_that_looks_like_the_base() {
         ]
     );
 }
+
+/// A watched index re-parks a file's unresolved imports each time the file
+/// is resolved again, and a removed file used to keep its id in the import
+/// key map. Both grew with every edit for as long as the server ran (soak,
+/// 2026-12-14: the import tables went from 37 to 65 MB in 3 minutes). The
+/// waiting list now stays proportional to what is parked, and the key map
+/// to the files that exist.
+#[test]
+fn import_tables_stay_bounded_under_edits() {
+    let temp_dir = TempDir::new().unwrap();
+    let main_path = temp_dir.path().join("main.py");
+    fs::write(&main_path, "import os\nimport missing_one\n").unwrap();
+    let mut engine = SearchEngine::new();
+    engine.index_file(&main_path).unwrap();
+    engine.finalize();
+    for round in 0..6_000 {
+        // Edited: its imports change, so it is resolved again and its
+        // unresolved imports parked again.
+        let text = format!("import os\nimport missing_{}\n", round % 3);
+        fs::write(&main_path, text).unwrap();
+        engine.update_file(&main_path).unwrap();
+        // A file made and deleted, with an import of its own.
+        let extra = temp_dir.path().join(format!("extra_{round}.py"));
+        fs::write(&extra, format!("import gone_{round}\n")).unwrap();
+        engine.update_file(&extra).unwrap();
+        engine.resolve_imports_incremental();
+        engine.remove_file(&extra);
+        engine.resolve_imports_incremental();
+    }
+    let parked = engine.waiting_imports_count();
+    assert!(parked <= 4, "parked {parked}");
+    assert!(
+        engine.waiting_imports.len() <= 2 * 4096 + parked,
+        "waiting list holds {} slots for {parked} parked imports",
+        engine.waiting_imports.len()
+    );
+    assert!(
+        engine.spec_keys.len() < 20,
+        "key map holds {} keys for one live file",
+        engine.spec_keys.len()
+    );
+    let ids: usize = engine.spec_keys.values().map(|s| s.len()).sum();
+    assert!(ids < 20, "key map holds {ids} ids");
+}
