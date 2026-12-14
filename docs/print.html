@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "searchindex-2ac44a44.js";
+            window.path_to_searchindex_js = "searchindex-30adc739.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-a766537b.js"></script>
@@ -5039,28 +5039,43 @@ scrub_invariants_minutes = 60.0
 </code></pre>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="index-file-format"><a class="header" href="#index-file-format">Index file format</a></h1>
-<p>The persisted index (<code>index_path</code>) is a single file, format <strong>v15</strong>, magic
-<code>FCSIDX12</code>. Everything is little-endian.</p>
+<p>The persisted index (<code>index_path</code>) is a single file, format <strong>v16</strong>, magic
+<code>FCSIDX13</code>. Everything is little-endian.</p>
 <pre><code class="language-text">magic[8]  version:u32  crc:u32  meta_len:u64  dir_count:u32  bitmaps_len:u64   (36-byte header)
-META     bincode-encoded metadata (see below)
+META     the metadata, in sections (see below)
 DIR      dir_count × { trigram[3], pad[1], offset:u64, len:u32 }, sorted by trigram
 BITMAPS  the Roaring bitmaps, back to back; DIR offsets index this region
 </code></pre>
 <p><code>crc</code> is a CRC-32 over META, DIR and BITMAPS. On load the file is
 memory-mapped, the magic and both version fields are checked, the section
 lengths are validated against the file size, the checksum is verified, and
-the directory is checked to be sorted and in bounds before any bincode
-decoding happens, so a truncated, corrupt or foreign file is rejected
+the directory is checked to be sorted and in bounds before the metadata
+is decoded, so a truncated, corrupt or foreign file is rejected
 early and cheaply. The server then keeps the file mapped and reads the
 bitmaps in place: a query decodes only the lists for its trigrams, and the
 lists stay in the page cache instead of on the heap (on Windows, which
 cannot replace a mapped file, they are decoded at load).</p>
 <h2 id="metadata-section"><a class="header" href="#metadata-section">Metadata section</a></h2>
+<p>Since v16 the metadata is fcs’s own encoding (<code>src/index/meta.rs</code>); until
+v15 it was bincode 1.x, which is no longer maintained. It is a run of
+sections followed by a table of contents:</p>
+<pre><code class="language-text">SECTIONS  each section's bytes, back to back
+TOC       count × { tag:u32, offset:u64, len:u64 }   (offsets from META's start)
+count:u32
+</code></pre>
+<p>Inside a section a count or byte length is a <code>u64</code>, a string or path is
+its length then its bytes, and an integer table is one byte block. The
+reader checks every length against the bytes left before it allocates,
+rejects unknown, repeated or misplaced sections, and requires each
+section to be read to its end, so a damaged file (even one whose checksum
+was recomputed) is refused with a message naming the section, never a
+crash. The sections hold:</p>
 <ul>
 <li>the configuration fingerprint (with the extraction schema tag, see
 <a href="#upgrading">Upgrading</a>) and the indexed root paths;</li>
-<li>the file table: path (raw bytes, so non-UTF-8 names survive), mtime in
-nanoseconds, size, and which configured root the file belongs to;</li>
+<li>the file table, as columns: path (raw bytes, so non-UTF-8 names
+survive), mtime in nanoseconds, size, and which configured root the
+file belongs to (each root stored once);</li>
 <li>per-file symbols, each distinct name stored once and each symbol packed
 to 16 bytes: name, line, container name (v14), and column, kind and
 whether it is a definition in one word; and references (reference names interned in one table);</li>
@@ -5083,7 +5098,8 @@ separately encoded values, so a load copies each table in one go. That
 cut an index load’s instructions by about 12% and a save’s by 13%
 (tokio + Django). An index saved by v0.25 or earlier is v14: it is
 rejected and rebuilt once, from scratch, on the first start after the
-upgrade, and a v15 index cannot be read by those versions.</p>
+upgrade, and a newer index cannot be read by those versions. v15 was
+never released; v16 replaced its bincode metadata before v0.26.</p>
 <p>A load gives each file its position as its id, so every section is used
 as saved; files changed or deleted since the save are tombstoned rather
 than renumbered. Two kinds of save fill the table differently:</p>
@@ -5104,7 +5120,7 @@ process. A crash leaves the previous index intact, and the next start
 removes the temporary file a killed save left.</li>
 <li><strong>Detects drift.</strong> Each file’s mtime and size at read time are stored;
 on load a file whose stat differs is re-read.</li>
-<li><strong>Pinned.</strong> <code>tests/fixtures/index-v15.fcsidx</code> is compared byte for byte
+<li><strong>Pinned.</strong> <code>tests/fixtures/index-v16.fcsidx</code> is compared byte for byte
 in the test suite; a deliberate format change bumps the magic and
 regenerates the fixture (<code>FCS_WRITE_GOLDEN=1 cargo test golden</code>).</li>
 <li><strong>Older formats</strong> are rejected with a message asking for a rebuild;
@@ -7826,7 +7842,7 @@ scenario, <code>tests/lifecycle_model.rs</code> and <code>tests/branch_oracle.rs
 <p>The format is based on <a href="https://keepachangelog.com/en/1.1.0/">Keep a Changelog</a>,
 and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semantic Versioning</a>.</p>
 <h2 id="unreleased"><a class="header" href="#unreleased"><a href="https://github.com/jburrow/fast_code_search/compare/v0.25.0...HEAD">Unreleased</a></a></h2>
-<p><strong>Upgrading:</strong> the index file format changed (v15). An index saved by
+<p><strong>Upgrading:</strong> the index file format changed (v16). An index saved by
 0.25.0 or earlier is rebuilt from scratch, once, on the first start after
 the upgrade; an index saved by this version cannot be read by 0.25.0.</p>
 <h3 id="changed"><a class="header" href="#changed">Changed</a></h3>
@@ -7870,6 +7886,17 @@ every file path are now stored as single blocks of bytes, so loading
 copies each table in one go instead of decoding it value by value.
 Loading takes about 12% fewer instructions and saving about 13%
 (tokio + Django).</p>
+</li>
+<li>
+<p><strong>The index file no longer uses bincode.</strong> The part of the index file
+that lists files, symbols and references was written with bincode 1.x,
+a library that is no longer maintained (RUSTSEC-2025-0141). fcs now
+writes it with its own simple format, in labelled sections. When the
+file is damaged, fcs now says which part is damaged and rebuilds the
+index; it never crashes or reserves huge amounts of memory. Saving and
+loading take the same time as before. The standard build no longer
+includes bincode; only the optional semantic search feature still
+uses it, for its own files.</p>
 </li>
 <li>
 <p><strong>Go symbols much faster to index.</strong> Go files now get symbols and
@@ -11066,15 +11093,16 @@ query + walker) under <code>catch_unwind</code>.</li>
 <li><strong>Merge, under the engine write lock</strong>: <code>index_batch</code> registers files,
 inserts postings, stores symbols, queues imports; unresolved imports are
 parked and retried only when a file with a matching name appears.</li>
-<li><strong>Checkpoints and final save</strong>: atomic temp+fsync+rename, format v15
-(<code>src/index/persistence.rs</code>): a 36-byte header (magic <code>FCSIDX12</code>, version,
-CRC-32, section lengths), then a bincode metadata section (file table,
-symbols, edges, parked imports, reference names and per-file references;
-integer tables and paths are byte blocks, <code>src/index/pod.rs</code>),
+<li><strong>Checkpoints and final save</strong>: atomic temp+fsync+rename, format v16
+(<code>src/index/persistence.rs</code>): a 36-byte header (magic <code>FCSIDX13</code>, version,
+CRC-32, section lengths), then the metadata in hand-written sections with
+a table of contents (<code>src/index/meta.rs</code>: file table, symbols, edges,
+parked imports, reference names and per-file references; integer tables
+are byte blocks, <code>src/index/pod.rs</code>),
 a fixed-width trigram directory sorted by trigram, and the roaring bitmaps
 back to back. Save streams bitmaps from the live map; load memory-maps the
 file, checks bounds and checksum, and deserializes bitmaps in parallel from
-the mapping. <code>tests/fixtures/index-v15.fcsidx</code> pins the format byte for
+the mapping. <code>tests/fixtures/index-v16.fcsidx</code> pins the format byte for
 byte; regenerate it with <code>FCS_WRITE_GOLDEN=1 cargo test golden</code> after a
 deliberate format change (and bump the version).</li>
 </ol>

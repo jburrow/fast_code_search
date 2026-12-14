@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-2ac44a44.js";
+            window.path_to_searchindex_js = "../searchindex-30adc739.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-a766537b.js"></script>
@@ -186,7 +186,7 @@
 <p>The format is based on <a href="https://keepachangelog.com/en/1.1.0/">Keep a Changelog</a>,
 and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semantic Versioning</a>.</p>
 <h2 id="unreleased"><a class="header" href="#unreleased"><a href="https://github.com/jburrow/fast_code_search/compare/v0.25.0...HEAD">Unreleased</a></a></h2>
-<p><strong>Upgrading:</strong> the index file format changed (v15). An index saved by
+<p><strong>Upgrading:</strong> the index file format changed (v16). An index saved by
 0.25.0 or earlier is rebuilt from scratch, once, on the first start after
 the upgrade; an index saved by this version cannot be read by 0.25.0.</p>
 <h3 id="changed"><a class="header" href="#changed">Changed</a></h3>
@@ -230,6 +230,17 @@ every file path are now stored as single blocks of bytes, so loading
 copies each table in one go instead of decoding it value by value.
 Loading takes about 12% fewer instructions and saving about 13%
 (tokio + Django).</p>
+</li>
+<li>
+<p><strong>The index file no longer uses bincode.</strong> The part of the index file
+that lists files, symbols and references was written with bincode 1.x,
+a library that is no longer maintained (RUSTSEC-2025-0141). fcs now
+writes it with its own simple format, in labelled sections. When the
+file is damaged, fcs now says which part is damaged and rebuilds the
+index; it never crashes or reserves huge amounts of memory. Saving and
+loading take the same time as before. The standard build no longer
+includes bincode; only the optional semantic search feature still
+uses it, for its own files.</p>
 </li>
 <li>
 <p><strong>Go symbols much faster to index.</strong> Go files now get symbols and
