@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-**Upgrading:** the index file format changed (v15). An index saved by
+**Upgrading:** the index file format changed (v16). An index saved by
 0.25.0 or earlier is rebuilt from scratch, once, on the first start after
 the upgrade; an index saved by this version cannot be read by 0.25.0.
 
@@ -42,6 +42,15 @@ the upgrade; an index saved by this version cannot be read by 0.25.0.
   copies each table in one go instead of decoding it value by value.
   Loading takes about 12% fewer instructions and saving about 13%
   (tokio + Django).
+- **The index file no longer uses bincode.** The part of the index file
+  that lists files, symbols and references was written with bincode 1.x,
+  a library that is no longer maintained (RUSTSEC-2025-0141). fcs now
+  writes it with its own simple format, in labelled sections. When the
+  file is damaged, fcs now says which part is damaged and rebuilds the
+  index; it never crashes or reserves huge amounts of memory. Saving and
+  loading take the same time as before. The standard build no longer
+  includes bincode; only the optional semantic search feature still
+  uses it, for its own files.
 - **Go symbols much faster to index.** Go files now get symbols and
   references from fcs's own Go parser instead of tree-sitter, which stays
   as the fallback when the parser can't read a file. Indexing Kubernetes
