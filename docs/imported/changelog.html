@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-b512158a.js";
+            window.path_to_searchindex_js = "../searchindex-d597713b.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-a766537b.js"></script>
@@ -264,6 +264,16 @@ newer, the versions Tailwind 4 supports.</p>
 </ul>
 <h3 id="fixed"><a class="header" href="#fixed">Fixed</a></h3>
 <ul>
+<li>
+<p><strong>Searches no longer stall for 250 ms while <code>/api/check</code> runs.</strong> The
+check read file contents 256 files per index lock, one lock straight
+after another, so the watcher could not apply changes for up to 3 s and
+every search that arrived meanwhile held back 250 ms for it. Under the
+soak’s load the slowest searches took 250-1,000 ms during a check. The
+check now takes 32 files per lock and gives way to a waiting watcher
+between locks, as searches do: the slowest search in the same run took
+about 100 ms. The background scrub benefits the same way.</p>
+</li>
 <li>
 <p><strong>MCP <code>file_dependencies</code> and <code>fcs graph deps</code> list every importer.</strong> A
 file that both imports the file asked about and is imported by it (an

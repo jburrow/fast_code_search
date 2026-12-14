@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "searchindex-b512158a.js";
+            window.path_to_searchindex_js = "searchindex-d597713b.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-a766537b.js"></script>
@@ -1425,7 +1425,14 @@ does not wait: branch files changed since the last rescan are listed as
 <code>content</code>, <code>all</code>, <code>discovery</code> and <code>examples</code> parameters, and runs one
 check at a time. The check takes only read locks, so searches keep being
 answered. The longest lock is the invariant pass, about 0.6 s on
-200,000 files; the watcher waits for that, searches do not. The check
+200,000 files. If the watcher has changes to apply then, it waits for
+that pass, and a search that arrives meanwhile holds back up to 250 ms
+so the watcher can get in (see
+<a href="#incremental-updates-1">Incremental updates</a>). File
+contents are checked 32 files per lock, and the check gives way to a
+waiting watcher between locks as a search does. Before 0.26.0 it took
+256 files per lock, back to back, which kept the watcher out for up to
+3 s while every search arriving meanwhile waited 250 ms. The check
 reads files on a thread pool of its own with half the CPUs, so searches
 keep their speed while it runs: on tokio + Django under a search loop,
 search p95 was 4.8 ms during checks and 4.7 ms between them (it was
@@ -7956,6 +7963,16 @@ newer, the versions Tailwind 4 supports.</p>
 </ul>
 <h3 id="fixed"><a class="header" href="#fixed">Fixed</a></h3>
 <ul>
+<li>
+<p><strong>Searches no longer stall for 250 ms while <code>/api/check</code> runs.</strong> The
+check read file contents 256 files per index lock, one lock straight
+after another, so the watcher could not apply changes for up to 3 s and
+every search that arrived meanwhile held back 250 ms for it. Under the
+soak’s load the slowest searches took 250-1,000 ms during a check. The
+check now takes 32 files per lock and gives way to a waiting watcher
+between locks, as searches do: the slowest search in the same run took
+about 100 ms. The background scrub benefits the same way.</p>
+</li>
 <li>
 <p><strong>MCP <code>file_dependencies</code> and <code>fcs graph deps</code> list every importer.</strong> A
 file that both imports the file asked about and is imported by it (an
