@@ -271,6 +271,10 @@ pub struct NeighborhoodQuery {
     expand: Option<String>,
     #[serde(default)]
     containment: bool,
+    /// `imports` or `imported_by` walks one side only, so a file in an
+    /// import cycle is listed on that side too (default: both sides, a
+    /// cycle member on its nearer side).
+    side: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -291,12 +295,30 @@ pub async fn neighborhood_handler(
     ApiQuery(q): ApiQuery<NeighborhoodQuery>,
 ) -> Result<Json<NeighborhoodResponse>, ApiError> {
     require_file_param(&q.file)?;
+    let (want_up, want_down) = match q.side.as_deref() {
+        None | Some("both") => (true, true),
+        Some("imports") => (true, false),
+        Some("imported_by") => (false, true),
+        Some(other) => {
+            return Err(ApiError::from((
+                StatusCode::BAD_REQUEST,
+                format!("unknown side {other:?}: use imports, imported_by or both"),
+            )))
+        }
+    };
     blocking(state, move |state, engine| {
         let id = lookup(engine, &q.file)?;
         let depth = q.depth.unwrap_or(2).clamp(1, 4);
         let index = &engine.dependency_index;
-        let up = index.levels(id, Direction::Imports, Some(depth), q.containment);
-        let down = index.levels(id, Direction::ImportedBy, Some(depth), q.containment);
+        let walk = |want: bool, dir| {
+            if want {
+                index.levels(id, dir, Some(depth), q.containment)
+            } else {
+                vec![vec![id]]
+            }
+        };
+        let up = walk(want_up, Direction::Imports);
+        let down = walk(want_down, Direction::ImportedBy);
 
         // A file reachable both ways (a cycle) sits on its nearer side.
         let mut side: FxHashMap<u32, i32> = FxHashMap::default();
