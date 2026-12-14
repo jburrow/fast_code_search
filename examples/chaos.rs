@@ -49,7 +49,7 @@ use anyhow::{bail, Context, Result};
 use clap::Parser;
 use load_tree::{generate, path_of, script};
 use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng};
 use serde::Serialize;
 use server::{free_port, Server};
 use std::collections::BTreeMap;

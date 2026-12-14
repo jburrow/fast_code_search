@@ -41,24 +41,24 @@ jobs:
     name: fcs references vs Jedi
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Check out Flask (corpus)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: pallets/flask
           ref: d086db856be187255b8ec61ef409357393020f32
           path: bench-corpus/flask
           fetch-depth: 1
       - name: Check out Click (corpus)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: pallets/click
           ref: 2247b35ea1c47c727d7a06e51fa280e12a863ff6
           path: bench-corpus/click
           fetch-depth: 1
       - name: Check out nest (corpus)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: nestjs/nest
           ref: v11.1.0

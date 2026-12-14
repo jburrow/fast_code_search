@@ -39,10 +39,10 @@ jobs:
     name: fcs impact vs Jedi
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Check out Django (corpus, with history)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: django/django
           ref: 79502d08405dbf24efa39e8731320f31035b9e9c

@@ -91,7 +91,7 @@ ndarray = { version = "0.15", optional = true } # semantic: vector operations
 hnsw_rs = { version = "0.3", optional = true }  # semantic: approximate nearest neighbour search
 fs2 = "0.4"
 jiff = "0.2"                                                                  # Timestamp formatting in diagnostics (chrono is unmaintained: RUSTSEC-2026-0543)
-rand = "0.9"                                                                    # For random file sampling in self-tests
+rand = "0.10"                                                                    # For random file sampling in self-tests
 tempfile = "3"                                                                  # For validator temporary corpus
 indicatif = "0.18"                                                              # Terminal progress bars
 # Semantic search ML model dependencies (optional - enable with 'ml-models' feature)
@@ -99,7 +99,7 @@ ort = { version = "=2.0.0-rc.10", optional = true, default-features = false, fea
     "load-dynamic",
 ] } # ONNX Runtime for ML model inference (rc.10 works with ONNX Runtime 1.18-1.22)
 tokenizers = { version = "0.22", optional = true } # HuggingFace tokenizers for text encoding
-sha2 = { version = "0.10", optional = true } # semantic: checksum verification for model downloads
+sha2 = { version = "0.11", optional = true } # semantic: checksum verification for model downloads
 reqwest = { version = "0.12", default-features = false, features = [
     "rustls-tls",
     "json",

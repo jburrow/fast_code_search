@@ -251,7 +251,7 @@ pub fn usable_needle(needle: &str) -> bool {
 
 /// `n` text queries made up from the corpus, the same for the same seed.
 pub fn generate(c: &Corpus, n: usize, seed: u64) -> Vec<TextQuery> {
-    use rand::{rngs::StdRng, Rng, SeedableRng};
+    use rand::{rngs::StdRng, RngExt, SeedableRng};
     let mut rng = StdRng::seed_from_u64(seed);
     let mut files: Vec<&String> = c.indexed.iter().collect();
     files.sort();
@@ -360,7 +360,7 @@ pub fn generate(c: &Corpus, n: usize, seed: u64) -> Vec<TextQuery> {
 /// regex planner (which trigrams a pattern must contain) on real text,
 /// where the hand-written regex queries are few.
 pub fn generate_regex(c: &Corpus, n: usize, seed: u64) -> Vec<String> {
-    use rand::{rngs::StdRng, Rng, SeedableRng};
+    use rand::{rngs::StdRng, RngExt, SeedableRng};
     let mut rng = StdRng::seed_from_u64(seed ^ 0x5eed_1e9e);
     let mut files: Vec<&String> = c.indexed.iter().collect();
     files.sort();

@@ -285,7 +285,11 @@ impl ModelDownloader {
 
         let mut hasher = Sha256::new();
         hasher.update(&bytes);
-        let hash = format!("{:x}", hasher.finalize());
+        let hash: String = hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
 
         Ok(hash.eq_ignore_ascii_case(expected_hash))
     }
@@ -386,6 +390,22 @@ mod tests {
         let downloader = ModelDownloader::new(temp.path().to_path_buf());
 
         assert!(!downloader.is_cached("microsoft/codebert-base"));
+    }
+
+    #[test]
+    fn test_verify_checksum_hex() {
+        let temp = tempdir().unwrap();
+        let downloader = ModelDownloader::new(temp.path().to_path_buf());
+        let file = temp.path().join("abc.bin");
+        fs::write(&file, b"abc").unwrap();
+
+        // SHA-256 of "abc" (FIPS 180-2 test vector), lower and upper case.
+        let expected = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert!(downloader.verify_checksum(&file, expected).unwrap());
+        assert!(downloader
+            .verify_checksum(&file, &expected.to_uppercase())
+            .unwrap());
+        assert!(!downloader.verify_checksum(&file, &"0".repeat(64)).unwrap());
     }
 
     #[test]

@@ -1525,7 +1525,7 @@ pub async fn diagnostics_handler(
         // Shown as in search results (relative to the indexed folder), not as
         // absolute paths on the server's disk.
         let sample_files: Vec<String> = live_ids
-            .choose_multiple(&mut rng, sample_count_actual)
+            .sample(&mut rng, sample_count_actual)
             .map(|&id| {
                 engine
                     .display_path(id)
@@ -1535,7 +1535,7 @@ pub async fn diagnostics_handler(
             .collect();
         // Small pool for the self-tests below (they pick from it at random).
         let all_file_paths: Vec<(u32, String)> = live_ids
-            .choose_multiple(&mut rng, 32.min(live_ids.len()))
+            .sample(&mut rng, 32.min(live_ids.len()))
             .map(|&id| (id, path_of(id)))
             .collect();
 

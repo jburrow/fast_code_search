@@ -47,7 +47,7 @@ jobs:
       matrix:
         target: [x86_64-unknown-linux-gnu, x86_64-unknown-linux-musl]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Protoc and musl tools
         run: sudo apt-get update && sudo apt-get install -y protobuf-compiler musl-tools
       - name: Setup Rust toolchain (pinned by rust-toolchain.toml)
@@ -97,10 +97,10 @@ jobs:
           - target: x86_64-unknown-linux-musl
             image: public.ecr.aws/docker/library/alpine:3.20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Check out tokio (corpus)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: tokio-rs/tokio
           ref: tokio-1.45.0
