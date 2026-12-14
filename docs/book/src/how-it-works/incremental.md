@@ -88,8 +88,11 @@ lock, so searches keep being answered while a batch is read from disk:
 symbol names built after a build and saved with the index (see
 [Candidates](candidates.md#verification-and-modes)). Files installed after
 that are searched symbol by symbol, which costs more per file, until the
-dictionary is rebuilt: once a sixteenth of the files (at least 256) have
-changed. The rebuild runs after the install step, under the read lock:
+dictionary is rebuilt: once a sixteenth of the files with symbols (at
+least 256) have changed. Removed files' slots (below) are not counted:
+until December 2026 they were, and on a tree where files keep being
+created and deleted, more and more files were searched one by one between
+rebuilds. The rebuild runs after the install step, under the read lock:
 searches go on, and the watcher waits for it, about 2 s at 302,000 files,
 once per that many changed files. The floor was 4,096 until December 2026:
 on a 6,600-file tree more than half the files could change before a
@@ -293,7 +296,17 @@ December 2026 they took 1.5, 2.7, 4 and 20 times as long by then.
 until the server stops: a checkpoint saves it as an empty slot, and the
 save at shutdown drops it (see [Index format](../reference/index-format.md)).
 A server that runs for months over a tree where files keep being created
-and deleted holds one such slot per file removed since it started.
+and deleted holds one such slot per file removed since it started. A
+slot costs its path and one bit, and no lookup slows down with them: a
+3-hour soak on a 4-core laptop (tokio + Django, 5 changes a second, saves
+off, about 70,000 changes) showed `index_status` three times as slow and
+symbol search about 27% slower by the end, because each request tested
+every slot against a hashed set and `/api/status` counted the new
+trigrams again. Both were fixed in December 2026. With 60,000 files
+created and deleted, `/api/status` now stays at about 0.4 ms (it was
+1.1 ms after 30,000), and symbol search moves only with how many files
+wait for the next dictionary rebuild (see Symbol names above), up to
+about 30%, without growing further.
 
 ## How this is tested
 

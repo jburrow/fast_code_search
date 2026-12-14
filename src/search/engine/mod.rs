@@ -3085,8 +3085,9 @@ impl SearchEngine {
     }
 
     pub fn get_stats(&self) -> SearchStats {
-        let total_size = (0..self.file_store.len() as u32)
-            .filter(|&id| self.file_store.get(id).is_some())
+        let total_size = self
+            .file_store
+            .live_ids()
             .map(|id| self.indexed_size(id))
             .sum();
         SearchStats {

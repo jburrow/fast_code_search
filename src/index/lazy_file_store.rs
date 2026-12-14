@@ -411,8 +411,12 @@ pub struct LazyFileStore {
     dirs: DirIndex,
     /// IDs that have been tombstoned (removed during incremental updates).
     /// Tombstoned slots are hidden from `get`/`get_path`/lookups and never
-    /// reused, so existing file IDs stay stable. Typically tiny.
-    tombstoned: std::collections::HashSet<u32>,
+    /// reused, so existing file IDs stay stable. Slots are kept until a full
+    /// save compacts them, so a long-running server can hold many more
+    /// removed ids than live files: a bit per id keeps every liveness test
+    /// one load and a mask (a hashed set made `/api/status` and path and
+    /// symbol searches slower with every file created and deleted).
+    tombstoned: Tombstones,
     /// Open directory FDs for registered roots so search reads can use
     /// `openat(root_fd, rel_path)` instead of walking absolute paths from `/`.
     #[cfg(unix)]
@@ -424,6 +428,56 @@ pub struct LazyFileStore {
     total_content_bytes: AtomicU64,
 }
 
+/// A set of file ids, one bit each (see `LazyFileStore::tombstoned`).
+#[derive(Debug, Default)]
+struct Tombstones {
+    bits: Vec<u64>,
+    len: usize,
+}
+
+impl Tombstones {
+    #[inline]
+    fn contains(&self, id: u32) -> bool {
+        self.bits
+            .get(id as usize / 64)
+            .is_some_and(|w| w & (1 << (id % 64)) != 0)
+    }
+
+    fn insert(&mut self, id: u32) {
+        let word = id as usize / 64;
+        if word >= self.bits.len() {
+            self.bits.resize(word + 1, 0);
+        }
+        let bit = 1 << (id % 64);
+        if self.bits[word] & bit == 0 {
+            self.bits[word] |= bit;
+            self.len += 1;
+        }
+    }
+
+    fn remove(&mut self, id: u32) {
+        if let Some(w) = self.bits.get_mut(id as usize / 64) {
+            let bit = 1 << (id % 64);
+            if *w & bit != 0 {
+                *w &= !bit;
+                self.len -= 1;
+            }
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn iter(&self) -> impl Iterator<Item = u32> + '_ {
+        self.bits.iter().enumerate().flat_map(|(i, &w)| {
+            (0..64u32)
+                .filter(move |b| w & (1 << b) != 0)
+                .map(move |b| i as u32 * 64 + b)
+        })
+    }
+}
+
 impl LazyFileStore {
     /// Estimated heap bytes: (the file table with its paths, the directory
     /// index). Each path is shared by the table and the path map and is
@@ -433,7 +487,7 @@ impl LazyFileStore {
         let files = h::vec(&self.files)
             + self.files.iter().map(|f| h::arc_path(&f.path)).sum::<u64>()
             + h::map(&self.path_to_id)
-            + h::set(&self.tombstoned);
+            + h::vec(&self.tombstoned.bits);
         let dirs = h::map(&self.dirs.nodes)
             + self
                 .dirs
@@ -449,7 +503,7 @@ impl LazyFileStore {
             files: Vec::new(),
             path_to_id: FxHashMap::default(),
             dirs: DirIndex::default(),
-            tombstoned: std::collections::HashSet::new(),
+            tombstoned: Tombstones::default(),
             #[cfg(unix)]
             root_fds: Vec::new(),
             #[cfg(unix)]
@@ -794,7 +848,7 @@ impl LazyFileStore {
     /// Get a file by ID (returns None for tombstoned/removed ids)
     #[inline]
     pub fn get(&self, id: u32) -> Option<&LazyMappedFile> {
-        if !self.tombstoned.is_empty() && self.tombstoned.contains(&id) {
+        if self.tombstoned.contains(id) {
             return None;
         }
         self.files.get(id as usize)
@@ -803,8 +857,7 @@ impl LazyFileStore {
     /// Returns true if `id` is a live (non-tombstoned) file ID.
     #[inline]
     pub fn is_live(&self, id: u32) -> bool {
-        (id as usize) < self.files.len()
-            && (self.tombstoned.is_empty() || !self.tombstoned.contains(&id))
+        (id as usize) < self.files.len() && !self.tombstoned.contains(id)
     }
 
     /// Returns true if `dir` is already present in the canonical directory index.
@@ -838,7 +891,7 @@ impl LazyFileStore {
             self.files[id as usize] = entry;
             // Ensure the path remains resolvable and the id is live again.
             self.link(p, id);
-            self.tombstoned.remove(&id);
+            self.tombstoned.remove(id);
             true
         } else {
             false
@@ -880,7 +933,7 @@ impl LazyFileStore {
     /// Get a file path by ID (always available, no I/O needed; None if tombstoned)
     #[inline]
     pub fn get_path(&self, id: u32) -> Option<&Path> {
-        if !self.tombstoned.is_empty() && self.tombstoned.contains(&id) {
+        if self.tombstoned.contains(id) {
             return None;
         }
         self.files.get(id as usize).map(|f| &*f.path)
@@ -890,7 +943,7 @@ impl LazyFileStore {
     /// of copying (None if tombstoned).
     #[inline]
     pub fn shared_path(&self, id: u32) -> Option<&Arc<Path>> {
-        if !self.tombstoned.is_empty() && self.tombstoned.contains(&id) {
+        if self.tombstoned.contains(id) {
             return None;
         }
         self.files.get(id as usize).map(|f| &f.path)
@@ -919,7 +972,7 @@ impl LazyFileStore {
             return None;
         }
         self.files.iter().enumerate().find_map(|(id, f)| {
-            if !self.tombstoned.is_empty() && self.tombstoned.contains(&(id as u32)) {
+            if self.tombstoned.contains(id as u32) {
                 return None;
             }
             let file_path = f.path.to_string_lossy().replace('\\', "/");
@@ -978,9 +1031,7 @@ impl LazyFileStore {
 
     /// Ids of every live (non-tombstoned) file.
     pub fn live_ids(&self) -> impl Iterator<Item = u32> + '_ {
-        let has_tombstones = !self.tombstoned.is_empty();
-        (0..self.files.len() as u32)
-            .filter(move |id| !has_tombstones || !self.tombstoned.contains(id))
+        (0..self.files.len() as u32).filter(move |&id| !self.tombstoned.contains(id))
     }
 
     /// Check that the path map, the directory index and the tombstones
@@ -1020,7 +1071,7 @@ impl LazyFileStore {
             ));
         }
         for (path, &id) in &self.path_to_id {
-            if self.tombstoned.contains(&id) {
+            if self.tombstoned.contains(id) {
                 out.push((
                     "path_map",
                     format!("{} maps to removed file {id}", path.display()),
@@ -1037,10 +1088,10 @@ impl LazyFileStore {
                 ),
             ));
         }
-        if let Some(&bad) = self
+        if let Some(bad) = self
             .tombstoned
             .iter()
-            .find(|&&id| id as usize >= self.files.len())
+            .find(|&id| id as usize >= self.files.len())
         {
             out.push((
                 "tombstones",
@@ -1170,6 +1221,24 @@ impl Default for LazyFileStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tombstones_hide_removed_ids_and_count_them() {
+        let mut t = Tombstones::default();
+        assert!(!t.contains(0) && !t.contains(1_000_000));
+        for id in [3, 64, 65, 200, 64] {
+            t.insert(id);
+        }
+        assert_eq!(t.len(), 4);
+        assert_eq!(t.iter().collect::<Vec<_>>(), vec![3, 64, 65, 200]);
+        assert!(t.contains(65) && !t.contains(66) && !t.contains(5_000));
+        t.remove(64);
+        t.remove(64);
+        t.remove(9_999);
+        assert_eq!(t.len(), 3);
+        assert!(!t.contains(64));
+        assert_eq!(t.iter().collect::<Vec<_>>(), vec![3, 65, 200]);
+    }
     use std::io::Write;
     use tempfile::TempDir;
 

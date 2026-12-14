@@ -45,8 +45,8 @@ defining each name and the kinds of symbol it names there. A
 case-insensitive query ranks files from the matching names alone; a
 case-sensitive one tests the symbols of those files only. Files whose
 symbols changed after the dictionary was built are tested symbol by symbol,
-and the dictionary is rebuilt once a sixteenth of the files (at least
-256) have changed. Reference queries look up the interned
+and the dictionary is rebuilt once a sixteenth of the files with symbols
+(at least 256) have changed. Reference queries look up the interned
 identifier in each candidate's reference table and verify the position
 against the current content.
 

@@ -1,7 +1,7 @@
 use roaring::RoaringBitmap;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 
 use super::persistence::{DirEntry, PersistedTrigramIndex, Posting};
@@ -975,7 +975,14 @@ pub struct TrigramIndex {
     // Set by `rebase`: every list in `shards` is also in the new base, so
     // the shards are dropped at the next change (`settle`).
     shards_in_base: AtomicBool,
+    // How many heap trigrams the base lacks (`num_trigrams`), or
+    // `UNCOUNTED`. Counting walks every heap list, and with saves off the
+    // heap only grows; `/api/status` and MCP `index_status` ask on every
+    // call. Every method that changes the heap or the base clears it.
+    heap_only: AtomicUsize,
 }
+
+const UNCOUNTED: usize = usize::MAX;
 
 /// A trigram's three bytes as one 24-bit number.
 #[inline]
@@ -1032,6 +1039,7 @@ impl Default for TrigramIndex {
             all_docs: RoaringBitmap::new(),
             base: RwLock::new(None),
             shards_in_base: AtomicBool::new(false),
+            heap_only: AtomicUsize::new(UNCOUNTED),
         }
     }
 }
@@ -1086,6 +1094,7 @@ impl TrigramIndex {
     }
 
     fn set_base(&self, postings: PersistedTrigramIndex, ids: u32) {
+        self.heap_only.store(UNCOUNTED, Ordering::Release);
         *self.base.write().unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(Base {
             postings: Arc::new(postings),
             ids,
@@ -1117,6 +1126,7 @@ impl TrigramIndex {
 
     /// Drop the heap lists that a [`Self::rebase`] made redundant.
     pub fn settle(&mut self) {
+        *self.heap_only.get_mut() = UNCOUNTED;
         if std::mem::take(self.shards_in_base.get_mut()) {
             use rayon::prelude::*;
             let old: Vec<_> = self
@@ -1145,11 +1155,13 @@ impl TrigramIndex {
     }
 
     fn list_mut(&mut self, trigram: Trigram) -> &mut PostingEntry {
+        *self.heap_only.get_mut() = UNCOUNTED;
         self.shards[shard_of(&trigram)].entry(trigram).or_default()
     }
 
     /// Add a document to the index
     pub fn add_document(&mut self, doc_id: u32, content: &str) {
+        *self.heap_only.get_mut() = UNCOUNTED;
         self.settle();
         self.void([doc_id]);
         let trigrams = extract_unique_trigrams_vec(content);
@@ -1205,6 +1217,7 @@ impl TrigramIndex {
         if docs.is_empty() {
             return;
         }
+        *self.heap_only.get_mut() = UNCOUNTED;
         self.settle();
         self.void(docs.iter().map(|(id, _)| *id));
         // A few chunks per thread, so a chunk of large files doesn't hold
@@ -1377,6 +1390,7 @@ impl TrigramIndex {
     /// on a 134k-trigram index). With a mapped base only the lists indexed
     /// since are scanned: the document is voided in the base's.
     pub fn remove_document(&mut self, doc_id: u32) {
+        *self.heap_only.get_mut() = UNCOUNTED;
         use rayon::prelude::*;
         self.settle();
         self.void([doc_id]);
@@ -1407,6 +1421,7 @@ impl TrigramIndex {
     /// Posting lists left empty stay in the map until [`Self::finalize`]
     /// prunes them: an empty list can never produce a candidate.
     pub fn remove_documents(&mut self, doomed: &RoaringBitmap) {
+        *self.heap_only.get_mut() = UNCOUNTED;
         use rayon::prelude::*;
         if doomed.is_empty() {
             return;
@@ -1452,6 +1467,7 @@ impl TrigramIndex {
     /// to pre-compute the all_documents bitmap for faster regex fallback queries.
     /// Also shrinks the internal HashMap to release over-allocated bucket memory.
     pub fn finalize(&mut self) {
+        *self.heap_only.get_mut() = UNCOUNTED;
         use rayon::prelude::*;
         self.settle();
         self.all_docs.optimize();
@@ -1720,19 +1736,24 @@ impl TrigramIndex {
     /// counted by a bit test each (`Base::has_trigram`), not a search of
     /// the base's directory: `/api/status` and MCP `index_status` read this
     /// count, and the heap grows with every change until the next save.
+    /// The heap's share is counted once per change, not once per call.
     pub fn num_trigrams(&self) -> usize {
         match self.base() {
             None => self.shards.iter().map(|m| m.len()).sum(),
             // Every heap list is in the base (see `rebase`).
             Some(base) if self.shards_in_base.load(Ordering::Acquire) => base.postings.len(),
             Some(base) => {
-                base.postings.len()
-                    + self
+                let mut extra = self.heap_only.load(Ordering::Acquire);
+                if extra == UNCOUNTED {
+                    extra = self
                         .shards
                         .iter()
                         .flat_map(|m| m.keys())
                         .filter(|t| !base.has_trigram(t))
-                        .count()
+                        .count();
+                    self.heap_only.store(extra, Ordering::Release);
+                }
+                base.postings.len() + extra
             }
         }
     }
@@ -1953,6 +1974,7 @@ impl TrigramIndex {
     /// One posting list, to corrupt on purpose in tests of the self-check.
     #[cfg(test)]
     pub(crate) fn posting_mut(&mut self, trigram: &Trigram) -> Option<&mut RoaringBitmap> {
+        *self.heap_only.get_mut() = UNCOUNTED;
         self.shards[shard_of(trigram)]
             .get_mut(trigram)
             .map(PostingEntry::as_bitmap_mut)

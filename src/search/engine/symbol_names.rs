@@ -107,6 +107,12 @@ pub(super) struct SymbolNameIndex {
     kinds: Vec<u8>,
     /// Files at or past this id were added after the build: always checked.
     built_files: u32,
+    /// Files with symbols at the build (at a load: every file). What a
+    /// rebuild costs, so what sets when one is due: `built_files` also
+    /// counts the slots of removed files, which a long-running server keeps
+    /// until a full save, and which made the files checked one by one
+    /// between rebuilds grow with every file created and deleted.
+    built_live: u32,
     /// Files below `built_files` whose symbols changed since: always checked.
     stale: RoaringBitmap,
     /// One past the highest new file id marked stale.
@@ -137,7 +143,13 @@ impl SymbolNameIndex {
         let mut folded_id = vec![UNSEEN; name_count];
         let mut stale = RoaringBitmap::new();
         let mut buf = String::new();
+        let (mut built_live, mut last) = (0u32, u32::MAX);
         for (file, symbol) in cache.symbols() {
+            // Files come in order.
+            if file != last {
+                built_live += 1;
+                last = file;
+            }
             let slot = &mut folded_id[symbol.name as usize];
             if *slot == UNSEEN {
                 let name = cache.name(symbol.name);
@@ -232,6 +244,7 @@ impl SymbolNameIndex {
             files,
             kinds,
             built_files: cache.len() as u32,
+            built_live,
             stale,
             files_seen: 0,
             built: true,
@@ -257,7 +270,7 @@ impl SymbolNameIndex {
         // every lookup reads the changed files' names one by one: with a
         // floor of 4,096, half of a 7,000-file tree could change before a
         // rebuild, and symbol lookups took four times as long by then.
-        self.stale.len() + added > (u64::from(self.built_files) / 16).max(STALE_FLOOR)
+        self.stale.len() + added > (u64::from(self.built_live) / 16).max(STALE_FLOOR)
     }
 
     /// How many files the dictionary covers (files from this id on are new).
@@ -416,6 +429,7 @@ impl SymbolNameIndex {
                 files: saved.files,
                 kinds: saved.kinds,
                 built_files: num_files as u32,
+                built_live: num_files as u32,
                 stale,
                 files_seen: 0,
                 built: true,
@@ -429,6 +443,7 @@ impl SymbolNameIndex {
             files: saved.files,
             kinds: saved.kinds,
             built_files: num_files as u32,
+            built_live: num_files as u32,
             stale: saved.stale.into_iter().filter_map(map).collect(),
             files_seen: 0,
             built: true,
@@ -551,6 +566,26 @@ mod tests {
         let mut idx = SymbolNameIndex::build(&store(&large));
         assert!((0..1_000).all(|f| !idx.mark_stale(f)));
         assert!(idx.mark_stale(1_000));
+    }
+
+    #[test]
+    fn removed_files_slots_do_not_put_a_rebuild_off() {
+        // 16,000 slots, of which only 4,096 hold a file (the rest were
+        // removed, as a long-running server keeps them): a rebuild is due
+        // after 4,096 / 16 = 256 changes, not 16,000 / 16 = 1,000.
+        let files: Vec<_> = (0..16_000)
+            .map(|i| {
+                if i % 4 == 0 {
+                    file(&["name"])
+                } else {
+                    Vec::new()
+                }
+            })
+            .collect();
+        let mut idx = SymbolNameIndex::build(&store(&files));
+        assert_eq!(idx.built_files(), 16_000);
+        assert!((0..STALE_FLOOR as u32).all(|f| !idx.mark_stale(f)));
+        assert!(idx.mark_stale(STALE_FLOOR as u32));
     }
 
     #[test]
