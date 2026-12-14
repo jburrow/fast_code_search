@@ -1,0 +1,66 @@
+/* Tailwind 4 entry point. Build with `npm run build:css`; the output,
+   static/tailwind.css, is committed and embedded in the server binary.
+
+   The pages load tailwind.css first, then app.css, then their own <style>.
+   Tailwind 3 emitted plain (unlayered) rules, so a utility class beat an
+   app.css element rule (`.rounded-full` beat `button { border-radius }`).
+   Tailwind 4 puts everything in cascade layers by default, and unlayered
+   CSS beats every layer whatever its specificity. To keep the cascade the
+   pages were written for, preflight, the base styles in
+   base.css and the utilities are imported unlayered here. */
+
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/preflight.css";
+@import "./base.css";
+@import "tailwindcss/utilities.css" source(none);
+
+@source "../static/**/*.{html,js}";
+
+/* Every colour is a design token from static/app.css, so themes restyle
+   utility classes too. Names are the ones the pages use. `inline` makes the
+   utilities read the token directly. */
+@theme inline {
+    --color-black: var(--ink);
+    --color-white: var(--surface);
+    --color-on-ink: var(--on-ink);
+    --color-background: var(--page);
+    --color-on-background: var(--text);
+    --color-on-surface: var(--text);
+    --color-surface-container-lowest: var(--surface);
+    --color-surface-container-low: var(--surface-1);
+    --color-surface-container-high: var(--surface-3);
+    --color-surface-container-highest: var(--surface-4);
+    --color-outline: var(--text-4);
+    --color-outline-variant: var(--border);
+    --color-primary: var(--accent-ink);
+    --color-primary-container: var(--accent);
+    --color-on-accent: var(--on-accent);
+    --color-hover: var(--hover);
+    --color-primary-hover: var(--primary-hover);
+    --color-on-primary-hover: var(--on-primary-hover);
+    --color-focus: var(--focus);
+
+    /* Labels follow the theme; code, paths and queries stay mono. */
+    --font-headline: "Space Grotesk", sans-serif;
+    --font-body: "Inter", sans-serif;
+    --font-label: var(--font-label);
+    --font-mono: var(--font-mono);
+
+    /* Corners follow the theme (square in Bold); only pill shapes use full
+       rounding. */
+    --radius: var(--radius);
+    --radius-lg: var(--radius);
+    --radius-xl: var(--radius);
+}
+
+/* Tailwind 3's default sans stack: the page font before Inter loads. */
+@theme {
+    --font-sans: ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
+}
+
+/* Control and card borders are a theme's "strong line" (black in Bold,
+   light grey in Corporate), not its ink. A plain rule after the utilities,
+   because a color in @theme sets every utility of that name. */
+.border-black {
+    border-color: var(--line-strong);
+}

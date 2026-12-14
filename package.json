@@ -1,12 +1,11 @@
 {
   "scripts": {
     "test": "node --test static/tests",
-    "build:css": "tailwindcss -i ./static/input.css -o ./static/tailwind.css --content \"./static/**/*.{html,js}\" --minify",
-    "watch:css": "tailwindcss -i ./static/input.css -o ./static/tailwind.css --content \"./static/**/*.{html,js}\" --watch"
+    "build:css": "tailwindcss -i ./tailwind/input.css -o ./static/tailwind.css --minify",
+    "watch:css": "tailwindcss -i ./tailwind/input.css -o ./static/tailwind.css --watch"
   },
   "devDependencies": {
-    "@tailwindcss/container-queries": "^0.1.1",
-    "@tailwindcss/forms": "^0.5.11",
-    "tailwindcss": "^3.4.19"
+    "@tailwindcss/cli": "^4.3.5",
+    "tailwindcss": "^4.3.5"
   }
 }
