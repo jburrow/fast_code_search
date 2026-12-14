@@ -8,7 +8,7 @@
 //! (tokio + Django, callgrind); a block is a bounds check and a `memcpy`.
 //!
 //! Since format v16 the metadata codec (`index::meta`) writes each table
-//! with [`to_le_bytes`] and reads it back with [`from_le_bytes`].
+//! with `to_le_bytes` and reads it back with `from_le_bytes`.
 
 /// A type made only of `u32` words (or a `u8`), with no padding, for
 /// which every bit pattern is a valid value. Its bytes on disk are its
