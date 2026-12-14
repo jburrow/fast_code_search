@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "searchindex-a0748b36.js";
+            window.path_to_searchindex_js = "searchindex-9e198301.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-a766537b.js"></script>
@@ -5713,7 +5713,12 @@ the files whose imports could resolve differently now are resolved again:
 those that imported a removed file, and those with an import naming a
 file that appeared. That covers an import that fell back to a package
 (<code>from . import m</code> reaching <code>__init__.py</code> while <code>m.py</code> is missing) moving
-to the new file, and back. The dependency graph is therefore a function
+to the new file, and back. A Rust <code>super::</code> or <code>crate::</code> path need not
+name the file it reaches (<code>use super::super::f0;</code> reaches <code>lib.rs</code>), so a
+new Rust module file (<code>lib.rs</code>, <code>main.rs</code>, <code>mod.rs</code> or <code>x.rs</code>) also has
+every file below it with such a path resolved again. Until December 2026
+it did not, and a file the watcher indexed before its crate’s <code>lib.rs</code>
+kept no edge to it. The dependency graph is therefore a function
 of the files on disk, the same as a fresh build would draw.</p>
 <h2 id="searching-while-changes-are-applied"><a class="header" href="#searching-while-changes-are-applied">Searching while changes are applied</a></h2>
 <p>Searches and the watcher share one lock: searches read under it, install
@@ -7755,6 +7760,14 @@ after the faster build. tokio + Django: +4%, within noise.</li>
 </ul>
 <h3 id="fixed"><a class="header" href="#fixed">Fixed</a></h3>
 <ul>
+<li><strong>The watcher no longer drops Rust <code>super::</code> edges to a module file
+indexed after the importer.</strong> <code>use super::super::f0;</code> names neither
+<code>lib.rs</code> nor its folder, so when the watcher indexed the importing file
+before <code>lib.rs</code> (or before the parent module file), the edge was never
+drawn, and <code>deps:</code>/<code>rdeps:</code> and <code>fcs impact</code> missed it until a rebuild.
+A new Rust module file now resolves the <code>super::</code> and <code>crate::</code> imports
+of the files below it again. Found by the seeded Rust graph oracle
+(#299).</li>
 <li><strong>A server that runs for a long time no longer slows down as files
 change.</strong> Until the next save, text search, symbol search,
 <code>/api/symbols</code> and <code>/api/status</code> (MCP <code>index_status</code>) got slower with
