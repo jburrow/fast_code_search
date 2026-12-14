@@ -302,9 +302,11 @@ slot costs its path and one bit, and no lookup slows down with them: a
 off, about 70,000 changes) showed `index_status` three times as slow and
 symbol search about 27% slower by the end, because each request tested
 every slot against a hashed set and `/api/status` counted the new
-trigrams again. Both were fixed in December 2026. With 30,000 files
-created and deleted, `/api/status` now takes 0.3 ms, as before the first
-change.
+trigrams again. Both were fixed in December 2026. With 60,000 files
+created and deleted, `/api/status` now stays at about 0.4 ms (it was
+1.1 ms after 30,000), and symbol search moves only with how many files
+wait for the next dictionary rebuild (see Symbol names above), up to
+about 30%, without growing further.
 
 ## How this is tested
 

@@ -54,8 +54,10 @@ the upgrade; an index saved by this version cannot be read by 0.25.0.
   found `index_status` three times as slow and symbol search 27% slower
   at the end. Slots now cost a bit each, the status count of trigrams is
   kept between changes, and the symbol name dictionary counts only files
-  that have symbols when it decides to rebuild. After 30,000 files created
-  and deleted, `/api/status` takes 0.3 ms, as at the start (was 1.2 ms).
+  that have symbols when it decides to rebuild. With 60,000 files created
+  and deleted on tokio + Django, `/api/status` stays at about 0.4 ms
+  (it reached 1.1 ms after 30,000), and symbol search stays within the
+  range it had after the first rebuild (it was 45% slower after 30,000).
 - **A restart no longer reads again every file changed while the server
   ran.** A file read within 3 seconds of being written is marked as not
   trustworthy by its size and time, and nearly every change the watcher
