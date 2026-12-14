@@ -95,7 +95,7 @@ impl Corpus {
                 // random size, then a few folders reported changed (which
                 // reconciles them).
                 use crate::search::{watch_loop, FileChange};
-                use rand::{seq::SliceRandom, Rng, SeedableRng};
+                use rand::{seq::SliceRandom, RngExt, SeedableRng};
                 let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
                 let mut engine = SearchEngine::new();
                 for r in &roots {

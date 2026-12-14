@@ -46,17 +46,17 @@ jobs:
     name: fcs graph vs grimp and TypeScript
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Check out Django (corpus)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: django/django
           ref: "5.2"
           path: bench-corpus/django
           fetch-depth: 1
       - name: Check out Vite (corpus)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: vitejs/vite
           ref: v6.3.5
@@ -77,7 +77,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 

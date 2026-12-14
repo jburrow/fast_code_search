@@ -335,7 +335,7 @@ pub async fn diagnostics_handler(
     let all_files: Vec<String> = unique_files.iter().cloned().collect();
     let mut rng = rand::rng();
     let sample_files: Vec<String> = all_files
-        .choose_multiple(&mut rng, sample_count.min(all_files.len()))
+        .sample(&mut rng, sample_count.min(all_files.len()))
         .cloned()
         .collect();
 

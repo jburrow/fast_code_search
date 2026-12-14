@@ -51,18 +51,18 @@ jobs:
     name: fcs vs ripgrep
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # The same pinned corpora as the benchmarks (bench-corpus/ is gitignored).
       - name: Check out tokio (corpus)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: tokio-rs/tokio
           ref: tokio-1.45.0
           path: bench-corpus/tokio
           fetch-depth: 1
       - name: Check out django (corpus)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: django/django
           ref: "5.2"
@@ -71,14 +71,14 @@ jobs:
 
       # JavaScript and TypeScript for the symbol parser check below.
       - name: Check out express (corpus)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: expressjs/express
           ref: v5.1.0
           path: bench-corpus/express
           fetch-depth: 1
       - name: Check out nest (corpus)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: nestjs/nest
           ref: v11.1.0
@@ -88,7 +88,7 @@ jobs:
 
       # Go for the symbol parser check below (pkg/ only: 2,900 files).
       - name: Check out kubernetes (corpus)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: kubernetes/kubernetes
           ref: v1.31.0
@@ -99,7 +99,7 @@ jobs:
       # Wider Rust and TypeScript for the pinned-baseline parser check below:
       # macro-heavy Rust (rust-analyzer) and a large TypeScript code base.
       - name: Check out rust-analyzer (corpus)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: rust-lang/rust-analyzer
           ref: "2024-12-09"
@@ -107,7 +107,7 @@ jobs:
           fetch-depth: 1
           sparse-checkout: crates
       - name: Check out vscode (corpus)
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: microsoft/vscode
           ref: "1.96.0"
