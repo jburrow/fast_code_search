@@ -386,10 +386,31 @@ fn check_on_this_pool(
     let rescans = BranchRescans::new(engine, config);
     let since = rescans.as_ref().map(BranchRescans::count);
     let mut differing = check_files(engine, &picked);
-    if !differing.is_empty() {
+    // Look again once the watcher has caught up. A file that is changed
+    // again meanwhile differs for a new reason at the second look (the soak
+    // found this at 50 edits a second): while a file still differing has
+    // moved on disk since the previous look, look again, up to
+    // CONTENT_LOOKS times. A file whose disk copy stood still is reported.
+    for _ in 1..CONTENT_LOOKS {
+        if differing.is_empty() {
+            break;
+        }
+        let before: Vec<(u32, Option<DiskStamp>)> = differing
+            .iter()
+            .map(|(id, _, _)| (*id, disk_stamp(engine, *id)))
+            .collect();
         settle(engine);
-        let again: Vec<u32> = differing.iter().map(|(id, _, _)| *id).collect();
+        let again: Vec<u32> = before.iter().map(|(id, _)| *id).collect();
         differing = check_files(engine, &again);
+        let moved = differing.iter().any(|(id, _, _)| {
+            before
+                .iter()
+                .find(|(b, _)| b == id)
+                .is_some_and(|(_, stamp)| *stamp != disk_stamp(engine, *id))
+        });
+        if !moved {
+            break;
+        }
     }
     if let (Some(r), Some(since)) = (&rescans, since) {
         let in_branch = |id: u32| {
@@ -523,6 +544,20 @@ pub fn check_files(
         out.extend(found);
     }
     out
+}
+
+/// How many times a content difference is looked at, at most (see
+/// `check_on_this_pool`).
+const CONTENT_LOOKS: usize = 4;
+
+/// A file's size and modification time on disk, to tell whether it changed
+/// between two looks.
+type DiskStamp = (u64, Option<std::time::SystemTime>);
+
+fn disk_stamp(engine: &Arc<RwLock<SearchEngine>>, id: u32) -> Option<DiskStamp> {
+    let path = read(engine).file_store.get_path(id)?.to_path_buf();
+    let m = std::fs::metadata(path).ok()?;
+    Some((m.len(), m.modified().ok()))
 }
 
 /// Wait (up to [`SETTLE`]) until the watcher has nothing left to apply.

@@ -1702,6 +1702,15 @@ pub struct SearchEngine {
     /// (`./x`, `crate::x`): the few that point at a broken import, counted
     /// per `rdeps:`/`deps:` scope without reading every parked import.
     waiting_local: Vec<usize>,
+    /// Slots of `waiting_imports` emptied since the last compaction. A
+    /// watched index re-parks a file's unresolved imports every time it is
+    /// resolved again, so without compacting, the list (and the key map's
+    /// indices into it) grew with every edit: about 25 MB in 3 minutes at
+    /// 50 edits a second on tokio + Django (soak, 2026-12-14).
+    waiting_dead: usize,
+    /// True between `begin_settling_imports` and the settle's last step,
+    /// which hold indices into `waiting_imports`: no compaction then.
+    import_settling: bool,
     /// Every import of every file, as written, by file id. The graph's
     /// edges are a function of these and of which files exist; keeping
     /// them lets a change recompute exactly the importers it can affect, so
@@ -1788,6 +1797,8 @@ impl SearchEngine {
             file_metadata: Vec::new(),
             pending_imports: Vec::new(),
             waiting_imports: Vec::new(),
+            waiting_dead: 0,
+            import_settling: false,
             waiting_keys: FxHashMap::default(),
             waiting_by_file: FxHashMap::default(),
             waiting_local: Vec::new(),
@@ -2386,6 +2397,7 @@ impl SearchEngine {
         importers.sort_unstable();
         self.dirty_importers.clear();
         self.graph_settled = true;
+        self.import_settling = true;
         ImportSettling { orphans, importers }
     }
 
@@ -2406,6 +2418,7 @@ impl SearchEngine {
         let step: FxHashSet<u32> = settling.importers.drain(..take).collect();
         self.recompute_importers(step);
         if settling.importers.is_empty() {
+            self.import_settling = false;
             self.compact_waiting_imports();
             return true;
         }
@@ -2439,8 +2452,11 @@ impl SearchEngine {
         path: &std::sync::Arc<Path>,
         imports: &[String],
     ) {
+        // The keys of the imports it had before: a key that is no longer
+        // written would otherwise keep the id (and a removed file's id)
+        // for as long as the server runs.
+        Self::forget_import_specs_into(import_specs, spec_keys, id);
         if imports.is_empty() {
-            import_specs.remove(&id);
             return;
         }
         for import in imports {
@@ -2457,14 +2473,48 @@ impl SearchEngine {
         import_specs.insert(id, (path.clone(), imports.to_vec()));
     }
 
+    /// Drop `id`'s import list and its entries in the key map.
+    fn forget_import_specs_into(
+        import_specs: &mut FxHashMap<u32, (std::sync::Arc<Path>, Vec<String>)>,
+        spec_keys: &mut FxHashMap<String, FxHashSet<u32>>,
+        id: u32,
+    ) {
+        let Some((_, old)) = import_specs.remove(&id) else {
+            return;
+        };
+        for import in &old {
+            Self::for_each_import_key(import, |key| {
+                if let Some(set) = spec_keys.get_mut(key) {
+                    set.remove(&id);
+                    if set.is_empty() {
+                        spec_keys.remove(key);
+                    }
+                }
+            });
+        }
+    }
+
     /// Clear all parked imports belonging to `id` in O(parked imports of id).
     fn clear_waiting_for(&mut self, id: u32) {
         if let Some(indices) = self.waiting_by_file.remove(&id) {
             for i in indices {
                 if let Some(slot) = self.waiting_imports.get_mut(i) {
-                    *slot = None;
+                    if slot.take().is_some() {
+                        self.waiting_dead += 1;
+                    }
                 }
             }
+            self.maybe_compact_waiting_imports();
+        }
+    }
+
+    /// Compact the waiting list once emptied slots outnumber the parked
+    /// imports (and there are a few thousand of them), so its size stays
+    /// proportional to what is parked, at O(1) amortised per emptied slot.
+    fn maybe_compact_waiting_imports(&mut self) {
+        let live = self.waiting_imports.len() - self.waiting_dead;
+        if !self.import_settling && self.waiting_dead > live.max(4096) {
+            self.compact_waiting_imports();
         }
     }
 
@@ -2895,9 +2945,12 @@ impl SearchEngine {
                 if self.file_store.is_live(from) {
                     edges.push((from, to));
                 }
-                self.waiting_imports[i] = None;
+                if self.waiting_imports[i].take().is_some() {
+                    self.waiting_dead += 1;
+                }
             }
         }
+        self.maybe_compact_waiting_imports();
         let n = edges.len();
         if n > 0 {
             self.dependency_index.add_imports_batch(edges);
@@ -2913,6 +2966,7 @@ impl SearchEngine {
         }
         let live: Vec<(u32, std::sync::Arc<Path>, String)> =
             self.waiting_imports.drain(..).flatten().collect();
+        self.waiting_dead = 0;
         self.waiting_keys.clear();
         self.waiting_by_file.clear();
         self.waiting_local.clear();
@@ -3765,7 +3819,7 @@ impl SearchEngine {
         for other in dependents_changed {
             self.refresh_file_metadata(other);
         }
-        self.import_specs.remove(&id);
+        Self::forget_import_specs_into(&mut self.import_specs, &mut self.spec_keys, id);
         self.dirty_importers.extend(dependents.iter().copied());
         if let Some(path) = path {
             self.park_dependents(path, &dependents);

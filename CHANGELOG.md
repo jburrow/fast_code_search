@@ -70,6 +70,18 @@ the upgrade; an index saved by this version cannot be read by 0.25.0.
 
 ### Fixed
 
+- **A watched server no longer grows its memory with every edit.** Each
+  time a file was indexed again, its imports that point outside the
+  project were parked again without the old entries being dropped, and a
+  deleted file stayed in the table that finds which files import a name.
+  Under a steady stream of edits (tokio + Django, 50 edits a second) the
+  import tables grew from 3 MB to 65 MB in a few minutes and kept going;
+  they now stay at about 3 MB. A 3-hour soak at 5 edits a second had shown
+  resident memory rising by about 40 MB an hour.
+- `fcs check --live` and `/api/check` no longer report a file that was
+  edited again while the check ran as changed; such a file is looked at
+  again (up to four times) once the watcher has caught up.
+
 - **The branch filters stay hidden when the server has no branch folders.**
   The search page meant to show **BRANCH** and **ONLY FILES CHANGED ON**
   only when the index has a branch layout, but a styling rule kept them

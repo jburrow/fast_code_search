@@ -329,6 +329,7 @@ impl SearchEngine {
         self.install_references(Vec::new(), total_files);
         self.pending_imports.clear();
         self.waiting_imports.clear();
+        self.waiting_dead = 0;
         self.waiting_keys.clear();
         self.waiting_by_file.clear();
         self.waiting_local.clear();
