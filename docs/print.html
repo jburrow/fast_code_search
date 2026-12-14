@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "searchindex-e72be564.js";
+            window.path_to_searchindex_js = "searchindex-a0748b36.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-a766537b.js"></script>
@@ -5155,8 +5155,8 @@ defining each name and the kinds of symbol it names there. A
 case-insensitive query ranks files from the matching names alone; a
 case-sensitive one tests the symbols of those files only. Files whose
 symbols changed after the dictionary was built are tested symbol by symbol,
-and the dictionary is rebuilt once a sixteenth of the files (at least
-256) have changed. Reference queries look up the interned
+and the dictionary is rebuilt once a sixteenth of the files with symbols
+(at least 256) have changed. Reference queries look up the interned
 identifier in each candidate’s reference table and verify the position
 against the current content.</p>
 <h2 id="budgets"><a class="header" href="#budgets">Budgets</a></h2>
@@ -5699,8 +5699,11 @@ since it was read has an event of its own on the way.</li>
 symbol names built after a build and saved with the index (see
 <a href="#verification-and-modes">Candidates</a>). Files installed after
 that are searched symbol by symbol, which costs more per file, until the
-dictionary is rebuilt: once a sixteenth of the files (at least 256) have
-changed. The rebuild runs after the install step, under the read lock:
+dictionary is rebuilt: once a sixteenth of the files with symbols (at
+least 256) have changed. Removed files’ slots (below) are not counted:
+until December 2026 they were, and on a tree where files keep being
+created and deleted, more and more files were searched one by one between
+rebuilds. The rebuild runs after the install step, under the read lock:
 searches go on, and the watcher waits for it, about 2 s at 302,000 files,
 once per that many changed files. The floor was 4,096 until December 2026:
 on a 6,600-file tree more than half the files could change before a
@@ -5899,7 +5902,17 @@ December 2026 they took 1.5, 2.7, 4 and 20 times as long by then.</p>
 until the server stops: a checkpoint saves it as an empty slot, and the
 save at shutdown drops it (see <a href="#index-file-format">Index format</a>).
 A server that runs for months over a tree where files keep being created
-and deleted holds one such slot per file removed since it started.</p>
+and deleted holds one such slot per file removed since it started. A
+slot costs its path and one bit, and no lookup slows down with them: a
+3-hour soak on a 4-core laptop (tokio + Django, 5 changes a second, saves
+off, about 70,000 changes) showed <code>index_status</code> three times as slow and
+symbol search about 27% slower by the end, because each request tested
+every slot against a hashed set and <code>/api/status</code> counted the new
+trigrams again. Both were fixed in December 2026. With 60,000 files
+created and deleted, <code>/api/status</code> now stays at about 0.4 ms (it was
+1.1 ms after 30,000), and symbol search moves only with how many files
+wait for the next dictionary rebuild (see Symbol names above), up to
+about 30%, without growing further.</p>
 <h2 id="how-this-is-tested"><a class="header" href="#how-this-is-tested">How this is tested</a></h2>
 <p><code>tests/watch_harness.rs</code> runs the server’s own watch loop over a
 generated Python and TypeScript tree, changes it the way people and tools
@@ -7751,6 +7764,18 @@ and symbol searches take the same time as before the first change, and
 <code>/api/status</code> 1.1 ms instead of 0.4 ms (it was 8 ms). The symbol name
 dictionary is now rebuilt after 256 changed files on small trees (it
 waited for 4,096); large trees are unchanged (a sixteenth of the files).</li>
+<li><strong>Creating and deleting files no longer slows the server down either.</strong>
+A removed file keeps its slot until the server stops, and every
+<code>/api/status</code> (MCP <code>index_status</code>), path match and symbol search tested
+each slot against a hashed set, so they got slower with every file
+removed since the start. A 3-hour soak (5 changes a second, saves off)
+found <code>index_status</code> three times as slow and symbol search 27% slower
+at the end. Slots now cost a bit each, the status count of trigrams is
+kept between changes, and the symbol name dictionary counts only files
+that have symbols when it decides to rebuild. With 60,000 files created
+and deleted on tokio + Django, <code>/api/status</code> stays at about 0.4 ms
+(it reached 1.1 ms after 30,000), and symbol search stays within the
+range it had after the first rebuild (it was 45% slower after 30,000).</li>
 <li><strong>A restart no longer reads again every file changed while the server
 ran.</strong> A file read within 3 seconds of being written is marked as not
 trustworthy by its size and time, and nearly every change the watcher
