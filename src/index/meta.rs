@@ -615,21 +615,25 @@ fn read_files(r: &mut In<'_>) -> Result<Vec<PersistedFileMetadata>> {
 }
 
 fn read_references(r: &mut In<'_>) -> Result<Vec<Vec<PackedRef>>> {
+    const SIZE: usize = std::mem::size_of::<PackedRef>();
     let counts: Vec<u32> = r.pod()?;
-    let all: Vec<PackedRef> = r.pod()?;
-    if counts.iter().map(|&c| c as u64).sum::<u64>() != all.len() as u64 {
+    let at = r.pos;
+    let all = r.blob()?;
+    if counts.iter().map(|&c| c as u64 * SIZE as u64).sum::<u64>() != all.len() as u64 {
         return Err(r.err(format!(
-            "per-file counts do not add up to the {} references",
+            "per-file counts do not add up to the {} bytes of references at offset {at}",
             all.len()
         )));
     }
-    let mut at = 0usize;
+    // Each file's references straight from the bytes: one copy, no
+    // intermediate table.
+    let mut rest = all;
     Ok(counts
         .iter()
         .map(|&c| {
-            let v = all[at..at + c as usize].to_vec();
-            at += c as usize;
-            v
+            let (mine, tail) = rest.split_at(c as usize * SIZE);
+            rest = tail;
+            from_le_bytes(mine).expect("whole number of references")
         })
         .collect())
 }
