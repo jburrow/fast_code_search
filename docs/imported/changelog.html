@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-9cf604f9.js";
+            window.path_to_searchindex_js = "../searchindex-b512158a.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-a766537b.js"></script>
@@ -264,6 +264,14 @@ newer, the versions Tailwind 4 supports.</p>
 </ul>
 <h3 id="fixed"><a class="header" href="#fixed">Fixed</a></h3>
 <ul>
+<li>
+<p><strong>MCP <code>file_dependencies</code> and <code>fcs graph deps</code> list every importer.</strong> A
+file that both imports the file asked about and is imported by it (an
+import cycle) was listed only under “Imports”, so “Imported by” left it
+out while its count said otherwise. Each side is now walked on its own,
+so a file in a cycle is listed under both. <code>GET /api/graph/neighborhood</code>
+takes a new <code>side</code> parameter (<code>imports</code> or <code>imported_by</code>) for this.</p>
+</li>
 <li>
 <p><strong>A watched server no longer grows its memory with every edit.</strong> Each
 time a file was indexed again, its imports that point outside the
