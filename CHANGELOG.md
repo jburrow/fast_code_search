@@ -44,6 +44,15 @@ the upgrade; an index saved by this version cannot be read by 0.25.0.
 
 ### Fixed
 
+- **A search no longer drops files right after an indexed folder is
+  replaced.** When a root folder was moved aside and a new one put in its
+  place (a deploy-style swap) and the old one deleted, a search that read
+  several files at once could leave some of them out of its results
+  without saying so: the first reader re-checked the folder while the
+  others, finding the file missing through the old folder's handle, gave
+  up on it. Every reader now re-checks before giving up and reads the file
+  by its path. Found by the lifecycle model test, which now also adds,
+  removes and renames branch folders and replaces the base root.
 - **The watcher no longer drops Rust `super::` edges to a module file
   indexed after the importer.** `use super::super::f0;` names neither
   `lib.rs` nor its folder, so when the watcher indexed the importing file

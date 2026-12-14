@@ -961,3 +961,27 @@ fn file_cut_down_from_too_large_is_indexed_after_a_restart() {
     ])
     .unwrap();
 }
+
+/// The base root replaced (moved aside, written anew, the old one
+/// deleted): a search read its two candidate files in parallel, one thread
+/// re-checked the root's directory handle, and the other, finding the file
+/// missing through the stale handle, dropped it from the results. Racy, so
+/// run a few times.
+#[test]
+fn every_file_is_found_right_after_the_root_is_replaced() {
+    let ops = [
+        Op::Write {
+            file: 7,
+            lines: vec![vec![6, 4, 3], vec![5, 0, 4], vec![3]],
+        },
+        Op::Write {
+            file: 9,
+            lines: vec![vec![5, 4, 7], vec![5, 7, 0], vec![3, 4, 7]],
+        },
+        Op::RenameDir { dir: 1 },
+        Op::ReplaceRoot { word: 2 },
+    ];
+    for _ in 0..60 {
+        replay(&ops).unwrap();
+    }
+}

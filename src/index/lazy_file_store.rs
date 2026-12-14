@@ -592,20 +592,26 @@ impl LazyFileStore {
         }
         let now = self.epoch.elapsed().as_millis() as u64;
         let last = root.checked_ms.load(Relaxed);
-        if (force || now.saturating_sub(last) >= ROOT_RECHECK_MS)
+        // The timed check runs on one thread at a time; a forced one (a
+        // file missing through the handle) always runs: a search reads its
+        // candidates in parallel, and a reader that lost the race to the
+        // thread checking used the stale handle and dropped the file.
+        let due = now.saturating_sub(last) >= ROOT_RECHECK_MS
             && root
                 .checked_ms
                 .compare_exchange(last, now, Relaxed, Relaxed)
-                .is_ok()
-        {
+                .is_ok();
+        if force || due {
+            root.checked_ms.store(now, Relaxed);
             let same = std::fs::metadata(&root.path)
                 .is_ok_and(|m| m.dev() == root.dev && m.ino() == root.ino);
             if !same {
-                root.stale.store(true, Relaxed);
-                warn!(
+                if !root.stale.swap(true, Relaxed) {
+                    warn!(
                     root = %root.path.display(),
-                    "indexed root folder was replaced or removed; opening its files by full path"
-                );
+                        "indexed root folder was replaced or removed; opening its files by full path"
+                    );
+                }
                 return None;
             }
         }
@@ -1280,6 +1286,65 @@ mod tests {
             store.with_str_hint(id, None, str::to_string).unwrap(),
             "third\n"
         );
+    }
+
+    /// A root replaced and its old folder removed, then every file read by
+    /// many threads at once (a search reads its candidates in parallel):
+    /// each read must succeed. A reader that lost the race to the thread
+    /// re-checking the root once got the old handle's "not found" and the
+    /// search dropped the file (found by the lifecycle model).
+    #[cfg(unix)]
+    #[test]
+    fn test_replaced_root_is_read_by_every_parallel_reader() {
+        let base = TempDir::new().unwrap();
+        let root = base.path().join("repo");
+        let write = |root: &Path, text: &str| {
+            for d in 0..4 {
+                std::fs::create_dir_all(root.join(format!("d{d}"))).unwrap();
+                for f in 0..16 {
+                    std::fs::write(root.join(format!("d{d}/f{f}.txt")), text).unwrap();
+                }
+            }
+        };
+        for round in 0..200 {
+            let _ = std::fs::remove_dir_all(&root);
+            write(&root, "old\n");
+            let root = root.canonicalize().unwrap();
+            let mut store = LazyFileStore::new();
+            store.register_root(&root);
+            let ids: Vec<u32> = (0..64)
+                .map(|i| store.register_file(root.join(format!("d{}/f{}.txt", i / 16, i % 16))))
+                .collect();
+            for &id in &ids {
+                assert_eq!(
+                    store.with_str_hint(id, None, str::to_string).unwrap(),
+                    "old\n"
+                );
+            }
+            let aside = base.path().join("repo.old");
+            std::fs::rename(&root, &aside).unwrap();
+            write(&root, "new\n");
+            std::fs::remove_dir_all(&aside).unwrap();
+            let store = &store;
+            let barrier = std::sync::Barrier::new(8);
+            std::thread::scope(|s| {
+                for t in 0..8 {
+                    let (ids, barrier) = (&ids, &barrier);
+                    s.spawn(move || {
+                        barrier.wait();
+                        for k in 0..ids.len() {
+                            let id = ids[(k + t * 8) % ids.len()];
+                            let got = store.with_str_hint(id, None, str::to_string);
+                            assert_eq!(
+                                got.as_deref().ok(),
+                                Some("new\n"),
+                                "round {round}, file {id}: {got:?}"
+                            );
+                        }
+                    });
+                }
+            });
+        }
     }
 
     #[test]
