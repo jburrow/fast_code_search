@@ -103,7 +103,12 @@ the files whose imports could resolve differently now are resolved again:
 those that imported a removed file, and those with an import naming a
 file that appeared. That covers an import that fell back to a package
 (`from . import m` reaching `__init__.py` while `m.py` is missing) moving
-to the new file, and back. The dependency graph is therefore a function
+to the new file, and back. A Rust `super::` or `crate::` path need not
+name the file it reaches (`use super::super::f0;` reaches `lib.rs`), so a
+new Rust module file (`lib.rs`, `main.rs`, `mod.rs` or `x.rs`) also has
+every file below it with such a path resolved again. Until December 2026
+it did not, and a file the watcher indexed before its crate's `lib.rs`
+kept no edge to it. The dependency graph is therefore a function
 of the files on disk, the same as a fresh build would draw.
 
 ## Searching while changes are applied
