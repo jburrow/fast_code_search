@@ -4,7 +4,10 @@
 //! truncations, deletes, renames, directory renames and deletes, ignore-file
 //! edits, files turning binary or too large, changes whose events are lost
 //! (followed by the rescan the watcher does when events are lost), saves,
-//! restarts and crashes. Each runs against a real directory and the real
+//! restarts and crashes; and, in a branch layout (`[indexer.branches]`),
+//! branch folders added, removed and renamed, files written into and
+//! deleted from them, and the base root replaced wholesale. Each runs
+//! against a real directory and the real
 //! engine: changes go through the watcher's own `apply_burst` (planning,
 //! parsing, installing), restarts through the background indexer's load and
 //! reconcile. Alongside, a deliberately naive model (a map from path to
@@ -16,13 +19,16 @@
 //! - every word's hits, read through `SearchEngine::run` page by page,
 //!   equal the model's, with no hit repeated and each file's hits together
 //!   (rank order: files by best hit, a file's hits side by side);
+//! - for every branch folder, `branch:NAME`, `changed:NAME` and
+//!   `-changed:NAME` (and the glob `feat-*`) return the model's hits for
+//!   the files the branches guide says each view covers;
 //! - `check_invariants` is clean and every file's content check is current.
 //!
 //! A failure is shrunk to the shortest sequence that still fails. Replay a
 //! run with `PROPTEST_CASES` / the seed proptest prints; run more cases
 //! with `PROPTEST_CASES=2000 cargo test --release --test lifecycle_model`.
 
-use fast_code_search::config::IndexerConfig;
+use fast_code_search::config::{BranchesConfig, IndexerConfig};
 use fast_code_search::search::request::{SearchMode, SearchRequest};
 use fast_code_search::search::{
     create_progress_broadcaster, run_background_indexer, watch_loop, BackgroundIndexerConfig,
@@ -47,6 +53,17 @@ const IGNORE_FILES: [&str; 3] = [".gitignore", ".ignore", ".rgignore"];
 const PATTERNS: [&str; 4] = ["*.txt", "b*.py", "sub/", "c.py"];
 /// The size cap the tests index with, so "too large" is cheap to reach.
 const MAX_FILE_SIZE: u64 = 4096;
+/// Branch folder names operations pick from.
+const BRANCHES: [&str; 3] = ["feat-1", "feat-2", "rel-1"];
+/// Words searched with branch filters after every step (a subset of
+/// [`WORDS`], to keep the step cheap).
+const BRANCH_WORDS: [&str; 3] = ["amber", "dune", "harbor"];
+
+/// Path `i` a branch can hold: the base paths, before any folder rename
+/// (a branch holds whole files at the base's paths, or new ones).
+fn branch_path(i: usize) -> String {
+    join(DIRS[i / NAMES.len()], NAMES[i % NAMES.len()])
+}
 
 #[derive(Debug, Clone)]
 enum Op {
@@ -99,6 +116,36 @@ enum Op {
     /// Start again from the last save (or from scratch), losing whatever
     /// happened since.
     Crash,
+    /// Create a branch folder holding these files (or add them to it).
+    BranchAdd {
+        branch: usize,
+        files: Vec<(usize, Vec<Vec<usize>>)>,
+    },
+    /// Write one file in a branch folder (creating the folder).
+    BranchWrite {
+        branch: usize,
+        file: usize,
+        lines: Vec<Vec<usize>>,
+    },
+    /// Delete one file from a branch folder (the folder stays, maybe empty).
+    BranchDeleteFile {
+        branch: usize,
+        file: usize,
+    },
+    /// Delete a whole branch folder.
+    BranchRemove {
+        branch: usize,
+    },
+    /// Rename a branch folder to another name, if that one is free.
+    BranchRename {
+        from: usize,
+        to: usize,
+    },
+    /// Replace the base root: move it away, write a new one holding the
+    /// same files each with one more line (`word`), delete the old one.
+    ReplaceRoot {
+        word: usize,
+    },
 }
 
 fn file_op() -> impl Strategy<Value = Op> {
@@ -120,9 +167,29 @@ fn file_op() -> impl Strategy<Value = Op> {
     ]
 }
 
+fn lines() -> impl Strategy<Value = Vec<Vec<usize>>> {
+    prop::collection::vec(prop::collection::vec(0..WORDS.len(), 1..4), 1..4)
+}
+
+fn branch_op() -> impl Strategy<Value = Op> {
+    let branch = 0..BRANCHES.len();
+    let file = 0..DIRS.len() * NAMES.len();
+    prop_oneof![
+        3 => (branch.clone(), prop::collection::vec((file.clone(), lines()), 0..4))
+            .prop_map(|(branch, files)| Op::BranchAdd { branch, files }),
+        4 => (branch.clone(), file.clone(), lines())
+            .prop_map(|(branch, file, lines)| Op::BranchWrite { branch, file, lines }),
+        2 => (branch.clone(), file).prop_map(|(branch, file)| Op::BranchDeleteFile { branch, file }),
+        2 => branch.clone().prop_map(|branch| Op::BranchRemove { branch }),
+        2 => (branch.clone(), branch).prop_map(|(from, to)| Op::BranchRename { from, to }),
+        1 => (0..WORDS.len()).prop_map(|word| Op::ReplaceRoot { word }),
+    ]
+}
+
 fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
         20 => file_op(),
+        6 => branch_op(),
         3 => file_op().prop_map(|o| Op::Lost(Box::new(o))),
         1 => Just(Op::Save),
         1 => Just(Op::Restart),
@@ -137,6 +204,8 @@ struct Model {
     files: BTreeMap<String, Vec<u8>>,
     /// Folders (from [`DIRS`]) renamed to `<name>_moved`.
     moved: BTreeSet<&'static str>,
+    /// Branch folder -> path inside it -> content. A folder can be empty.
+    branches: BTreeMap<String, BTreeMap<String, Vec<u8>>>,
 }
 
 impl Model {
@@ -204,18 +273,91 @@ impl Model {
 
     /// Every (file, line) holding `word`, in indexed files.
     fn hits(&self, word: &str) -> BTreeSet<(String, usize)> {
-        let indexed = self.indexed();
         let mut out = BTreeSet::new();
-        for path in &indexed {
-            let text = String::from_utf8_lossy(&self.files[path]);
-            for (i, line) in text.split('\n').enumerate() {
-                if line.contains(word) {
-                    out.insert((path.clone(), i + 1));
-                }
-            }
+        for path in &self.indexed() {
+            add_hits(&mut out, path, &self.files[path], word);
         }
         out
     }
+
+    /// The branches a name or a `prefix*` glob matches.
+    fn matching(&self, pattern: &str) -> Vec<&str> {
+        self.branches
+            .keys()
+            .map(String::as_str)
+            .filter(|b| match pattern.strip_suffix('*') {
+                Some(prefix) => b.starts_with(prefix),
+                None => *b == pattern,
+            })
+            .collect()
+    }
+
+    /// The hits a branch view should return, as displayed (`tree/...` for
+    /// base files, `branches/NAME/...` for branch files), following the
+    /// branches guide: `branch:X` is X's files plus the base's files at
+    /// every path X does not hold; `changed:X` is X's files; `-changed:X`
+    /// is the base and every other branch's files. `None` when the name
+    /// matches no branch (the search is an error).
+    fn view_hits(&self, word: &str, filter: &str, name: &str) -> Option<BTreeSet<(String, usize)>> {
+        let matched = self.matching(name);
+        if matched.is_empty() {
+            return None;
+        }
+        let base = self.indexed();
+        let mut out = BTreeSet::new();
+        let add_base = |out: &mut BTreeSet<(String, usize)>,
+                        skip: Option<&BTreeMap<String, Vec<u8>>>| {
+            for path in &base {
+                if skip.is_some_and(|s| s.contains_key(path)) {
+                    continue;
+                }
+                add_hits(out, &format!("tree/{path}"), &self.files[path], word);
+            }
+        };
+        let add_branch = |out: &mut BTreeSet<(String, usize)>, b: &str| {
+            for (path, content) in &self.branches[b] {
+                add_hits(out, &format!("branches/{b}/{path}"), content, word);
+            }
+        };
+        match filter {
+            "branch" => {
+                for b in &matched {
+                    add_branch(&mut out, b);
+                    add_base(&mut out, Some(&self.branches[*b]));
+                }
+            }
+            "changed" => matched.iter().for_each(|b| add_branch(&mut out, b)),
+            "-changed" => {
+                add_base(&mut out, None);
+                for b in self.branches.keys() {
+                    if !matched.contains(&b.as_str()) {
+                        add_branch(&mut out, b);
+                    }
+                }
+            }
+            _ => unreachable!(),
+        }
+        Some(out)
+    }
+}
+
+/// Add each (`shown`, line) of `content` that holds `word`.
+fn add_hits(out: &mut BTreeSet<(String, usize)>, shown: &str, content: &[u8], word: &str) {
+    let text = String::from_utf8_lossy(content);
+    for (i, line) in text.split('\n').enumerate() {
+        if line.contains(word) {
+            out.insert((shown.to_string(), i + 1));
+        }
+    }
+}
+
+/// The lines of a written file.
+fn text_of(lines: &[Vec<usize>]) -> Vec<u8> {
+    lines
+        .iter()
+        .map(|l| l.iter().map(|&w| WORDS[w]).collect::<Vec<_>>().join(" ") + "\n")
+        .collect::<String>()
+        .into_bytes()
 }
 
 fn join(dir: &str, name: &str) -> String {
@@ -242,6 +384,8 @@ fn strip_dir<'a>(path: &'a str, dir: &str) -> Option<&'a str> {
 struct World {
     _temp: tempfile::TempDir,
     root: PathBuf,
+    /// The branch root, a sibling of `root` (which is the base).
+    branch_root: PathBuf,
     index_path: PathBuf,
     saved: bool,
     config: IndexerConfig,
@@ -259,18 +403,30 @@ impl World {
         let temp = tempfile::tempdir().unwrap();
         let base = temp.path().canonicalize().unwrap();
         let root = base.join("tree");
+        let branch_root = base.join("branches");
         std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&branch_root).unwrap();
         let index_path = base.join("index.fcsidx");
-        let config = IndexerConfig {
+        // Two roots, so paths are shown with the root's name (`tree/...`,
+        // `branches/...`); `show_root_name = false` applies to one root.
+        let mut config = IndexerConfig {
             paths: vec![root.to_string_lossy().to_string()],
             max_file_size: MAX_FILE_SIZE,
             show_root_name: false,
             watch: false,
+            branches: Some(BranchesConfig {
+                root: branch_root.to_string_lossy().into_owned(),
+                base: Some(root.to_string_lossy().into_owned()),
+                symbols: false,
+                rescan_secs: 0,
+            }),
             ..Default::default()
         };
+        config.include_branch_roots();
         let mut world = Self {
             _temp: temp,
             root,
+            branch_root,
             index_path,
             saved: false,
             config,
@@ -322,11 +478,7 @@ impl World {
         match op {
             Op::Write { file, lines } => {
                 let rel = self.model.file(*file);
-                let text: String = lines
-                    .iter()
-                    .map(|l| l.iter().map(|&w| WORDS[w]).collect::<Vec<_>>().join(" ") + "\n")
-                    .collect();
-                self.write(&rel, text.into_bytes());
+                self.write(&rel, text_of(lines));
                 vec![FileChange::Modified(self.abs(&rel))]
             }
             Op::Append { file, word } => {
@@ -465,7 +617,83 @@ impl World {
                 self.start(saved);
                 Vec::new()
             }
+            Op::BranchAdd { branch, files } => {
+                let b = BRANCHES[*branch];
+                std::fs::create_dir_all(self.branch_root.join(b)).unwrap();
+                self.model.branches.entry(b.to_string()).or_default();
+                for (file, lines) in files {
+                    self.branch_write(b, *file, lines);
+                }
+                vec![FileChange::Modified(self.branch_root.clone())]
+            }
+            Op::BranchWrite {
+                branch,
+                file,
+                lines,
+            } => {
+                let b = BRANCHES[*branch];
+                self.model.branches.entry(b.to_string()).or_default();
+                self.branch_write(b, *file, lines);
+                vec![FileChange::Modified(self.branch_root.clone())]
+            }
+            Op::BranchDeleteFile { branch, file } => {
+                let b = BRANCHES[*branch];
+                let rel = branch_path(*file);
+                let Some(files) = self.model.branches.get_mut(b) else {
+                    return Vec::new();
+                };
+                if files.remove(&rel).is_none() {
+                    return Vec::new();
+                }
+                std::fs::remove_file(self.branch_root.join(b).join(&rel)).unwrap();
+                vec![FileChange::Modified(self.branch_root.clone())]
+            }
+            Op::BranchRemove { branch } => {
+                let b = BRANCHES[*branch];
+                if self.model.branches.remove(b).is_none() {
+                    return Vec::new();
+                }
+                std::fs::remove_dir_all(self.branch_root.join(b)).unwrap();
+                vec![FileChange::Modified(self.branch_root.clone())]
+            }
+            Op::BranchRename { from, to } => {
+                let (from, to) = (BRANCHES[*from], BRANCHES[*to]);
+                if from == to
+                    || !self.model.branches.contains_key(from)
+                    || self.model.branches.contains_key(to)
+                {
+                    return Vec::new();
+                }
+                std::fs::rename(self.branch_root.join(from), self.branch_root.join(to)).unwrap();
+                let files = self.model.branches.remove(from).unwrap();
+                self.model.branches.insert(to.to_string(), files);
+                vec![FileChange::Modified(self.branch_root.clone())]
+            }
+            Op::ReplaceRoot { word } => {
+                let old = self.root.with_extension("old");
+                std::fs::rename(&self.root, &old).unwrap();
+                std::fs::create_dir_all(&self.root).unwrap();
+                let files = std::mem::take(&mut self.model.files);
+                for (rel, mut content) in files {
+                    content.extend_from_slice(format!("{}\n", WORDS[*word]).as_bytes());
+                    self.write(&rel, content);
+                }
+                // Empty folders are not carried over (ops on a missing
+                // folder do nothing).
+                std::fs::remove_dir_all(&old).unwrap();
+                vec![FileChange::Modified(self.root.clone())]
+            }
         }
+    }
+
+    /// Write branch `b`'s copy of branch path `file` (disk and model).
+    fn branch_write(&mut self, b: &str, file: usize, lines: &[Vec<usize>]) {
+        let rel = branch_path(file);
+        let path = self.branch_root.join(b).join(&rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let content = text_of(lines);
+        std::fs::write(&path, &content).unwrap();
+        self.model.branches.get_mut(b).unwrap().insert(rel, content);
     }
 
     fn step(&mut self, op: &Op) {
@@ -473,6 +701,15 @@ impl World {
         if !changes.is_empty() {
             watch_loop::apply_burst(&self.engine, &changes, &self.config)
                 .expect("applying the changes panicked");
+        }
+        // The branch root is not watched: the timed rescan reconciles it
+        // (the change above) and then re-reads its folder list, as the
+        // watch loop does.
+        if changes
+            .iter()
+            .any(|c| matches!(c, FileChange::Modified(p) if *p == self.branch_root))
+        {
+            self.engine.read().unwrap().refresh_branch_dirs();
         }
     }
 
@@ -483,19 +720,29 @@ impl World {
             .file_ids_under(&self.root)
             .into_iter()
             .filter_map(|id| engine.get_file_path(id))
+            .map(|p| base_rel(&p))
             .collect()
     }
 
     /// Every hit for `word` through the front ends' search path, page by
     /// page, checking the pages as it goes.
     fn hits(&self, word: &str) -> Result<BTreeSet<(String, usize)>, String> {
+        Ok(self
+            .search(word)?
+            .into_iter()
+            .map(|(p, l)| (base_rel(&p), l))
+            .collect())
+    }
+
+    /// Every hit for `query`, paths as displayed.
+    fn search(&self, query: &str) -> Result<BTreeSet<(String, usize)>, String> {
         let engine = self.engine.read().unwrap();
         let settings = SearchSettings::default();
         let mut all: Vec<(String, usize)> = Vec::new();
         let mut offset = 0;
         loop {
             let req = SearchRequest {
-                query: word.to_string(),
+                query: query.to_string(),
                 mode: SearchMode::Text,
                 max_results: 7,
                 offset,
@@ -514,7 +761,7 @@ impl World {
                 out.matches
                     .iter()
                     .filter(|m| m.line_number > 0)
-                    .map(|m| (m.file_path.clone(), m.line_number)),
+                    .map(|m| (m.file_path.replace('\\', "/"), m.line_number)),
             );
             if !out.has_more(offset) || n == 0 {
                 if let Some(total) = out.info.total_matches {
@@ -564,6 +811,7 @@ impl World {
                 ));
             }
         }
+        self.check_branch_views()?;
         let engine = self.engine.read().unwrap();
         let report = engine.check_invariants();
         if !report.is_clean() {
@@ -577,6 +825,46 @@ impl World {
         }
         Ok(())
     }
+}
+
+impl World {
+    /// Every branch view of [`BRANCH_WORDS`], for each branch folder and
+    /// the glob `feat-*`, against the model.
+    fn check_branch_views(&self) -> Result<(), String> {
+        let mut names: Vec<&str> = self.model.branches.keys().map(String::as_str).collect();
+        names.push("feat-*");
+        for word in BRANCH_WORDS {
+            for name in &names {
+                for filter in ["branch", "changed", "-changed"] {
+                    let query = format!("{word} {filter}:{name}");
+                    let want = self.model.view_hits(word, filter, name);
+                    match (want, self.search(&query)) {
+                        (None, Err(_)) => {}
+                        (None, Ok(got)) => {
+                            return Err(format!(
+                                "{query:?} names no branch and must be an error, got {got:?}"
+                            ))
+                        }
+                        (Some(_), Err(e)) => return Err(format!("{query:?}: {e}")),
+                        (Some(want), Ok(got)) if want != got => {
+                            return Err(format!(
+                                "{query:?} differs\n  missing: {:?}\n  extra: {:?}",
+                                want.difference(&got).collect::<Vec<_>>(),
+                                got.difference(&want).collect::<Vec<_>>()
+                            ))
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A displayed base path (`tree/...`) relative to the base root.
+fn base_rel(shown: &str) -> String {
+    shown.strip_prefix("tree/").unwrap_or(shown).to_string()
 }
 
 /// Apply `ops` one by one, checking the index against the model after
