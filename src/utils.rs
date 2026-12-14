@@ -85,11 +85,11 @@ pub fn transcode_to_utf8(bytes: &[u8]) -> Result<Option<TranscodeResult>, &'stat
 
     // Use chardetng to guess encoding from first 8KB
     let sample_len = bytes.len().min(8192);
-    let mut detector = chardetng::EncodingDetector::new();
+    let mut detector = chardetng::EncodingDetector::new(chardetng::Iso2022JpDetection::Allow);
     detector.feed(&bytes[..sample_len], sample_len == bytes.len());
 
     // allow_utf8 = false because we already checked for valid UTF-8 above
-    let encoding = detector.guess(None, false);
+    let encoding = detector.guess(None, chardetng::Utf8Detection::Deny);
 
     // Decode the full content with the detected encoding
     let (decoded, _actual_encoding, had_errors) = encoding.decode(bytes);

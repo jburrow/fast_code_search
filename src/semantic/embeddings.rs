@@ -231,7 +231,7 @@ impl EmbeddingModel {
             .context("Failed to pool embeddings")?;
 
         // L2 normalization
-        let mut embedding: Vec<f32> = pooled.into_raw_vec();
+        let mut embedding: Vec<f32> = pooled.into_iter().collect();
         let norm: f32 = embedding.iter().map(|x| x * x).sum::<f32>().sqrt();
         if norm > 0.0 {
             for val in &mut embedding {
@@ -299,7 +299,7 @@ impl EmbeddingModel {
                 .context("Failed to pool embeddings")?;
 
             // L2 normalization
-            let mut embedding: Vec<f32> = pooled.into_raw_vec();
+            let mut embedding: Vec<f32> = pooled.into_iter().collect();
             let norm: f32 = embedding.iter().map(|x| x * x).sum::<f32>().sqrt();
             if norm > 0.0 {
                 for val in &mut embedding {

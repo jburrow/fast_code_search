@@ -8,6 +8,7 @@
     "strict": true,
     "esModuleInterop": true,
     "skipLibCheck": true,
+    "types": ["node", "vscode"],
     "moduleResolution": "node16",
     "declaration": true,
     "declarationMap": true,

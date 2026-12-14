@@ -55,7 +55,7 @@ static `x86_64-unknown-linux-musl` archive: it runs on any distribution. The
 `linux-gnu` archive needs glibc 2.39 or later (Ubuntu 24.04+, Debian 13+);
 see [Which Linux download?](https://jburrow.github.io/fast_code_search/docs/start/install.html#which-linux-download).
 
-**With cargo** (Rust 1.91+; the source build also needs `protoc`):
+**With cargo** (Rust 1.95+; the source build also needs `protoc`):
 
 ```bash
 cargo binstall --git https://github.com/jburrow/fast_code_search fast_code_search   # downloads the release archive

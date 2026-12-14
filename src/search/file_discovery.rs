@@ -78,7 +78,7 @@ impl FileDiscoveryConfig {
 /// One directory walk: plain `walkdir`, or the `ignore` crate's walker which
 /// applies `.gitignore` rules as it descends.
 enum Walker {
-    Plain(walkdir::FilterEntry<walkdir::IntoIter, DirPredicate>),
+    Plain(walkdir::FilterEntry<DirPredicate>),
     Ignore(ignore::Walk),
 }
 
