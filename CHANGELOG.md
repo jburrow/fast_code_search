@@ -46,6 +46,16 @@ the upgrade; an index saved by this version cannot be read by 0.25.0.
   `/api/status` 1.1 ms instead of 0.4 ms (it was 8 ms). The symbol name
   dictionary is now rebuilt after 256 changed files on small trees (it
   waited for 4,096); large trees are unchanged (a sixteenth of the files).
+- **Creating and deleting files no longer slows the server down either.**
+  A removed file keeps its slot until the server stops, and every
+  `/api/status` (MCP `index_status`), path match and symbol search tested
+  each slot against a hashed set, so they got slower with every file
+  removed since the start. A 3-hour soak (5 changes a second, saves off)
+  found `index_status` three times as slow and symbol search 27% slower
+  at the end. Slots now cost a bit each, the status count of trigrams is
+  kept between changes, and the symbol name dictionary counts only files
+  that have symbols when it decides to rebuild. After 30,000 files created
+  and deleted, `/api/status` takes 0.3 ms, as at the start (was 1.2 ms).
 - **A restart no longer reads again every file changed while the server
   ran.** A file read within 3 seconds of being written is marked as not
   trustworthy by its size and time, and nearly every change the watcher

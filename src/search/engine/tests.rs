@@ -450,6 +450,12 @@ fn loaded_index_with_changes_searches_like_a_fresh_build() {
     engine.load_index(&index_path).unwrap();
     // Windows loads the posting lists onto the heap (no mapped base).
     assert_eq!(engine.trigram_index.has_base(), cfg!(not(windows)));
+    // Counted now, so the count after the changes must not be this one
+    // kept (the heap's share is cached until the next change).
+    assert_eq!(
+        engine.trigram_index.num_trigrams(),
+        engine.trigram_index.num_trigrams_reference()
+    );
 
     // Re-index a third, remove some, add new ones.
     let mut changes = Vec::new();
@@ -510,6 +516,16 @@ fn loaded_index_with_changes_searches_like_a_fresh_build() {
             "candidates for {q:?}"
         );
     }
+    assert_eq!(
+        engine.trigram_index.num_trigrams(),
+        engine.trigram_index.num_trigrams_reference()
+    );
+    // One more change, with trigrams no file had: counted again.
+    let before = engine.trigram_index.num_trigrams();
+    let p = root.join("m99.py");
+    fs::write(&p, "qxjzvk wplmbr\n").unwrap();
+    crate::search::apply_changes(&mut engine, &[FileChange::Modified(p)], &config);
+    assert!(engine.trigram_index.num_trigrams() > before);
     assert_eq!(
         engine.trigram_index.num_trigrams(),
         engine.trigram_index.num_trigrams_reference()
