@@ -83,7 +83,7 @@ sysinfo = "0.37"
 axum = { version = "0.8", features = ["ws", "http2"] }
 tower = { version = "0.5", features = ["util"] }
 futures-util = { version = "0.3", features = ["sink"] }
-tower-http = { version = "0.6", features = ["cors", "trace", "timeout", "limit"] }
+tower-http = { version = "0.7", features = ["cors", "trace", "timeout", "limit"] }
 rust-embed = "8"
 mime_guess = "2"
 notify = "9"
