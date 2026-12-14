@@ -16,6 +16,10 @@ name: Scale scoreboard
 # zero targets apply; the tree is shaped like real code, so 200,000 files
 # take about an hour), with the table in the job summary.
 #
+# The "Deep tree" job (nightly only) runs the same files laid out ten to a
+# folder, eight levels deep, with .gitignore files on the way down
+# (--shape deep), against benches/scoreboard/targets-deep.toml.
+#
 # The second job kills the server with SIGKILL at random moments (during a
 # build, a load, a stream of edits, a burst, a shutdown save), starts it
 # again and checks the index comes back right (examples/chaos.rs). Pull
@@ -130,6 +134,63 @@ jobs:
           path: |
             scoreboard.md
             scoreboard.json
+            ${{ runner.temp }}/score/run/server-*.log
+          if-no-files-found: ignore
+
+  deep:
+    name: Deep tree
+    # Nightly (and on request) only: no pull-request runs, to keep
+    # Actions cost down. The same files as the scoreboard, laid out ten to
+    # a folder eight levels deep, like a large monorepo.
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Protoc
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+
+      - name: Setup Rust toolchain (pinned by rust-toolchain.toml)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.98.1"
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build the server and the harness
+        run: cargo build --release --bins --example scoreboard
+
+      - name: Run the scoreboard on the deep tree
+        run: |
+          nproc; free -m | head -2
+          target/release/examples/scoreboard --dir "$RUNNER_TEMP/score" \
+            --files "$FILES" --shape deep --stream-seconds 300 \
+            --scenarios cold-build,warm-restart,branch-switch,stream \
+            --targets benches/scoreboard/targets-deep.toml \
+            --markdown scoreboard-deep.md --json scoreboard-deep.json
+        env:
+          FILES: ${{ github.event.inputs.files || '200000' }}
+
+      - name: Report
+        if: always()
+        run: |
+          test -f scoreboard-deep.md || exit 0
+          cat scoreboard-deep.md >> "$GITHUB_STEP_SUMMARY"
+          python3 - <<'PY'
+          t = open("scoreboard-deep.md").read().replace("%", "%25").replace("\r", "").replace("\n", "%0A")
+          print("::notice title=Scoreboard (deep tree)::" + t[:60000])
+          PY
+
+      - name: Keep the numbers and the server log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: scoreboard-deep
+          path: |
+            scoreboard-deep.md
+            scoreboard-deep.json
             ${{ runner.temp }}/score/run/server-*.log
           if-no-files-found: ignore
 

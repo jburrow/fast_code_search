@@ -11,6 +11,10 @@
 //!   each identifier in a TypeScript file; a use counts when it resolves
 //!   to a function, class, method or function-valued variable defined in
 //!   the tree (import and export clauses excluded).
+//! - `go_refs/`: the Go type checker (`golang.org/x/tools/go/packages`),
+//!   which resolves each identifier in a module's packages and tests; a
+//!   use counts when it resolves to a function, method or named type
+//!   defined in the module.
 //!
 //! ```sh
 //! pip install jedi==0.20.1
@@ -18,6 +22,9 @@
 //! cargo run --release --example ref_oracle -- --oracle py-refs.json
 //! (cd scripts/graph-oracle && npm ci && node ../../src/check/oracle/ts_refs.mjs ../../TREE) > ts-refs.json
 //! cargo run --release --example ref_oracle -- --oracle ts-refs.json --root TREE \
+//!     --known benches/refs/TREE.toml
+//! (cd src/check/oracle/go_refs && go run . TREE) > go-refs.json
+//! cargo run --release --example ref_oracle -- --oracle go-refs.json --root TREE \
 //!     --known benches/refs/TREE.toml
 //! ```
 //!
@@ -95,6 +102,8 @@ fn language(file: &str) -> tree_sitter::Language {
         "ts" | "mts" | "cts" => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
         "tsx" => tree_sitter_typescript::LANGUAGE_TSX.into(),
         "js" | "jsx" | "mjs" | "cjs" => tree_sitter_javascript::LANGUAGE.into(),
+        "go" => tree_sitter_go::LANGUAGE.into(),
+        "rs" => tree_sitter_rust::LANGUAGE.into(),
         _ => tree_sitter_python::LANGUAGE.into(),
     }
 }

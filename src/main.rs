@@ -308,6 +308,15 @@ async fn main() -> Result<()> {
                 ),
                 None => router,
             };
+            // TCP_NODELAY, as tonic sets on its own port: without it a
+            // gRPC call on the shared port (HTTP/2, several small frames)
+            // waited about 40 ms each for Nagle's algorithm and the
+            // client's delayed ACK.
+            let listener = axum::serve::ListenerExt::tap_io(listener, |tcp| {
+                if let Err(e) = tcp.set_nodelay(true) {
+                    tracing::debug!(error = %e, "could not set TCP_NODELAY");
+                }
+            });
             if let Err(e) = axum::serve(listener, router)
                 .with_graceful_shutdown(wait_for_shutdown(web_shutdown_rx))
                 .await

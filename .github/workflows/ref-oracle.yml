@@ -7,7 +7,10 @@ name: reference oracle
 # Lower the baselines when a fix closes a gap. TypeScript references are
 # compared with the TypeScript compiler's (src/check/oracle/ts_refs.mjs) on
 # pinned Nest, against benches/refs/nest.toml: every accepted miss and extra
-# by position, so a new gap fails even when another one closes. What the remaining misses
+# by position, so a new gap fails even when another one closes. Rust references
+# are compared the same way with rust-analyzer's (src/check/oracle/rs_refs.py,
+# from its LSIF output) on regex-syntax, and Go references with the Go type
+# checker's (src/check/oracle/go_refs) on cobra. What the remaining misses
 # and extras are: docs/book/src/reference/reference-support.md.
 
 on:
@@ -19,6 +22,8 @@ on:
       - "src/symbols/**"
       - "src/check/oracle/py_refs.py"
       - "src/check/oracle/ts_refs.mjs"
+      - "src/check/oracle/rs_refs.py"
+      - "src/check/oracle/go_refs/**"
       - "benches/refs/**"
       - "scripts/graph-oracle/package*.json"
       - "examples/ref_oracle.rs"
@@ -65,6 +70,20 @@ jobs:
           path: bench-corpus/nest
           fetch-depth: 1
           sparse-checkout: packages
+      - name: Check out regex (corpus)
+        uses: actions/checkout@v7
+        with:
+          repository: rust-lang/regex
+          ref: 1.11.1
+          path: bench-corpus/regex
+          fetch-depth: 1
+      - name: Check out cobra (corpus)
+        uses: actions/checkout@v7
+        with:
+          repository: spf13/cobra
+          ref: v1.8.1
+          path: bench-corpus/cobra
+          fetch-depth: 1
 
       - name: Install Protoc
         run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
@@ -73,6 +92,7 @@ jobs:
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.98.1"
+          components: rust-analyzer
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
@@ -90,6 +110,11 @@ jobs:
 
       - name: Install TypeScript (pinned in scripts/graph-oracle)
         run: (cd scripts/graph-oracle && npm ci)
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: src/check/oracle/go_refs/go.mod
+          cache-dependency-path: src/check/oracle/go_refs/go.sum
 
       - name: Build
         run: cargo build --release --example ref_oracle
@@ -112,6 +137,19 @@ jobs:
           ./target/release/examples/ref_oracle --oracle nest.json \
             --root bench-corpus/nest --known benches/refs/nest.toml --markdown ref-nest.md
 
+      - name: Rust (rust-analyzer on regex-syntax)
+        run: |
+          (cd bench-corpus/regex/regex-syntax && rust-analyzer lsif .) > regex-syntax.lsif
+          python src/check/oracle/rs_refs.py regex-syntax.lsif bench-corpus/regex/regex-syntax > regex-syntax.json
+          ./target/release/examples/ref_oracle --oracle regex-syntax.json \
+            --root bench-corpus/regex/regex-syntax --known benches/refs/regex-syntax.toml --markdown ref-regex-syntax.md
+
+      - name: Go (type checker on cobra)
+        run: |
+          (cd src/check/oracle/go_refs && go run . ../../../../bench-corpus/cobra) > cobra.json
+          ./target/release/examples/ref_oracle --oracle cobra.json \
+            --root bench-corpus/cobra --known benches/refs/cobra.toml --markdown ref-cobra.md
+
       - name: Report
         if: always()
-        run: cat ref-flask.md ref-click.md ref-nest.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+        run: cat ref-flask.md ref-click.md ref-nest.md ref-regex-syntax.md ref-cobra.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true

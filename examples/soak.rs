@@ -11,28 +11,49 @@
 //!
 //! - **Clients** (`--clients` threads) call a weighted mix of REST
 //!   (`/api/search` as text, regex, symbols and references, a search walked
-//!   page by page to its end, `/api/symbols`, `/api/file`) and MCP
-//!   (`search_code` in every mode, `read_file`, `index_status`). Every call
-//!   is timed per API; any answer other than 200 is an error (429 "busy" is
-//!   counted apart). A page walk must list no hit twice and end where
+//!   page by page to its end, `/api/symbols`, `/api/file`), the import
+//!   graph (`/api/dependencies`, `/api/dependents`,
+//!   `/api/graph/neighborhood`, MCP `file_dependencies` and
+//!   `dependency_overview`), gRPC (`Search` as text, regex and symbols, on
+//!   the web port: the server runs with `single_port`), branch folders
+//!   (`branch:` searches through REST and MCP, `/api/branches`, MCP
+//!   `list_branches`) and MCP (`search_code` in every mode, `read_file`,
+//!   `index_status`). Every call is timed per API; any answer other than
+//!   200 is an error (429 "busy", gRPC `RESOURCE_EXHAUSTED`, is counted
+//!   apart). A page walk must list no hit twice and end where
 //!   `total_matches` says.
+//! - **Branch folders** (`--branches N`, default 3): the tree is the base
+//!   of a branch layout whose branch root, `branches/`, holds N fixed
+//!   branches (`static-1`...: copies of a few base files, each with a new
+//!   first line, so lines move) and branches the editor adds, edits,
+//!   renames and removes (`dyn-...`). The branch root is not watched; the
+//!   server rescans it every `--branch-rescan-secs`.
 //! - **An editor** changes `--edits-per-sec` files: appends a canary
 //!   comment to an existing `.rs` or `.py` file (in one append, or a whole
 //!   copy renamed over it), creates a file under `_soak/` that defines its
 //!   canary as a function, renames or deletes one of those, or renames or
 //!   deletes a whole `_soak/` folder. Every `--burst-every` seconds it adds
-//!   `--burst-files` files in one new folder at once. It never changes a
-//!   line that was there at the start.
+//!   `--burst-files` files in one new folder at once. One change in ten (with
+//!   branches) is to a `dyn-` branch folder: a new one holding canary copies
+//!   of three base files, a canary appended to a branch file, the folder
+//!   renamed or removed. It never changes a line that was there at the
+//!   start, nor a `static-` branch.
 //! - **A canary checker** waits until every API agrees on each change: REST
 //!   text search finds the canary in exactly the file it is in now (after
 //!   a rename, only at the new path; after a delete, nowhere), and for a
-//!   function, REST and MCP symbol search say the same. One not agreed on
-//!   within `--max-canary-secs` is late.
+//!   function, REST and MCP symbol search say the same. A branch canary is
+//!   searched with `changed:*`, so it must be in exactly its branch file
+//!   (after a rename, under the new branch name; after a removal, nowhere).
+//!   One not agreed on within `--max-canary-secs` is late.
 //! - **A steady checker** asks searches whose answer cannot change (seven
 //!   words and five regexes compared with `rg` over the tree before the
-//!   first change, seven symbol and five reference searches compared with
-//!   the server's own first answer), through REST and MCP in turn, the
-//!   whole time files change. Any other answer is a difference.
+//!   first change; `branch:static-N` searches compared with `rg` over the
+//!   files the branches guide says that view covers; seven symbol and five
+//!   reference searches compared with the server's own first answer),
+//!   through REST, MCP and gRPC in turn, and the dependencies and
+//!   dependents of a few files through REST (compared with the first
+//!   answer), the whole time files change. Any other answer is a
+//!   difference.
 //! - **A sampler** records the server's own memory (`RssAnon`), its pending
 //!   changes and each minute's latencies.
 //!
@@ -55,6 +76,9 @@ mod server;
 
 use anyhow::{bail, Context, Result};
 use clap::Parser;
+use fast_code_search::server::search_proto::{
+    code_search_client::CodeSearchClient, SearchRequest as GrpcRequest,
+};
 use serde::Serialize;
 use serde_json::{json, Value};
 use server::{client, free_port, Server};
@@ -93,6 +117,13 @@ struct Args {
     /// A canary not seen in this many seconds is late.
     #[arg(long, default_value_t = 30)]
     max_canary_secs: u64,
+    /// Fixed branch folders in a branch layout over the tree (0: no branch
+    /// layout, and no branch traffic).
+    #[arg(long, default_value_t = 3)]
+    branches: usize,
+    /// How often the server rescans the branch folders.
+    #[arg(long, default_value_t = 2)]
+    branch_rescan_secs: u64,
     /// The server saves its index after this many applied changes.
     #[arg(long, default_value_t = 2000)]
     save_after_updates: u64,
@@ -165,7 +196,99 @@ const MIX: &[(&str, u32)] = &[
     ("mcp_references", 3),
     ("mcp_read_file", 3),
     ("mcp_index_status", 2),
+    ("grpc_text", 6),
+    ("grpc_regex", 3),
+    ("grpc_symbols", 3),
+    ("rest_dependencies", 3),
+    ("rest_dependents", 3),
+    ("rest_neighborhood", 2),
+    ("mcp_file_dependencies", 2),
+    ("mcp_dependency_overview", 1),
+    ("rest_branch_search", 4),
+    ("mcp_branch_search", 2),
+    ("rest_branches", 2),
+    ("mcp_list_branches", 1),
 ];
+
+/// gRPC: the generated client, on a runtime of the calling thread's own.
+struct Grpc {
+    rt: tokio::runtime::Runtime,
+    base: String,
+    client: Option<CodeSearchClient<tonic::transport::Channel>>,
+}
+
+impl Grpc {
+    fn new(base: &str) -> Self {
+        Grpc {
+            rt: tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("a tokio runtime"),
+            base: base.to_string(),
+            client: None,
+        }
+    }
+
+    /// One `Search` call: its lines (file-name matches left out) and how
+    /// many results it streamed. `Err(Ok(code))` is a refusal with a gRPC
+    /// status code, `Err(Err(text))` any other failure.
+    fn search(
+        &mut self,
+        q: &str,
+        mode: &str,
+        max: usize,
+    ) -> Result<(BTreeSet<Hit>, usize), Result<tonic::Code, String>> {
+        if self.client.is_none() {
+            let c = self
+                .rt
+                .block_on(CodeSearchClient::connect(self.base.clone()))
+                .map_err(|e| Err(e.to_string()))?;
+            self.client = Some(c.max_decoding_message_size(64 << 20));
+        }
+        let client = self.client.as_mut().unwrap();
+        let req = GrpcRequest {
+            query: q.to_string(),
+            max_results: max as i32,
+            is_regex: mode == "regex",
+            symbols_only: mode == "symbols",
+            references: mode == "references",
+            ..Default::default()
+        };
+        self.rt.block_on(async {
+            let mut stream = client
+                .search(req)
+                .await
+                .map_err(|s| Ok(s.code()))?
+                .into_inner();
+            let mut hits = BTreeSet::new();
+            let mut n = 0;
+            while let Some(r) = stream.message().await.map_err(|s| Ok(s.code()))? {
+                n += 1;
+                if r.line_number > 0 {
+                    hits.insert((r.file_path, r.line_number as usize));
+                }
+            }
+            Ok((hits, n))
+        })
+    }
+
+    /// A gRPC search for the clients' mix: 200, 429 when busy, or an error.
+    fn call(&mut self, q: &str, mode: &str) -> Result<u16, String> {
+        match self.search(q, mode, 50) {
+            Ok(_) => Ok(200),
+            Err(Ok(tonic::Code::ResourceExhausted)) => Ok(429),
+            Err(Ok(code)) => {
+                // A failed call can leave the channel broken: reconnect.
+                self.client = None;
+                Err(format!("gRPC {code:?}"))
+            }
+            Err(Err(e)) => {
+                self.client = None;
+                Err(e)
+            }
+        }
+    }
+}
 
 /// A small deterministic generator (no extra dependency).
 struct Rng(u64);
@@ -214,6 +337,9 @@ struct Canary {
     word: String,
     want: Option<String>,
     def: bool,
+    /// Appended to the search: ` changed:*` for a canary in a branch
+    /// folder (a search without a branch filter covers the base only).
+    scope: &'static str,
     at: Instant,
 }
 
@@ -283,6 +409,7 @@ struct Report {
     steady_searches: usize,
     steady_rest: u64,
     steady_mcp: u64,
+    steady_grpc: u64,
     steady_differences: u64,
     steady_samples: Vec<String>,
     checks_under_change: Vec<CheckUnderChange>,
@@ -342,6 +469,10 @@ struct Run {
     tree: PathBuf,
     /// Display paths of a few files every client may read.
     readable: Vec<String>,
+    /// Display paths of files with imports or importers, for graph calls.
+    graph_files: Vec<String>,
+    /// The fixed branch folders' names (empty: no branch layout).
+    static_branches: Vec<String>,
     shared: Mutex<Shared>,
     stop: AtomicBool,
 }
@@ -470,12 +601,29 @@ fn mcp(
 
 fn client_loop(run: Arc<Run>, seed: u64) {
     let http = client(Duration::from_secs(120));
+    let mut grpc = Grpc::new(&run.base);
     let mut rng = Rng(seed);
-    let total: u32 = MIX.iter().map(|m| m.1).sum();
+    // Without a branch layout (or files in the graph), no such calls.
+    let mix: Vec<(&'static str, u32)> = MIX
+        .iter()
+        .copied()
+        .filter(|(api, _)| {
+            !(run.static_branches.is_empty() && api.contains("branch"))
+                && !(run.graph_files.is_empty()
+                    && matches!(
+                        *api,
+                        "rest_dependencies"
+                            | "rest_dependents"
+                            | "rest_neighborhood"
+                            | "mcp_file_dependencies"
+                    ))
+        })
+        .collect();
+    let total: u32 = mix.iter().map(|m| m.1).sum();
     let pick = |rng: &mut Rng, v: &[&'static str]| v[rng.below(v.len())];
     while !run.stop.load(Ordering::Relaxed) {
         let mut roll = (rng.next() % total as u64) as u32;
-        let api = MIX
+        let api = mix
             .iter()
             .find(|(_, w)| {
                 if roll < *w {
@@ -576,6 +724,39 @@ fn client_loop(run: Arc<Run>, seed: u64) {
                 None => Ok(200),
             },
             "mcp_index_status" => mcp(&http, base, "index_status", json!({})),
+            "grpc_text" => grpc.call(pick(&mut rng, TEXT), "text"),
+            "grpc_regex" => grpc.call(pick(&mut rng, REGEX), "regex"),
+            "grpc_symbols" => grpc.call(pick(&mut rng, SYMBOLS), "symbols"),
+            "rest_dependencies" | "rest_dependents" | "rest_neighborhood" => {
+                let f = run.graph_files[rng.below(run.graph_files.len())].clone();
+                let path = match api {
+                    "rest_dependencies" => "/api/dependencies",
+                    "rest_dependents" => "/api/dependents",
+                    _ => "/api/graph/neighborhood",
+                };
+                get(path, vec![("file".into(), f)])
+            }
+            "mcp_file_dependencies" => {
+                let f = &run.graph_files[rng.below(run.graph_files.len())];
+                mcp(&http, base, "file_dependencies", json!({"path": f}))
+            }
+            "mcp_dependency_overview" => mcp(&http, base, "dependency_overview", json!({})),
+            "rest_branch_search" | "mcp_branch_search" => {
+                let b = &run.static_branches[rng.below(run.static_branches.len())];
+                let q = format!("{} branch:{b}", pick(&mut rng, TEXT));
+                if api == "rest_branch_search" {
+                    get("/api/search", search_params(&q, "text", 50, 0))
+                } else {
+                    mcp(
+                        &http,
+                        base,
+                        "search_code",
+                        json!({"query": q, "mode": "text"}),
+                    )
+                }
+            }
+            "rest_branches" => get("/api/branches", Vec::new()),
+            "mcp_list_branches" => mcp(&http, base, "list_branches", json!({})),
             _ => unreachable!(),
         };
         run.record(api, t0.elapsed(), outcome);
@@ -599,6 +780,11 @@ struct Editor {
     files: Vec<PathBuf>,
     /// Files it created and may delete or rename, with each one's canary.
     created: Vec<(PathBuf, String)>,
+    /// The branch root, with a branch layout.
+    branch_root: Option<PathBuf>,
+    /// Branch folders it made: name -> path inside the branch -> the
+    /// canaries the file holds.
+    dyn_branches: BTreeMap<String, BTreeMap<String, Vec<String>>>,
     rng: Rng,
     next: u64,
 }
@@ -620,6 +806,7 @@ impl Editor {
             word,
             want: at.map(|p| self.display(p)),
             def,
+            scope: "",
             at: Instant::now(),
         }
     }
@@ -642,8 +829,112 @@ impl Editor {
         (0..files).map(|_| self.create_in(&dir)).collect()
     }
 
+    /// A canary in branch `b`'s copy of `rel` (or, with `None`, gone).
+    fn branch_canary(&self, word: String, at: Option<(&str, &str)>) -> Canary {
+        Canary {
+            word,
+            want: at.map(|(b, rel)| format!("branches/{b}/{rel}")),
+            def: false,
+            scope: " changed:*",
+            at: Instant::now(),
+        }
+    }
+
+    /// A comment line holding `w`, for a file with this path.
+    fn comment(rel: &str, w: &str) -> String {
+        if rel.ends_with(".py") {
+            format!("# {w}\n")
+        } else {
+            format!("// {w}\n")
+        }
+    }
+
+    /// One change to the branch folders: a new branch holding canary copies
+    /// of three base files, a canary appended to a branch file, a branch
+    /// renamed, or a branch removed.
+    fn branch_step(&mut self, root: &Path) -> Result<Vec<Canary>> {
+        let roll = self.rng.below(100);
+        let mut out = Vec::new();
+        if self.dyn_branches.is_empty() || roll < 35 {
+            self.next += 1;
+            let b = format!("dyn-{}", self.next);
+            let mut files = BTreeMap::new();
+            for _ in 0..3 {
+                let f = self.files[self.rng.below(self.files.len())].clone();
+                let rel = f
+                    .strip_prefix(&self.tree)?
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if files.contains_key(&rel) {
+                    continue;
+                }
+                let w = self.word();
+                let mut text = std::fs::read(&f)?;
+                if !text.is_empty() && !text.ends_with(b"\n") {
+                    text.push(b'\n');
+                }
+                text.extend_from_slice(Self::comment(&rel, &w).as_bytes());
+                let to = root.join(&b).join(&rel);
+                std::fs::create_dir_all(to.parent().unwrap())?;
+                std::fs::write(&to, text)?;
+                out.push(self.branch_canary(w.clone(), Some((&b, &rel))));
+                files.insert(rel, vec![w]);
+            }
+            self.dyn_branches.insert(b, files);
+        } else if roll < 60 {
+            let names: Vec<String> = self.dyn_branches.keys().cloned().collect();
+            let b = names[self.rng.below(names.len())].clone();
+            let rels: Vec<String> = self.dyn_branches[&b].keys().cloned().collect();
+            if rels.is_empty() {
+                return Ok(out);
+            }
+            let rel = rels[self.rng.below(rels.len())].clone();
+            let w = self.word();
+            use std::io::Write;
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(root.join(&b).join(&rel))?
+                .write_all(Self::comment(&rel, &w).as_bytes())?;
+            out.push(self.branch_canary(w.clone(), Some((&b, &rel))));
+            self.dyn_branches
+                .get_mut(&b)
+                .unwrap()
+                .get_mut(&rel)
+                .unwrap()
+                .push(w);
+        } else {
+            let names: Vec<String> = self.dyn_branches.keys().cloned().collect();
+            let b = names[self.rng.below(names.len())].clone();
+            let files = self.dyn_branches.remove(&b).unwrap();
+            if roll < 80 {
+                self.next += 1;
+                let to = format!("dyn-{}", self.next);
+                std::fs::rename(root.join(&b), root.join(&to))?;
+                for (rel, words) in &files {
+                    for w in words {
+                        out.push(self.branch_canary(w.clone(), Some((&to, rel))));
+                    }
+                }
+                self.dyn_branches.insert(to, files);
+            } else {
+                std::fs::remove_dir_all(root.join(&b))?;
+                for words in files.values() {
+                    for w in words {
+                        out.push(self.branch_canary(w.clone(), None));
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// One change; the canaries it creates.
     fn step(&mut self) -> Result<Vec<Canary>> {
+        if let Some(root) = self.branch_root.clone() {
+            if self.rng.below(10) == 0 && !self.files.is_empty() {
+                return self.branch_step(&root);
+            }
+        }
         let roll = self.rng.below(100);
         let mut out = Vec::new();
         if roll < 50 && !self.files.is_empty() {
@@ -848,6 +1139,7 @@ fn canary_agreed(
     word: &str,
     want: &Option<String>,
     def: bool,
+    scope: &str,
 ) -> bool {
     let want: BTreeSet<&str> = want.iter().map(String::as_str).collect();
     let paths =
@@ -860,7 +1152,7 @@ fn canary_agreed(
                 .eq(want.iter().copied())
         })
     };
-    same(rest_hits(http, base, word, "text", 10))
+    same(rest_hits(http, base, &format!("{word}{scope}"), "text", 10))
         && (!def
             || (same(rest_hits(http, base, word, "symbols", 10))
                 && same(mcp_hits(http, base, word, "symbols", 10))))
@@ -870,18 +1162,18 @@ fn canary_agreed(
 fn canary_loop(run: Arc<Run>, canaries: Arc<Mutex<Canaries>>, max: Duration) {
     let http = client(Duration::from_secs(60));
     while !run.stop.load(Ordering::Relaxed) {
-        type Pending = (String, Option<String>, bool, Instant);
+        type Pending = (String, Option<String>, bool, &'static str, Instant);
         let batch: Vec<Pending> = {
             let c = canaries.lock().unwrap();
             c.pending
                 .iter()
                 .take(16)
-                .map(|c| (c.word.clone(), c.want.clone(), c.def, c.at))
+                .map(|c| (c.word.clone(), c.want.clone(), c.def, c.scope, c.at))
                 .collect()
         };
         let mut done = Vec::new();
-        for (word, want, def, at) in batch {
-            if canary_agreed(&http, &run.base, &word, &want, def) {
+        for (word, want, def, scope, at) in batch {
+            if canary_agreed(&http, &run.base, &word, &want, def, scope) {
                 done.push((word, at, Some(at.elapsed())));
             } else if at.elapsed() > max {
                 done.push((word, at, None));
@@ -927,7 +1219,9 @@ fn queue(canaries: &Mutex<Canaries>, new: Vec<Canary>) {
 /// itself at that moment (no outside oracle), so for those the check is
 /// that they do not change.
 struct Steady {
-    q: &'static str,
+    q: String,
+    /// A search mode, or `dependencies` / `dependents` (REST only, `q` is
+    /// a file; the hits are files, with line 0).
     mode: &'static str,
     want: BTreeSet<Hit>,
 }
@@ -937,8 +1231,41 @@ struct SteadyStats {
     /// Answers compared, by API.
     rest: u64,
     mcp: u64,
+    grpc: u64,
     differences: u64,
     samples: Vec<String>,
+}
+
+/// Which API asks a steady search.
+#[derive(Clone, Copy, PartialEq)]
+enum Via {
+    Rest,
+    Mcp,
+    Grpc,
+}
+
+/// A file's dependencies or dependents through REST, as hits on line 0.
+fn graph_answer(
+    http: &reqwest::blocking::Client,
+    base: &str,
+    file: &str,
+    side: &str,
+) -> Result<BTreeSet<Hit>> {
+    let v: Value = http
+        .get(format!("{base}/api/{side}"))
+        .query(&[("file", file)])
+        .send()?
+        .error_for_status()?
+        .json()?;
+    Ok(v["files"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(|f| (f.to_string(), 0))
+                .collect()
+        })
+        .unwrap_or_default())
 }
 
 /// One answer of a steady search, through REST or MCP, as a single page
@@ -946,15 +1273,23 @@ struct SteadyStats {
 /// editor's own files left out.
 fn steady_answer(
     http: &reqwest::blocking::Client,
+    grpc: &mut Grpc,
     base: &str,
     s: &Steady,
-    via_mcp: bool,
+    via: Via,
 ) -> Result<BTreeSet<Hit>> {
     let page = s.want.len() + 1000;
-    let (hits, more) = if via_mcp {
-        mcp_hits(http, base, s.q, s.mode, page)?
-    } else {
-        rest_hits(http, base, s.q, s.mode, page)?
+    let (hits, more) = match (s.mode, via) {
+        ("dependencies" | "dependents", _) => (graph_answer(http, base, &s.q, s.mode)?, false),
+        (_, Via::Mcp) => mcp_hits(http, base, &s.q, s.mode, page)?,
+        (_, Via::Rest) => rest_hits(http, base, &s.q, s.mode, page)?,
+        (_, Via::Grpc) => {
+            let (hits, n) = grpc.search(&s.q, s.mode, page).map_err(|e| {
+                grpc.client = None;
+                anyhow::anyhow!("gRPC: {e:?}")
+            })?;
+            (hits, n >= page)
+        }
     };
     if more {
         bail!("{:?} ({}): more than one page", s.q, s.mode);
@@ -970,17 +1305,23 @@ fn steady_answer(
 /// answer other than the one from the start is a difference.
 fn steady_loop(run: Arc<Run>, steady: Arc<Vec<Steady>>, stats: Arc<Mutex<SteadyStats>>) {
     let http = client(Duration::from_secs(120));
+    let mut grpc = Grpc::new(&run.base);
     let mut i = 0usize;
     while !run.stop.load(Ordering::Relaxed) && !steady.is_empty() {
         let s = &steady[i % steady.len()];
-        let via_mcp = (i / steady.len()) % 2 == 1;
+        let via = match (i / steady.len()) % 3 {
+            _ if matches!(s.mode, "dependencies" | "dependents") => Via::Rest,
+            0 => Via::Rest,
+            1 => Via::Mcp,
+            _ => Via::Grpc,
+        };
         i += 1;
-        let got = steady_answer(&http, &run.base, s, via_mcp);
+        let got = steady_answer(&http, &mut grpc, &run.base, s, via);
         let mut st = stats.lock().unwrap();
-        if via_mcp {
-            st.mcp += 1;
-        } else {
-            st.rest += 1;
+        match via {
+            Via::Rest => st.rest += 1,
+            Via::Mcp => st.mcp += 1,
+            Via::Grpc => st.grpc += 1,
         }
         let problem = match got {
             Ok(h) if h == s.want => None,
@@ -991,7 +1332,11 @@ fn steady_loop(run: Arc<Run>, steady: Arc<Vec<Steady>>, stats: Arc<Mutex<SteadyS
                     "{:?} ({}, {}): want {} lines, got {}; missing {missing:?} extra {extra:?}",
                     s.q,
                     s.mode,
-                    if via_mcp { "MCP" } else { "REST" },
+                    match via {
+                        Via::Rest => "REST",
+                        Via::Mcp => "MCP",
+                        Via::Grpc => "gRPC",
+                    },
                     s.want.len(),
                     h.len()
                 ))
@@ -1241,12 +1586,71 @@ fn main() -> Result<()> {
     let tree = tree.canonicalize()?;
     eprintln!("copied {copied} files into {}", tree.display());
 
+    // The `.rs` and `.py` files, in a fixed order (the editor's and the
+    // fixed branches' choices depend on it).
+    let mut code_files: Vec<PathBuf> = walkdir::WalkDir::new(&tree)
+        .into_iter()
+        .flatten()
+        .filter(|e| {
+            e.file_type().is_file()
+                && matches!(
+                    e.path().extension().and_then(|x| x.to_str()),
+                    Some("rs" | "py")
+                )
+        })
+        .map(|e| e.path().to_path_buf())
+        .collect();
+    code_files.sort();
+
+    // The fixed branches: each a copy of a few base files with a new first
+    // line, so every line after it moves down one.
+    let branch_root = args.dir.join("branches");
+    let mut static_branches: Vec<(String, Vec<String>)> = Vec::new();
+    if args.branches > 0 {
+        std::fs::create_dir_all(&branch_root)?;
+        let mut rng = Rng(args.seed ^ 0xb7a4c);
+        for k in 1..=args.branches {
+            let name = format!("static-{k}");
+            let mut rels = BTreeSet::new();
+            for _ in 0..12 {
+                if code_files.is_empty() {
+                    break;
+                }
+                let f = &code_files[rng.below(code_files.len())];
+                let rel = f.strip_prefix(&tree)?.to_string_lossy().replace('\\', "/");
+                if !rels.insert(rel.clone()) {
+                    continue;
+                }
+                let mut text =
+                    Editor::comment(&rel, &format!("{name} JoinHandle Semaphore import"))
+                        .into_bytes();
+                text.extend(std::fs::read(f)?);
+                let to = branch_root.join(&name).join(&rel);
+                std::fs::create_dir_all(to.parent().unwrap())?;
+                std::fs::write(to, text)?;
+            }
+            static_branches.push((name, rels.into_iter().collect()));
+        }
+    }
+    let branch_root = (args.branches > 0)
+        .then(|| branch_root.canonicalize())
+        .transpose()?;
+
     let port = free_port()?;
     let index = args.dir.join("index.bin");
+    let branches_config = match &branch_root {
+        Some(root) => format!(
+            "\n[indexer.branches]\nroot = {root:?}\nbase = {tree:?}\nrescan_secs = {secs}\n",
+            root = root.to_string_lossy(),
+            tree = tree.to_string_lossy(),
+            secs = args.branch_rescan_secs,
+        ),
+        None => String::new(),
+    };
     let config = format!(
-        "[server]\nenable_grpc = false\nweb_address = \"127.0.0.1:{port}\"\n\n\
+        "[server]\nenable_grpc = true\nsingle_port = true\nweb_address = \"127.0.0.1:{port}\"\n\n\
          [indexer]\npaths = [{tree:?}]\nindex_path = {index:?}\nwatch = true\n\
-         save_after_updates = {save}\n\n\
+         save_after_updates = {save}\n{branches_config}\n\
          [search]\nmax_page_size = 50000\n\n[mcp]\nmax_limit = 50000\n",
         tree = tree.to_string_lossy(),
         index = index.to_string_lossy(),
@@ -1263,22 +1667,14 @@ fn main() -> Result<()> {
     eprintln!("indexed in {:.1} s", server.started.elapsed().as_secs_f64());
 
     let root_name = tree.file_name().unwrap().to_string_lossy().into_owned();
-    let mut editable = Vec::new();
     let mut readable = Vec::new();
-    for e in walkdir::WalkDir::new(&tree).into_iter().flatten() {
-        let ext = e.path().extension().and_then(|x| x.to_str()).unwrap_or("");
-        if e.file_type().is_file() && matches!(ext, "rs" | "py") {
-            if readable.len() < 50 && editable.len() % 97 == 0 {
-                let rel = e
-                    .path()
-                    .strip_prefix(&tree)?
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                readable.push(format!("{root_name}/{rel}"));
-            }
-            editable.push(e.path().to_path_buf());
+    for (i, f) in code_files.iter().enumerate() {
+        if readable.len() < 50 && i % 97 == 0 {
+            let rel = f.strip_prefix(&tree)?.to_string_lossy().replace('\\', "/");
+            readable.push(format!("{root_name}/{rel}"));
         }
     }
+    let editable = code_files;
 
     // The steady searches' answers, before the first change.
     let http = client(Duration::from_secs(600));
@@ -1290,7 +1686,47 @@ fn main() -> Result<()> {
         .chain(REGEX.iter().map(|q| (*q, "regex")))
     {
         let want = rg_lines(&args.rg, cwd, &root_name, q, mode == "regex")?;
-        steady.push(Steady { q, mode, want });
+        steady.push(Steady {
+            q: q.to_string(),
+            mode,
+            want,
+        });
+    }
+    // `branch:static-N`: the branch's own files, and the base's at every
+    // path it does not hold (the branches guide), both from rg.
+    if let Some(root) = &branch_root {
+        let cwd = root.parent().context("branch root parent")?;
+        let base_hits: BTreeMap<&str, BTreeSet<Hit>> = TEXT[..5]
+            .iter()
+            .map(|q| {
+                Ok((
+                    *q,
+                    rg_lines(&args.rg, tree.parent().unwrap(), &root_name, q, false)?,
+                ))
+            })
+            .collect::<Result<_>>()?;
+        for (name, rels) in &static_branches {
+            let held: BTreeSet<String> = rels.iter().map(|r| format!("{root_name}/{r}")).collect();
+            for q in &TEXT[..5] {
+                let mut want: BTreeSet<Hit> = base_hits[q]
+                    .iter()
+                    .filter(|h| !held.contains(&h.0))
+                    .cloned()
+                    .collect();
+                want.extend(rg_lines(
+                    &args.rg,
+                    cwd,
+                    &format!("branches/{name}"),
+                    q,
+                    false,
+                )?);
+                steady.push(Steady {
+                    q: format!("{q} branch:{name}"),
+                    mode: "text",
+                    want,
+                });
+            }
+        }
     }
     for (q, mode) in SYMBOLS
         .iter()
@@ -1304,7 +1740,32 @@ fn main() -> Result<()> {
                 want.len()
             );
         }
-        steady.push(Steady { q, mode, want });
+        steady.push(Steady {
+            q: q.to_string(),
+            mode,
+            want,
+        });
+    }
+    // Files with imports or importers: graph calls, and their answers as
+    // steady searches (the editor never changes an import).
+    let mut graph_files = Vec::new();
+    for f in &readable {
+        for side in ["dependencies", "dependents"] {
+            let want = graph_answer(&http, &server.base, f, side)?;
+            if !want.is_empty() && graph_files.len() < 12 {
+                if !graph_files.contains(f) {
+                    graph_files.push(f.clone());
+                }
+                steady.push(Steady {
+                    q: f.clone(),
+                    mode: side,
+                    want,
+                });
+            }
+        }
+    }
+    if graph_files.is_empty() {
+        bail!("no file among {} has imports or importers", readable.len());
     }
     let steady = Arc::new(steady);
     let steady_stats = Arc::new(Mutex::new(SteadyStats::default()));
@@ -1315,6 +1776,8 @@ fn main() -> Result<()> {
         base: server.base.clone(),
         tree: tree.clone(),
         readable,
+        graph_files,
+        static_branches: static_branches.iter().map(|b| b.0.clone()).collect(),
         shared: Mutex::new(Shared::default()),
         stop: AtomicBool::new(false),
     });
@@ -1347,6 +1810,8 @@ fn main() -> Result<()> {
             scratch,
             files: editable,
             created: Vec::new(),
+            branch_root: branch_root.clone(),
+            dyn_branches: BTreeMap::new(),
             rng: Rng(args.seed ^ 0x5eed),
             next: 0,
         };
@@ -1527,6 +1992,7 @@ fn main() -> Result<()> {
         steady_searches: steady.len(),
         steady_rest: st.rest,
         steady_mcp: st.mcp,
+        steady_grpc: st.grpc,
         steady_differences: st.differences,
         steady_samples: st.samples.clone(),
         checks_under_change: checks,
@@ -1666,8 +2132,8 @@ fn markdown(r: &Report) -> String {
         r.canaries_superseded
     ));
     s.push_str(&format!(
-        "Steady searches while files changed ({} searches whose answer cannot change, compared with the answer at the start; text and regex from `rg`): {} through REST, {} through MCP, {} differences.\n",
-        r.steady_searches, r.steady_rest, r.steady_mcp, r.steady_differences
+        "Steady searches while files changed ({} searches whose answer cannot change, compared with the answer at the start; text, regex and branch views from `rg`): {} through REST, {} through MCP, {} through gRPC, {} differences.\n",
+        r.steady_searches, r.steady_rest, r.steady_mcp, r.steady_grpc, r.steady_differences
     ));
     for d in &r.steady_samples {
         s.push_str(&format!("  - {d}\n"));

@@ -1,0 +1,22 @@
+# Targets for the nightly deep-tree scoreboard ("Scale scoreboard"
+# workflow, job "Deep tree"): examples/scoreboard.rs --shape deep, the
+# same 200,000 generated files as targets.toml but ten to a folder, eight
+# folder levels deep, with .gitignore files on the way down
+# (examples/support/load_tree.rs).
+#
+# Only the zero targets so far. Time and memory targets come from the
+# first two nightly runs, set the same way as targets.toml (1.3x the worse
+# run, memory 1.15x). Measured locally on 20,000 files (2026-12-14, 4
+# cores): deep and flat within noise of each other (ready 6.8 / 7.0 s,
+# fresh after a branch switch 2.6 / 3.1 s, stream p99 488 / 454 ms).
+
+files = 200000
+
+[every]
+turned_away = 0
+refused = 0
+errors = 0
+crashes = 0
+not_settled = 0
+check_problems = 0
+stall_captures = 0

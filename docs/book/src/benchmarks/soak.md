@@ -4,7 +4,8 @@ The [scale scoreboard](scoreboard.md) asks how fast the server is and
 whether it falls over. The soak asks a different question: if people use
 every API for a long time while the code keeps changing, do the answers stay
 right? It runs the real server binary for minutes or hours with a steady
-load from REST and MCP clients and a steady stream of file changes. While it
+load from REST, MCP and gRPC clients and a steady stream of file changes,
+in a [branch folder](../guides/branches.md) layout. While it
 runs, it checks that each change shows up. At set points it checks the
 answers against ripgrep and the index against the disk.
 
@@ -16,7 +17,13 @@ target/release/examples/soak --dir /tmp/fcs-soak --minutes 30 \
 
 The corpus folders are copied into `--dir/tree` once, and the editor
 changes the copy. The server watches it (`[indexer] watch = true`), and it
-saves after every `--save-after-updates` changes (2,000 by default). Its
+saves after every `--save-after-updates` changes (2,000 by default). The
+copy is the base of a branch layout whose branch root, `--dir/branches`,
+holds `--branches` fixed branch folders (3 by default; 0 turns the layout
+off): `static-1` and so on, each a copy of up to 12 base files with a new
+first line, so every line after it moves down one. The server rescans the
+branch root every `--branch-rescan-secs` (2). gRPC shares the web port
+(`[server] single_port = true`). Its
 `[search] max_page_size` and `[mcp] max_limit` are raised to 50,000 so
 that each steady search is one page. Offset paging is only stable while
 the index stands still, so a walk over several pages could not be held to
@@ -26,10 +33,10 @@ one answer while files change.
 
 | Part | What it does |
 |---|---|
-| Clients (`--clients`, 8) | Call a weighted mix of APIs and time each call. REST: `/api/search` as text, as a common word (`self`, `return`, `test`, `the`), as regex, symbols and references, plus `/api/symbols` and `/api/file`, and a search walked page by page to its last hit. MCP over HTTP: `search_code` in every mode, `read_file` and `index_status`. Any answer other than 200 is an error. A 429 "busy" is counted on its own. A page walk must not list a hit twice and must end where `total_matches` says, unless the index changed during the walk (or `/api/status` could not say when it last changed, because the server was applying changes at that moment): offset paging is only stable while the index stands still (see [How matching compares](../reference/matching.md)), so those walks are counted apart and do not fail the run. The settle walks run with the editor paused, and there any repeat fails. |
-| Editor (`--edits-per-sec`, 5) | Appends a comment to an existing `.rs` or `.py` file, half the time in one append and half by renaming a whole new copy over the file (as many editors save). Creates a file under `_soak/` that defines a function, renames or deletes one of those, or renames or deletes a whole `_soak/` folder. Every `--burst-every` seconds (60) it adds `--burst-files` files (100) in one new folder at once, as a checkout or an unpacked archive does. Every change carries a unique made-up word, called a canary. The editor never changes a line that was there at the start. |
-| Canary checker | Waits until every API agrees on each change, and records how long that took. REST text search must find the canary in exactly the file it is in now: after a rename, at the new path and not the old one; after a delete, nowhere. For a canary that is a function name, REST and MCP symbol search must say the same. A canary not agreed on after `--max-canary-secs` (30) is late. A canary whose file is renamed again before the first rename showed is replaced by the new one (counted in the report). |
-| Steady checker | Asks 24 searches whose answer cannot change while the editor runs, because the editor never touches an original line and writes nothing they match: the seven words and five regexes of the settle, plus seven symbol and five reference searches. Each is asked as one page, through REST and MCP in turn, the whole run long, while files change. The word and regex answers must equal `rg` over the tree before the first change; the symbol and reference answers must equal the server's own first answer (there is no outside oracle for those). Any other answer is a difference. This is what catches a hit that drops out while its file, or a file near it, is being re-indexed. |
+| Clients (`--clients`, 8) | Call a weighted mix of APIs and time each call. REST: `/api/search` as text, as a common word (`self`, `return`, `test`, `the`), as regex, symbols and references, plus `/api/symbols` and `/api/file`, and a search walked page by page to its last hit. MCP over HTTP: `search_code` in every mode, `read_file` and `index_status`. gRPC `Search` as text, regex and symbols. The import graph: `/api/dependencies`, `/api/dependents` and `/api/graph/neighborhood` for files with imports or importers, MCP `file_dependencies` and `dependency_overview`. Branch folders: `branch:static-N` searches through REST and MCP, `/api/branches` and MCP `list_branches`. Any answer other than 200 is an error. A 429 "busy" is counted on its own. A page walk must not list a hit twice and must end where `total_matches` says, unless the index changed during the walk (or `/api/status` could not say when it last changed, because the server was applying changes at that moment): offset paging is only stable while the index stands still (see [How matching compares](../reference/matching.md)), so those walks are counted apart and do not fail the run. The settle walks run with the editor paused, and there any repeat fails. |
+| Editor (`--edits-per-sec`, 5) | Appends a comment to an existing `.rs` or `.py` file, half the time in one append and half by renaming a whole new copy over the file (as many editors save). Creates a file under `_soak/` that defines a function, renames or deletes one of those, or renames or deletes a whole `_soak/` folder. Every `--burst-every` seconds (60) it adds `--burst-files` files (100) in one new folder at once, as a checkout or an unpacked archive does. One change in ten (with branches) is to a branch folder of its own (`dyn-N`): a new one holding canary copies of three base files, a canary appended to one of its files, the folder renamed, or the folder removed. Every change carries a unique made-up word, called a canary. The editor never changes a line that was there at the start, nor a `static-` branch. |
+| Canary checker | Waits until every API agrees on each change, and records how long that took. REST text search must find the canary in exactly the file it is in now: after a rename, at the new path and not the old one; after a delete, nowhere. For a canary that is a function name, REST and MCP symbol search must say the same. A branch canary is searched with `changed:*` (a search without a branch filter covers the base only): it must be in exactly its branch file, under the new name after a rename, and nowhere after a removal. A canary not agreed on after `--max-canary-secs` (30) is late. A canary whose file is renamed again before the first rename showed is replaced by the new one (counted in the report). |
+| Steady checker | Asks searches whose answer cannot change while the editor runs, because the editor never touches an original line and writes nothing they match: the seven words and five regexes of the settle; five words under `branch:static-N` for each fixed branch; seven symbol and five reference searches; and the dependencies and dependents of up to 12 files with imports or importers (the editor never changes an import). Each search is asked as one page, through REST, MCP and gRPC in turn, the whole run long, while files change; the graph answers through REST. The word and regex answers must equal `rg` over the tree before the first change, and a `branch:` answer must equal `rg` over the files the branches guide says that view covers (the branch's own files, and the base's at every path it does not hold); the symbol, reference and graph answers must equal the server's own first answer (there is no outside oracle for those). Any other answer is a difference. This is what catches a hit that drops out while its file, or a file near it, is being re-indexed. |
 | Sampler | Every 5 seconds: the server's `RssAnon`, the changes it has not applied yet, and the latency of the calls made since the last sample. |
 
 Halfway between settle points, `GET /api/check?all=true` runs while the
@@ -66,6 +73,30 @@ run, a slope that keeps climbing is the thing to look at.
 | Short | Workflow "Scale scoreboard", job "Soak": nightly and on pull requests that touch locking, watching or the web API | tokio + Django (7,656 files), 4 clients, 5 edits a second; 4 minutes on pull requests, 20 nightly; settles every 1.5 and 5 minutes | Catches a wrong answer, a lost change or an error under load before release. |
 | Long | By hand, on a developer machine | `--minutes 480 --clients 8 --edits-per-sec 5 --settle-every 30`, the same corpora or a bigger one | Memory that keeps growing, slowdowns that build up over hours, and the effect of many saves. |
 
+## With gRPC, the graph and branch folders
+
+Measured 2026-12-14, cloud VM with 4 cores, tokio + Django, 4 minutes, 4
+clients, 5 edits a second, 3 fixed branches rescanned every 2 s, seeds 1
+and 2: about 100,000 calls each with 0 errors; 59 steady searches asked
+about 940 times (546 REST, 195 MCP, 195 gRPC) with 0 differences; about
+2,500 canaries each, base and branch, none late; 0 differences from `rg`
+at every settle.
+
+The first runs found that every gRPC call on the shared port took about
+40 ms longer than the same search over REST (p50 43 ms against 5 ms): the
+web port did not set `TCP_NODELAY`, so HTTP/2's small frames waited for
+Nagle's algorithm and the client's delayed acknowledgement. With it set,
+gRPC text search p50 is 6.4 ms and symbols 4.0 ms.
+
+The check-latency gate failed in 2 of 17 local runs of this mix (a check
+during which text p95 went from about 30 ms to 257 and 260 ms). Searches
+of 200 to 300 ms happen all through a run, not only during checks, and
+the new mix's checks are short (4 to 6 s), so a cluster of them in one
+check moves its p95. Issue
+[#310](https://github.com/jburrow/fast_code_search/issues/310) tracks it,
+to be fixed at the root (where those searches spend their time), not by
+loosening the gate.
+
 ## First run
 
 Measured 2026-12-12, cloud VM with 4 cores, tokio + Django, 3 minutes, 4
@@ -94,8 +125,14 @@ counting such walks apart and documenting the limitation.
   and reference answers under change are checked by
   `src/symbols/search_parity.rs` (watch history) and the canaries, not
   here.
-- gRPC is not part of the load. `tests/frontend_parity.rs` and
-  `tests/contract_walk.rs` check that it gives the same answers.
+- gRPC is asked text, regex and symbol searches, not references or
+  paging. `tests/frontend_parity.rs` and `tests/contract_walk.rs` check
+  that it gives the same answers.
+- Graph answers are compared with the server's own first answer, not an
+  outside oracle; the graph oracles (`graph-oracle.yml`) check them
+  against grimp, the TypeScript compiler and rustc.
+- Branch folders hold copies of whole base files; the fixed ones never
+  change, the editor's own ones are checked by canaries only.
 - The editor touches `.rs` and `.py` files only, never changes ignore
   files, and never edits or deletes an original line (that is what keeps
   the steady answers fixed). Edits that change existing lines, and

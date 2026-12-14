@@ -44,6 +44,14 @@ the upgrade; an index saved by this version cannot be read by 0.25.0.
 
 ### Fixed
 
+- **gRPC on the shared port is no longer 40 ms slower than REST.** With
+  `[server] single_port = true` (or `--single-port`), every gRPC call
+  waited about 40 ms for Nagle's algorithm and the client's delayed
+  acknowledgement, because the web port did not set `TCP_NODELAY` as
+  the separate gRPC port does. A text search took 43 ms at the median
+  over gRPC and 5 ms over REST on tokio + Django; now 6 ms over both.
+  Found by the soak, which now also drives gRPC, the import graph and
+  branch folders.
 - **A search no longer drops files right after an indexed folder is
   replaced.** When a root folder was moved aside and a new one put in its
   place (a deploy-style swap) and the old one deleted, a search that read
