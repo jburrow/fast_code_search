@@ -13,6 +13,17 @@ the upgrade; an index saved by this version cannot be read by 0.25.0.
 
 ### Changed
 
+- **Building from source needs Rust 1.95 or newer** (was 1.91), because
+  the process-memory library (sysinfo) now requires it.
+- **`fcs` and semantic model downloads trust the operating system's
+  certificate store.** The HTTP client (reqwest 0.13) now checks HTTPS
+  certificates against the OS trust store instead of a built-in list, so a
+  company root certificate installed on the machine is accepted.
+- **Dependencies brought up to date**, including a rewrite of the
+  directory walker (walkdir 3) that opens folders relative to their parent,
+  so a folder renamed or swapped for a symlink mid-walk no longer derails
+  the walk.
+
 - **Benchmark charts use linear axes.** The comparison with ripgrep and
   ugrep on the benchmark trends page was drawn on log axes, which made a
   15x gap look like a small step. Every chart there is now linear, and

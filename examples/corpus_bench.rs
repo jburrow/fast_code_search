@@ -276,7 +276,7 @@ fn measure<T>(
 fn resident_bytes() -> u64 {
     use sysinfo::{Pid, ProcessesToUpdate, System};
     let pid = Pid::from_u32(std::process::id());
-    let mut sys = System::new();
+    let mut sys = System::new().expect("sysinfo: process table");
     sys.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
     sys.process(pid).map(|p| p.memory()).unwrap_or(0)
 }

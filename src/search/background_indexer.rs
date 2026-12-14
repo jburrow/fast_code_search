@@ -1188,9 +1188,13 @@ fn log_completion_stats(
     let process_memory = {
         use sysinfo::{Pid, ProcessesToUpdate, System};
         let pid = Pid::from_u32(std::process::id());
-        let mut sys = System::new();
-        sys.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
-        sys.process(pid).map(|p| p.memory()).unwrap_or(0)
+        match System::new() {
+            Ok(mut sys) => {
+                sys.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
+                sys.process(pid).map(|p| p.memory()).unwrap_or(0)
+            }
+            Err(_) => 0,
+        }
     };
 
     info!(

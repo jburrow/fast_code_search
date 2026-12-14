@@ -2258,7 +2258,7 @@ impl SearchEngine {
             let pending_imports = &mut self.pending_imports;
 
             let ((), (rebuild, ())) = rayon::join(
-                || trigram_index.add_documents(&trigrams),
+                || trigram_index.add_documents::<Vec<Trigram>>(&trigrams),
                 || {
                     rayon::join(
                         || {
@@ -2325,7 +2325,7 @@ impl SearchEngine {
                 self.dependency_index
                     .register_canonical_files(new_dep_files);
             }
-            self.trigram_index.add_documents(&trigrams);
+            self.trigram_index.add_documents::<Vec<Trigram>>(&trigrams);
         }
         if need_symbol_rebuild {
             self.symbol_names_due_or_rebuild();
@@ -3335,7 +3335,7 @@ impl SearchEngine {
                 self.trigram_index.add_document_trigrams(id, t);
             }
         } else {
-            self.trigram_index.add_documents(&trigrams);
+            self.trigram_index.add_documents::<Vec<Trigram>>(&trigrams);
         }
 
         if !fresh.is_empty() {

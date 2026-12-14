@@ -1208,6 +1208,11 @@ impl TrigramIndex {
     /// shard takes its share of every document (in parallel over the
     /// shards). The result is the same as [`Self::add_document_trigrams`]
     /// for each document in turn. Each id must appear once.
+    ///
+    /// Callers name `C` (`add_documents::<Vec<Trigram>>(&docs)`): left to
+    /// inference, the `for<'a> &'a C: IntoIterator` bound overflows on macOS,
+    /// where objc2 (via notify and sysinfo) adds a recursive
+    /// `IntoIterator for &Retained<T>` impl.
     pub fn add_documents<C>(&mut self, docs: &[(u32, C)])
     where
         C: Sync,
@@ -2119,8 +2124,8 @@ mod tests {
             docs.push((*id, extract_unique_trigrams(text)));
         }
         let mut batch = TrigramIndex::new();
-        batch.add_documents(&docs[..250]);
-        batch.add_documents(&docs[250..]);
+        batch.add_documents::<FxHashSet<Trigram>>(&docs[..250]);
+        batch.add_documents::<FxHashSet<Trigram>>(&docs[250..]);
         assert_eq!(one.num_trigrams(), batch.num_trigrams());
         for (t, docs) in one.lists() {
             assert_eq!(batch.posting(t).as_deref(), Some(docs.as_ref()), "{t:?}");
@@ -2209,7 +2214,7 @@ mod tests {
                 (id, extract_unique_trigrams_lowercase_pair("", &text, true))
             })
             .collect();
-        index.add_documents(&batch1);
+        index.add_documents::<Vec<Trigram>>(&batch1);
         assert_eq!(index.search("common_prefix_alpha").len(), 300);
         assert_eq!(index.search("beta_42").len(), 1);
         assert!(index.search("beta_42").contains(42));
@@ -2223,7 +2228,7 @@ mod tests {
                 (id, extract_unique_trigrams_lowercase_pair("", &text, true))
             })
             .collect();
-        index.add_documents(&batch2);
+        index.add_documents::<Vec<Trigram>>(&batch2);
         assert!(index.search("updated_marker_10").contains(10));
         assert_eq!(index.search("common_prefix_alpha").len(), 350);
 

@@ -2,7 +2,7 @@
 name = "fast_code_search"
 version = "0.25.0"
 edition = "2021"
-rust-version = "1.91"
+rust-version = "1.95"
 authors = ["James Burrow"]
 description = "High-performance, in-memory code search service with trigram indexing and symbol awareness"
 license = "MIT"
@@ -34,10 +34,10 @@ memmap2 = "0.9"
 memchr = "2.7"
 crc32fast = "1.4"
 encoding_rs = "0.8"
-chardetng = "0.1"
-roaring = { version = "0.11", features = ["serde"] }
+chardetng = "1.0"
+roaring = { version = "0.12", features = ["serde"] }
 rustc-hash = "2.1"
-hashbrown = { version = "0.15", default-features = false }
+hashbrown = { version = "0.17", default-features = false }
 tree-sitter = "0.27"
 tree-sitter-language = "0.1"
 # Language grammars - core programming languages
@@ -61,36 +61,36 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
 tokio-stream = "0.1"
 rayon = "1.10"
 anyhow = "1.0"
-walkdir = "2.5"
+walkdir = "3.1"
 ignore = "0.4" # .gitignore-aware directory walking
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 bincode = "1.3"
 toml = "1.1"
 clap = { version = "4", features = ["derive"] }
-dirs = "6"
+dirs = "7"
 globset = "0.4"
 regex = "1.11"
 regex-syntax = "0.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "registry"] }
-opentelemetry = { version = "0.32", features = ["trace"] }
-opentelemetry_sdk = { version = "0.32", features = ["trace"] }
-opentelemetry-otlp = { version = "0.32", features = ["grpc-tonic", "trace"] }
-tracing-opentelemetry = "0.33"
-sysinfo = "0.37"
+opentelemetry = { version = "0.33.1", features = ["trace"] }
+opentelemetry_sdk = { version = "0.33.1", features = ["trace"] }
+opentelemetry-otlp = { version = "0.33.1", features = ["grpc-tonic", "trace"] }
+tracing-opentelemetry = "0.34"
+sysinfo = "0.40"
 # http2: gRPC shares the web port in single-port mode (server.single_port).
 axum = { version = "0.8", features = ["ws", "http2"] }
 tower = { version = "0.5", features = ["util"] }
 futures-util = { version = "0.3", features = ["sink"] }
-tower-http = { version = "0.6", features = ["cors", "trace", "timeout", "limit"] }
+tower-http = { version = "0.7", features = ["cors", "trace", "timeout", "limit"] }
 rust-embed = "8"
 mime_guess = "2"
 notify = "9"
-ndarray = { version = "0.15", optional = true } # semantic: vector operations
+ndarray = { version = "0.17", optional = true } # semantic: vector operations
 hnsw_rs = { version = "0.3", optional = true }  # semantic: approximate nearest neighbour search
 fs2 = "0.4"
-jiff = "0.2"                                                                  # Timestamp formatting in diagnostics (chrono is unmaintained: RUSTSEC-2026-0543)
+jiff = "1.1"                                                                  # Timestamp formatting in diagnostics (chrono is unmaintained: RUSTSEC-2026-0543)
 rand = "0.10"                                                                    # For random file sampling in self-tests
 tempfile = "3"                                                                  # For validator temporary corpus
 indicatif = "0.18"                                                              # Terminal progress bars
@@ -98,11 +98,12 @@ indicatif = "0.18"                                                              
 ort = { version = "=2.0.0-rc.10", optional = true, default-features = false, features = [
     "load-dynamic",
 ] } # ONNX Runtime for ML model inference (rc.10 works with ONNX Runtime 1.18-1.22)
-tokenizers = { version = "0.22", optional = true } # HuggingFace tokenizers for text encoding
+tokenizers = { version = "0.23", optional = true } # HuggingFace tokenizers for text encoding
 sha2 = { version = "0.11", optional = true } # semantic: checksum verification for model downloads
-reqwest = { version = "0.12", default-features = false, features = [
-    "rustls-tls",
+reqwest = { version = "0.13", default-features = false, features = [
+    "rustls",
     "json",
+    "query",
     "blocking",
 ] } # HTTP client: the fcs CLI talks to the server; semantic model downloads (rustls: no system OpenSSL needed)
 
@@ -126,9 +127,10 @@ ml-models = ["semantic", "ort", "tokenizers"]
 failpoints = []
 
 [dev-dependencies]
-reqwest = { version = "0.12", default-features = false, features = [
-    "rustls-tls",
+reqwest = { version = "0.13", default-features = false, features = [
+    "rustls",
     "json",
+    "query",
     "blocking",
 ] } # HTTP client for integration tests (rustls: no system OpenSSL needed)
 tokio-stream = { version = "0.1", features = ["net"] }
