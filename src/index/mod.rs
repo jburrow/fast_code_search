@@ -1,4 +1,5 @@
 pub mod lazy_file_store;
+pub(crate) mod meta;
 pub mod persistence;
 pub mod pod;
 pub mod trigram;

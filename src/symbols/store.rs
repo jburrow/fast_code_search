@@ -563,18 +563,15 @@ impl SymbolStore {
 
 /// Every file's symbols as an index saves them: by file position, with
 /// each distinct name once.
-#[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
+#[derive(Default, Clone, Debug, PartialEq)]
 pub struct PersistedSymbols {
     /// The distinct names, back to back.
     pub names: String,
     /// Where each name starts in `names`.
-    #[serde(with = "crate::index::pod::vec")]
     pub name_starts: Vec<u32>,
     /// The file at position `i` has `symbols[file_ranges[i]..file_ranges[i + 1]]`.
     /// Empty when the index was saved without files.
-    #[serde(with = "crate::index::pod::vec")]
     pub file_ranges: Vec<u32>,
-    #[serde(with = "crate::index::pod::vec")]
     pub symbols: Vec<PackedSymbol>,
 }
 
