@@ -4,11 +4,9 @@
 //! Includes file locking for safe concurrent access (exclusive writes, shared reads).
 
 use anyhow::{Context, Result};
-use bincode::Options;
 use fs2::FileExt;
 use roaring::RoaringBitmap;
 use rustc_hash::FxHashMap;
-use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -1153,11 +1151,10 @@ impl<W: std::io::Write> std::io::Write for CrcWriter<W> {
 }
 
 /// Serializable representation of file metadata
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PersistedFileMetadata {
     /// Original file path, stored as raw bytes so a non-UTF-8 name (Latin-1
     /// on Unix) cannot make every checkpoint fail.
-    #[serde(with = "path_bytes")]
     pub path: PathBuf,
     /// File modification time in nanoseconds since the Unix epoch (for the
     /// staleness check; whole seconds missed same-size edits within a second)
@@ -1165,34 +1162,26 @@ pub struct PersistedFileMetadata {
     /// File size
     pub size: u64,
     /// The base path from config that this file belongs to
-    #[serde(default)]
     pub source_base_path: Option<String>,
 }
 
 /// Complete persisted index state
-#[derive(Serialize, Deserialize)]
 pub struct PersistedIndex {
     /// Version for forward compatibility
     pub version: u32,
     /// Configuration fingerprint for detecting config changes
-    #[serde(default)]
     pub config_fingerprint: String,
     /// The indexed base paths from config (for reconciliation)
-    #[serde(default)]
     pub indexed_paths: Vec<String>,
     /// File metadata for staleness detection
     pub files: Vec<PersistedFileMetadata>,
     /// Posting lists of a loaded index (not part of the metadata section).
-    #[serde(skip)]
     pub trigram_index: PersistedTrigramIndex,
     /// Per-file symbols (by position in `files`), each name stored once.
     /// (Format v14 / magic FCSIDX11: each symbol names its container.)
-    #[serde(default)]
     pub symbols: PersistedSymbols,
     /// Resolved dependency edges as (from_file_idx, to_file_idx) pairs
     /// where indices are positions in the `files` Vec
-    #[serde(default)]
-    #[serde(with = "crate::index::pod::pairs")]
     pub dependency_edges: Vec<(u32, u32)>,
     /// Imports that had not resolved when the index was saved, as
     /// (file position, importing path, import strings). Restored so the
@@ -1203,7 +1192,6 @@ pub struct PersistedIndex {
     /// (Format v6 / magic FCSIDX04.)
     pub reference_names: Vec<String>,
     /// Per-file symbol references (parallel to `files`, by position).
-    #[serde(with = "crate::index::pod::nested")]
     pub references: Vec<Vec<PackedRef>>,
     /// The symbol name dictionary, so a load need not rebuild it (about
     /// 2 s at 302,000 files). `None` when the index had none yet.
@@ -1220,19 +1208,18 @@ pub struct PersistedIndex {
     /// (`SearchEngine::checkpoint_index`). A load tombstones them. A full
     /// save (`SearchEngine::save_index`) leaves none. (Format v11 / magic
     /// FCSIDX08.)
-    #[serde(with = "crate::index::pod::vec")]
     pub dead_slots: Vec<u32>,
 }
 
 /// Each walked folder's modification time and a fingerprint of its ignore
 /// files, plus a fingerprint of the user's global excludes file.
-#[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
+#[derive(Default, Clone, Debug, PartialEq)]
 pub struct DirStamps {
     pub global: u64,
     pub dirs: Vec<DirStamp>,
 }
 
-#[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
+#[derive(Default, Clone, Debug, PartialEq)]
 pub struct DirStamp {
     pub path: PathBuf,
     /// Nanoseconds since the Unix epoch; 0 means "always re-read".
@@ -1250,24 +1237,19 @@ pub struct DirStamp {
 
 /// The symbol name dictionary (`search::engine::symbol_names`), with file
 /// positions in place of ids.
-#[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
+#[derive(Default, Clone, Debug, PartialEq)]
 pub struct PersistedSymbolNames {
     /// The distinct folded names, each followed by a line break.
     pub text: String,
     /// Where each name starts in `text`.
-    #[serde(with = "crate::index::pod::vec")]
     pub starts: Vec<u32>,
     /// Name `i`'s files are `files[file_ranges[i]..file_ranges[i + 1]]`.
-    #[serde(with = "crate::index::pod::vec")]
     pub file_ranges: Vec<u32>,
-    #[serde(with = "crate::index::pod::vec")]
     pub files: Vec<u32>,
     /// Parallel to `files`: the kinds of symbol the name names there.
-    #[serde(with = "crate::index::pod::vec")]
     pub kinds: Vec<u8>,
     /// Positions whose symbols the dictionary does not describe (changed
     /// or added after it was built): searched symbol by symbol.
-    #[serde(with = "crate::index::pod::vec")]
     pub stale: Vec<u32>,
 }
 
@@ -1275,7 +1257,7 @@ pub struct PersistedSymbolNames {
 ///
 /// ```text
 /// magic[8] version:u32 crc:u32 meta_len:u64 dir_count:u32 bitmaps_len:u64   (36-byte header)
-/// META    bincode of `PersistedIndex` (everything but the posting lists)
+/// META    `PersistedIndex` but the posting lists, in sections (`index::meta`)
 /// DIR     dir_count x { trigram[3], pad[1], offset:u64, len:u32 }, sorted by trigram
 /// BITMAPS the roaring bitmaps back to back; DIR offsets index this region
 /// ```
@@ -1286,23 +1268,12 @@ pub struct PersistedSymbolNames {
 /// a second copy of the posting lists.
 const HEADER_LEN: usize = 8 + 4 + 4 + 8 + 4 + 8;
 
-/// Fixed magic header written before the bincode body.
+/// Fixed magic header written before the metadata.
 ///
-/// Validated *before* any bincode decoding so a corrupt, truncated, or
-/// foreign file is rejected immediately — never letting a bogus length prefix
-/// drive a multi-gigabyte allocation. The trailing digits are a format version;
-/// bump them on any incompatible on-disk change.
-const INDEX_MAGIC: &[u8; 8] = b"FCSIDX12";
-
-/// Build the bincode options used for *both* save and load.
-///
-/// Fixint encoding + little-endian is stable across runs; the two sides must use
-/// identical options. Compatibility with files written before the magic header
-/// existed is intentionally dropped — those fail the magic check and trigger a
-/// clean rebuild via `try_load`.
-fn bincode_opts() -> impl Options {
-    bincode::options().with_fixint_encoding()
-}
+/// Validated *before* anything else is decoded so a corrupt, truncated,
+/// or foreign file is rejected immediately. The trailing digits are a
+/// format version; bump them on any incompatible on-disk change.
+const INDEX_MAGIC: &[u8; 8] = b"FCSIDX13";
 
 impl PersistedIndex {
     /// Current persistence format version (bump this when format changes)
@@ -1315,7 +1286,9 @@ impl PersistedIndex {
     /// 14: each symbol names its container (`PackedSymbol::container`).
     /// 15: integer tables and paths are written as byte blocks
     ///     (`index::pod`), so a load copies each in one go.
-    pub const CURRENT_VERSION: u32 = 15;
+    /// 16: the metadata is written by hand in sections (`index::meta`)
+    ///     instead of by bincode.
+    pub const CURRENT_VERSION: u32 = 16;
 
     /// Create a new persisted index from the current state
     #[allow(clippy::too_many_arguments)]
@@ -1481,14 +1454,11 @@ impl PersistedIndex {
                 .with_context(|| err("header"))?;
 
             // The buffer sits in front of the checksum, so the CRC runs
-            // over whole buffers: bincode writes a few bytes at a time, and
-            // per write the CRC's set-up cost more than its work (7% of a
-            // save's instructions, from B6's slicing-by-8 CRC).
+            // over whole buffers: the metadata is written a few bytes at a
+            // time, and per write the CRC's set-up cost more than its work
+            // (7% of a save's instructions, from B6's slicing-by-8 CRC).
             let mut body = std::io::BufWriter::with_capacity(256 * 1024, CrcWriter::new(&file));
-            bincode_opts()
-                .serialize_into(&mut body, self)
-                .with_context(|| err("metadata"))?;
-            let meta_len = body.get_ref().written + body.buffer().len() as u64;
+            let meta_len = super::meta::write(self, &mut body).with_context(|| err("metadata"))?;
             for e in &dir {
                 let tb = e.trigram.as_bytes();
                 let ob = e.offset.to_le_bytes();
@@ -1661,10 +1631,8 @@ impl PersistedIndex {
         }
 
         let meta_bytes = &body[..meta_len];
-        let mut index: Self = bincode_opts()
-            .with_limit(meta_len.max(1) as u64)
-            .deserialize(meta_bytes)
-            .with_context(|| format!("Failed to deserialize index: {}", path.display()))?;
+        let mut index = super::meta::read(meta_bytes)
+            .map_err(|e| rebuilt(format!("Index metadata is corrupt ({e})")))?;
         if index.version != version {
             return Err(rebuilt(
                 "Index version mismatch between header and body".into(),
@@ -1788,40 +1756,6 @@ pub fn mtime_secs_of(metadata: &std::fs::Metadata) -> u64 {
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_nanos().min(u64::MAX as u128) as u64)
         .unwrap_or(0)
-}
-
-/// Serialize a path as raw bytes (lossless on Unix; UTF-8 of the lossy
-/// string elsewhere) instead of failing on non-UTF-8 names.
-mod path_bytes {
-    use serde::{Deserializer, Serializer};
-    use std::path::{Path, PathBuf};
-
-    pub fn serialize<S: Serializer>(path: &Path, s: S) -> Result<S::Ok, S::Error> {
-        #[cfg(unix)]
-        let bytes: &[u8] = {
-            use std::os::unix::ffi::OsStrExt;
-            path.as_os_str().as_bytes()
-        };
-        #[cfg(not(unix))]
-        let owned = path.to_string_lossy().into_owned();
-        #[cfg(not(unix))]
-        let bytes: &[u8] = owned.as_bytes();
-        crate::index::pod::vec::serialize(bytes, s)
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<PathBuf, D::Error> {
-        // One block (format v15); the bytes on disk are as before.
-        let bytes: Vec<u8> = crate::index::pod::vec::deserialize(d)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::ffi::OsStringExt;
-            Ok(PathBuf::from(std::ffi::OsString::from_vec(bytes)))
-        }
-        #[cfg(not(unix))]
-        {
-            Ok(PathBuf::from(String::from_utf8_lossy(&bytes).into_owned()))
-        }
-    }
 }
 
 /// Check if a file is stale (modified since indexing)
@@ -2023,6 +1957,7 @@ mod tests {
             b"FCSIDX04",
             b"FCSIDX10",
             b"FCSIDX11",
+            b"FCSIDX12",
         ] {
             let p = temp
                 .path()
@@ -2275,7 +2210,7 @@ mod tests {
     }
 
     fn golden_path() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/index-v15.fcsidx")
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/index-v16.fcsidx")
     }
 
     /// Roadmap 6.1: the on-disk format is pinned by a committed fixture.
@@ -2292,7 +2227,7 @@ mod tests {
         if std::env::var_os("FCS_WRITE_GOLDEN").is_some() {
             std::fs::write(golden_path(), &bytes).unwrap();
         }
-        let golden = std::fs::read(golden_path()).expect("fixture tests/fixtures/index-v15.fcsidx");
+        let golden = std::fs::read(golden_path()).expect("fixture tests/fixtures/index-v16.fcsidx");
         assert_eq!(&bytes[..8], INDEX_MAGIC);
         assert!(
             bytes == golden,
@@ -2361,6 +2296,45 @@ mod tests {
             Err(e) => e.to_string(),
         };
         assert!(err.contains("section lengths"), "{err}");
+    }
+
+    /// A damaged metadata section whose checksum was recomputed (a bug,
+    /// or a file edited by hand) is refused by the section reader with a
+    /// message naming the section, and never panics, whichever byte is hit.
+    #[test]
+    fn test_load_rejects_damaged_metadata_with_valid_checksum() {
+        let temp = TempDir::new().unwrap();
+        let p = temp.path().join("m.fcsidx");
+        let good = std::fs::read(golden_path()).unwrap();
+        let meta_len = u64::from_le_bytes(good[16..24].try_into().unwrap()) as usize;
+        let reseal = |bytes: &mut Vec<u8>| {
+            let crc = crc32(&bytes[HEADER_LEN..]);
+            bytes[12..16].copy_from_slice(&crc.to_le_bytes());
+        };
+        // The files count (just after the head section) set absurdly high.
+        let mut bad = good.clone();
+        let files_at = HEADER_LEN + 4 + 8 + "golden-fingerprint".len() + 8 + 8 + "/fixture".len();
+        bad[files_at..files_at + 8].copy_from_slice(&u64::MAX.to_le_bytes());
+        reseal(&mut bad);
+        std::fs::write(&p, &bad).unwrap();
+        let err = match PersistedIndex::load(&p) {
+            Ok(_) => panic!("damaged metadata must be rejected"),
+            Err(e) => e.to_string(),
+        };
+        assert!(
+            err.contains("metadata is corrupt")
+                && err.contains("`files`")
+                && err.contains("rebuilt"),
+            "{err}"
+        );
+        // Every byte of the section, flipped.
+        for pos in HEADER_LEN..HEADER_LEN + meta_len {
+            let mut bad = good.clone();
+            bad[pos] ^= 0xff;
+            reseal(&mut bad);
+            std::fs::write(&p, &bad).unwrap();
+            let _ = PersistedIndex::load(&p);
+        }
     }
 
     #[test]
