@@ -917,7 +917,7 @@ dependencies = [
  "fs2",
  "futures-util",
  "globset",
- "hashbrown 0.15.5",
+ "hashbrown 0.17.2",
  "hnsw_rs",
  "ignore",
  "indicatif",
