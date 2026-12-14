@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-9e198301.js";
+            window.path_to_searchindex_js = "../searchindex-2ac44a44.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-a766537b.js"></script>
@@ -186,7 +186,8 @@
 whether it falls over. The soak asks a different question: if people use
 every API for a long time while the code keeps changing, do the answers stay
 right? It runs the real server binary for minutes or hours with a steady
-load from REST and MCP clients and a steady stream of file changes. While it
+load from REST, MCP and gRPC clients and a steady stream of file changes,
+in a <a href="../guides/branches.html">branch folder</a> layout. While it
 runs, it checks that each change shows up. At set points it checks the
 answers against ripgrep and the index against the disk.</p>
 <pre><code class="language-sh">cargo build --release --bins --example soak
@@ -195,7 +196,13 @@ target/release/examples/soak --dir /tmp/fcs-soak --minutes 30 \
 </code></pre>
 <p>The corpus folders are copied into <code>--dir/tree</code> once, and the editor
 changes the copy. The server watches it (<code>[indexer] watch = true</code>), and it
-saves after every <code>--save-after-updates</code> changes (2,000 by default). Its
+saves after every <code>--save-after-updates</code> changes (2,000 by default). The
+copy is the base of a branch layout whose branch root, <code>--dir/branches</code>,
+holds <code>--branches</code> fixed branch folders (3 by default; 0 turns the layout
+off): <code>static-1</code> and so on, each a copy of up to 12 base files with a new
+first line, so every line after it moves down one. The server rescans the
+branch root every <code>--branch-rescan-secs</code> (2). gRPC shares the web port
+(<code>[server] single_port = true</code>). Its
 <code>[search] max_page_size</code> and <code>[mcp] max_limit</code> are raised to 50,000 so
 that each steady search is one page. Offset paging is only stable while
 the index stands still, so a walk over several pages could not be held to
@@ -207,10 +214,10 @@ one answer while files change.</p>
 <tr><th>Part</th><th>What it does</th></tr>
 </thead>
 <tbody>
-<tr><td>Clients (<code>--clients</code>, 8)</td><td>Call a weighted mix of APIs and time each call. REST: <code>/api/search</code> as text, as a common word (<code>self</code>, <code>return</code>, <code>test</code>, <code>the</code>), as regex, symbols and references, plus <code>/api/symbols</code> and <code>/api/file</code>, and a search walked page by page to its last hit. MCP over HTTP: <code>search_code</code> in every mode, <code>read_file</code> and <code>index_status</code>. Any answer other than 200 is an error. A 429 “busy” is counted on its own. A page walk must not list a hit twice and must end where <code>total_matches</code> says, unless the index changed during the walk (or <code>/api/status</code> could not say when it last changed, because the server was applying changes at that moment): offset paging is only stable while the index stands still (see <a href="../reference/matching.html">How matching compares</a>), so those walks are counted apart and do not fail the run. The settle walks run with the editor paused, and there any repeat fails.</td></tr>
-<tr><td>Editor (<code>--edits-per-sec</code>, 5)</td><td>Appends a comment to an existing <code>.rs</code> or <code>.py</code> file, half the time in one append and half by renaming a whole new copy over the file (as many editors save). Creates a file under <code>_soak/</code> that defines a function, renames or deletes one of those, or renames or deletes a whole <code>_soak/</code> folder. Every <code>--burst-every</code> seconds (60) it adds <code>--burst-files</code> files (100) in one new folder at once, as a checkout or an unpacked archive does. Every change carries a unique made-up word, called a canary. The editor never changes a line that was there at the start.</td></tr>
-<tr><td>Canary checker</td><td>Waits until every API agrees on each change, and records how long that took. REST text search must find the canary in exactly the file it is in now: after a rename, at the new path and not the old one; after a delete, nowhere. For a canary that is a function name, REST and MCP symbol search must say the same. A canary not agreed on after <code>--max-canary-secs</code> (30) is late. A canary whose file is renamed again before the first rename showed is replaced by the new one (counted in the report).</td></tr>
-<tr><td>Steady checker</td><td>Asks 24 searches whose answer cannot change while the editor runs, because the editor never touches an original line and writes nothing they match: the seven words and five regexes of the settle, plus seven symbol and five reference searches. Each is asked as one page, through REST and MCP in turn, the whole run long, while files change. The word and regex answers must equal <code>rg</code> over the tree before the first change; the symbol and reference answers must equal the server’s own first answer (there is no outside oracle for those). Any other answer is a difference. This is what catches a hit that drops out while its file, or a file near it, is being re-indexed.</td></tr>
+<tr><td>Clients (<code>--clients</code>, 8)</td><td>Call a weighted mix of APIs and time each call. REST: <code>/api/search</code> as text, as a common word (<code>self</code>, <code>return</code>, <code>test</code>, <code>the</code>), as regex, symbols and references, plus <code>/api/symbols</code> and <code>/api/file</code>, and a search walked page by page to its last hit. MCP over HTTP: <code>search_code</code> in every mode, <code>read_file</code> and <code>index_status</code>. gRPC <code>Search</code> as text, regex and symbols. The import graph: <code>/api/dependencies</code>, <code>/api/dependents</code> and <code>/api/graph/neighborhood</code> for files with imports or importers, MCP <code>file_dependencies</code> and <code>dependency_overview</code>. Branch folders: <code>branch:static-N</code> searches through REST and MCP, <code>/api/branches</code> and MCP <code>list_branches</code>. Any answer other than 200 is an error. A 429 “busy” is counted on its own. A page walk must not list a hit twice and must end where <code>total_matches</code> says, unless the index changed during the walk (or <code>/api/status</code> could not say when it last changed, because the server was applying changes at that moment): offset paging is only stable while the index stands still (see <a href="../reference/matching.html">How matching compares</a>), so those walks are counted apart and do not fail the run. The settle walks run with the editor paused, and there any repeat fails.</td></tr>
+<tr><td>Editor (<code>--edits-per-sec</code>, 5)</td><td>Appends a comment to an existing <code>.rs</code> or <code>.py</code> file, half the time in one append and half by renaming a whole new copy over the file (as many editors save). Creates a file under <code>_soak/</code> that defines a function, renames or deletes one of those, or renames or deletes a whole <code>_soak/</code> folder. Every <code>--burst-every</code> seconds (60) it adds <code>--burst-files</code> files (100) in one new folder at once, as a checkout or an unpacked archive does. One change in ten (with branches) is to a branch folder of its own (<code>dyn-N</code>): a new one holding canary copies of three base files, a canary appended to one of its files, the folder renamed, or the folder removed. Every change carries a unique made-up word, called a canary. The editor never changes a line that was there at the start, nor a <code>static-</code> branch.</td></tr>
+<tr><td>Canary checker</td><td>Waits until every API agrees on each change, and records how long that took. REST text search must find the canary in exactly the file it is in now: after a rename, at the new path and not the old one; after a delete, nowhere. For a canary that is a function name, REST and MCP symbol search must say the same. A branch canary is searched with <code>changed:*</code> (a search without a branch filter covers the base only): it must be in exactly its branch file, under the new name after a rename, and nowhere after a removal. A canary not agreed on after <code>--max-canary-secs</code> (30) is late. A canary whose file is renamed again before the first rename showed is replaced by the new one (counted in the report).</td></tr>
+<tr><td>Steady checker</td><td>Asks searches whose answer cannot change while the editor runs, because the editor never touches an original line and writes nothing they match: the seven words and five regexes of the settle; five words under <code>branch:static-N</code> for each fixed branch; seven symbol and five reference searches; and the dependencies and dependents of up to 12 files with imports or importers (the editor never changes an import). Each search is asked as one page, through REST, MCP and gRPC in turn, the whole run long, while files change; the graph answers through REST. The word and regex answers must equal <code>rg</code> over the tree before the first change, and a <code>branch:</code> answer must equal <code>rg</code> over the files the branches guide says that view covers (the branch’s own files, and the base’s at every path it does not hold); the symbol, reference and graph answers must equal the server’s own first answer (there is no outside oracle for those). Any other answer is a difference. This is what catches a hit that drops out while its file, or a file near it, is being re-indexed.</td></tr>
 <tr><td>Sampler</td><td>Every 5 seconds: the server’s <code>RssAnon</code>, the changes it has not applied yet, and the latency of the calls made since the last sample.</td></tr>
 </tbody>
 </table>
@@ -250,6 +257,26 @@ run, a slope that keeps climbing is the thing to look at.</p>
 </tbody>
 </table>
 </div>
+<h2 id="with-grpc-the-graph-and-branch-folders"><a class="header" href="#with-grpc-the-graph-and-branch-folders">With gRPC, the graph and branch folders</a></h2>
+<p>Measured 2026-12-14, cloud VM with 4 cores, tokio + Django, 4 minutes, 4
+clients, 5 edits a second, 3 fixed branches rescanned every 2 s, seeds 1
+and 2: about 100,000 calls each with 0 errors; 59 steady searches asked
+about 940 times (546 REST, 195 MCP, 195 gRPC) with 0 differences; about
+2,500 canaries each, base and branch, none late; 0 differences from <code>rg</code>
+at every settle.</p>
+<p>The first runs found that every gRPC call on the shared port took about
+40 ms longer than the same search over REST (p50 43 ms against 5 ms): the
+web port did not set <code>TCP_NODELAY</code>, so HTTP/2’s small frames waited for
+Nagle’s algorithm and the client’s delayed acknowledgement. With it set,
+gRPC text search p50 is 6.4 ms and symbols 4.0 ms.</p>
+<p>The check-latency gate failed in 2 of 17 local runs of this mix (a check
+during which text p95 went from about 30 ms to 257 and 260 ms). Searches
+of 200 to 300 ms happen all through a run, not only during checks, and
+the new mix’s checks are short (4 to 6 s), so a cluster of them in one
+check moves its p95. Issue
+<a href="https://github.com/jburrow/fast_code_search/issues/310">#310</a> tracks it,
+to be fixed at the root (where those searches spend their time), not by
+loosening the gate.</p>
 <h2 id="first-run"><a class="header" href="#first-run">First run</a></h2>
 <p>Measured 2026-12-12, cloud VM with 4 cores, tokio + Django, 3 minutes, 4
 clients, 5 edits a second, settles at 80 s and at the end:</p>
@@ -276,8 +303,14 @@ counting such walks apart and documenting the limitation.</p>
 and reference answers under change are checked by
 <code>src/symbols/search_parity.rs</code> (watch history) and the canaries, not
 here.</li>
-<li>gRPC is not part of the load. <code>tests/frontend_parity.rs</code> and
-<code>tests/contract_walk.rs</code> check that it gives the same answers.</li>
+<li>gRPC is asked text, regex and symbol searches, not references or
+paging. <code>tests/frontend_parity.rs</code> and <code>tests/contract_walk.rs</code> check
+that it gives the same answers.</li>
+<li>Graph answers are compared with the server’s own first answer, not an
+outside oracle; the graph oracles (<code>graph-oracle.yml</code>) check them
+against grimp, the TypeScript compiler and rustc.</li>
+<li>Branch folders hold copies of whole base files; the fixed ones never
+change, the editor’s own ones are checked by canaries only.</li>
 <li>The editor touches <code>.rs</code> and <code>.py</code> files only, never changes ignore
 files, and never edits or deletes an original line (that is what keeps
 the steady answers fixed). Edits that change existing lines, and

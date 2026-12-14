@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "searchindex-9e198301.js";
+            window.path_to_searchindex_js = "searchindex-2ac44a44.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-a766537b.js"></script>
@@ -353,7 +353,7 @@ serve gRPC on 8080 as well):</p>
 <a href="https://github.com/jburrow/fast_code_search/blob/main/deploy/docker/config.toml"><code>deploy/docker/config.toml</code></a>).
 The <code>fcs</code> client is in the image too: <code>docker exec &lt;container&gt; fcs 'fn main'</code>.</p>
 <h2 id="from-source"><a class="header" href="#from-source">From source</a></h2>
-<p>Requires Rust 1.91 or newer and the Protocol Buffers compiler (<code>protoc</code>,
+<p>Requires Rust 1.95 or newer and the Protocol Buffers compiler (<code>protoc</code>,
 from your package manager or
 <a href="https://github.com/protocolbuffers/protobuf/releases">the releases page</a>).</p>
 <pre><code class="language-bash">cargo install --git https://github.com/jburrow/fast_code_search --bins
@@ -1385,6 +1385,14 @@ caught up (or after ten seconds), and only what remains is reported. With
 file watching off, files changed since the last scan show up as
 <code>changed</code>, <code>gone</code>, <code>missing</code> or <code>extra</code> until the server rescans them;
 the output says so.</p>
+<p>Branch folders (<a href="#branch-folders"><code>[indexer.branches]</code></a>) are not watched;
+the server rescans them every <code>rescan_secs</code>. When a branch file differs
+from the index, the check waits for the next rescan if that is due within
+30 seconds (<code>rescan_secs</code> of 15 or less), and reports the file only if a
+whole rescan missed it. With a longer <code>rescan_secs</code> (300 by default) it
+does not wait: branch files changed since the last rescan are listed as
+<code>branches: N files changed since the last rescan of the branch folders</code>
+(<code>awaiting_branch_rescan</code> in the JSON), not counted as problems.</p>
 <p>What each kind means:</p>
 <div class="table-wrapper">
 <table>
@@ -1401,6 +1409,7 @@ the output says so.</p>
 <tr><td><code>*.unreadable</code></td><td>Can’t be read (reported, not counted as a problem)</td></tr>
 <tr><td><code>folders: N could not be read</code></td><td>Folders the last scan could not list, so their files are not indexed (reported, not counted as a problem; <code>--show-paths</code> names them)</td></tr>
 <tr><td><code>folders: N could not be watched</code></td><td>Folders the file watcher could not watch (reported, not counted)</td></tr>
+<tr><td><code>branches: N files changed since the last rescan</code></td><td>Branch-folder files the next timed rescan will index (reported, not counted)</td></tr>
 <tr><td><code>invariants.*</code></td><td>The index disagrees with itself: a bug, please report it</td></tr>
 </tbody>
 </table>
@@ -3348,8 +3357,58 @@ fixed gap has to be removed from the list.</p>
 cargo run --release --example ref_oracle -- --oracle nest.json \
     --root bench-corpus/nest --known benches/refs/nest.toml
 </code></pre>
+<h3 id="rust-against-rust-analyzer"><a class="header" href="#rust-against-rust-analyzer">Rust, against rust-analyzer</a></h3>
+<p><code>src/check/oracle/rs_refs.py</code> reads rust-analyzer’s LSIF output (the
+rust-analyzer of the pinned toolchain, 1.98.1), which resolves every name
+in a crate, macro expansions included. A use counts when it resolves to a
+function or method, struct, enum, union, trait or type alias defined in
+the crate, other than the definition itself and <code>use</code> lines.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Repository</th><th>Found</th><th>Precision</th></tr>
+</thead>
+<tbody>
+<tr><td>rust-lang/regex 1.11.1 (<code>regex-syntax/</code>)</td><td>49.0%</td><td>77.1%</td></tr>
+</tbody>
+</table>
+</div>
+<p>Almost every miss (4,736 of 4,773) is a name inside a macro’s arguments
+(<code>assert!</code>, <code>vec!</code>, the test tables in <code>ast/parse.rs</code>), which fcs does not
+parse, as the Rust table above says. Most extras are names, not symbols:
+<code>Err</code> and <code>Ok</code> (the crate has an associated type <code>Err</code>), <code>from</code>, and
+method calls on other types with the same name (<code>b.iter(...)</code>).</p>
+<h3 id="go-against-the-go-type-checker"><a class="header" href="#go-against-the-go-type-checker">Go, against the Go type checker</a></h3>
+<p><code>src/check/oracle/go_refs/</code> loads every package of a module, tests
+included, with <code>golang.org/x/tools/go/packages</code> and asks <code>go/types</code> what
+each identifier resolves to. A use counts when it resolves to a function,
+method or named type defined in the module.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Repository</th><th>Found</th><th>Precision</th></tr>
+</thead>
+<tbody>
+<tr><td>spf13/cobra v1.8.1</td><td>88.6%</td><td>71.6%</td></tr>
+</tbody>
+</table>
+</div>
+<p>Most misses are functions passed as values (<code>Run: emptyRun</code>, 361 of 386).
+Most extras are names, not symbols: cobra has a method called <code>string</code>,
+so every use of the built-in <code>string</code> type is listed under it.</p>
+<p>CI runs both (<code>.github/workflows/ref-oracle.yml</code>) against
+<code>benches/refs/regex-syntax.toml</code> and <code>benches/refs/cobra.toml</code>, by position
+as for Nest.</p>
+<pre><code class="language-sh">(cd bench-corpus/regex/regex-syntax &amp;&amp; rust-analyzer lsif .) &gt; regex-syntax.lsif
+python3 src/check/oracle/rs_refs.py regex-syntax.lsif bench-corpus/regex/regex-syntax &gt; regex-syntax.json
+cargo run --release --example ref_oracle -- --oracle regex-syntax.json \
+    --root bench-corpus/regex/regex-syntax --known benches/refs/regex-syntax.toml
+(cd src/check/oracle/go_refs &amp;&amp; go run . ../../../../bench-corpus/cobra) &gt; cobra.json
+cargo run --release --example ref_oracle -- --oracle cobra.json \
+    --root bench-corpus/cobra --known benches/refs/cobra.toml
+</code></pre>
 <h3 id="other-languages"><a class="header" href="#other-languages">Other languages</a></h3>
-<p>There is no oracle for the other languages yet. Each form above is checked
+<p>There is no oracle for Java, C#, C, C++, Ruby or PHP yet. Each form above is checked
 with a small file per language. To give a sense of scale, a one-off count
 in October 2026 took every function, method and type defined in a public
 repository and counted how many of its uses in code fall on a reference.
@@ -3361,8 +3420,6 @@ local variable that shares a type’s name, an import line).</p>
 <tr><th>Language</th><th>Repository</th><th>Uses found as references</th></tr>
 </thead>
 <tbody>
-<tr><td>Go</td><td>spf13/cobra</td><td>90%</td></tr>
-<tr><td>Rust</td><td>fast_code_search <code>src/</code></td><td>53%</td></tr>
 <tr><td>Java</td><td>google/gson</td><td>52%</td></tr>
 <tr><td>C#</td><td>JamesNK/Newtonsoft.Json</td><td>50%</td></tr>
 <tr><td>TypeScript</td><td>colinhacks/zod</td><td>40%</td></tr>
@@ -6336,7 +6393,7 @@ wrote every line and knows the answer.</p>
 <tr><td><code>tests/integration_tests.rs</code></td><td>the server end to end, saving and loading</td><td>hand-written cases</td><td><code>cargo test</code></td></tr>
 <tr><td><code>tests/frontend_parity.rs</code></td><td>web API, gRPC and <code>fcs</code> give the same hits in the same order</td><td>each other</td><td><code>cargo test</code></td></tr>
 <tr><td><code>tests/watch_harness.rs</code></td><td>the watch loop over scripted and random edits</td><td>a fresh index of the same disk</td><td><code>cargo test</code></td></tr>
-<tr><td><code>tests/lifecycle_model.rs</code></td><td>random sequences of edits, renames, folder moves and deletes, ignore files, binary and oversized files, lost events, saves, restarts and crashes; after every step: the file set, every word’s hits read page by page (no repeats, each file’s hits together), the index’s self-checks</td><td>a naive model (a map of files, a hand-written ignore matcher, a line-by-line search)</td><td><code>cargo test --test lifecycle_model</code></td></tr>
+<tr><td><code>tests/lifecycle_model.rs</code></td><td>random sequences of edits, renames, folder moves and deletes, ignore files, binary and oversized files, lost events, saves, restarts and crashes, in a <a href="#branch-folders">branch folder</a> layout: branch folders added (some empty), removed and renamed, files written into and deleted from them (through the timed branch rescan), and the base root replaced wholesale; after every step: the file set, every word’s hits read page by page (no repeats, each file’s hits together), <code>branch:</code>, <code>changed:</code> and <code>-changed:</code> for every branch folder and a glob, the index’s self-checks</td><td>a naive model (a map of files and of branch folders, a hand-written ignore matcher, a line-by-line search, the guide’s rule for what each branch filter covers)</td><td><code>cargo test --test lifecycle_model</code></td></tr>
 <tr><td><code>tests/search_properties.rs</code></td><td>literal (<code>-i</code>, <code>-s</code>, <code>-w</code>) and regex searches on random text with case-folding oddities and multi-byte characters</td><td><code>rg</code></td><td><code>cargo test --test search_properties</code> (needs <code>rg</code>)</td></tr>
 <tr><td><code>tests/python_codebase.rs</code></td><td>the import graph, symbol search, reference search and strict <code>-deps:</code>/<code>-rdeps:</code> scopes on generated Python trees, after a build and after the watcher rewrites the tree</td><td>the generator’s answer key, itself checked by Python and grimp</td><td><code>cargo test --test python_codebase</code></td></tr>
 <tr><td><code>tests/rust_codebase.rs</code></td><td>the Rust import graph on generated crates (modules four deep, <code>a.rs</code> beside <code>a/</code> and <code>a/mod.rs</code> mixed, a binary): every supported form on the <a href="#dependency-graph-support">graph support</a> page, after a build, a save and reload, and when the watcher indexed the tree file by file</td><td>the generator’s answer key, which rustc checks by compiling the crate</td><td><code>cargo test --test rust_codebase</code> (<code>FCS_RSGEN_SEEDS=1,2,3</code>)</td></tr>
@@ -6350,11 +6407,11 @@ wrote every line and knows the answer.</p>
 <tr><td><code>src/symbols/corpus_parity.rs</code></td><td>fcs’s own Rust, Python, JavaScript, TypeScript and Go parsers, both ways: no definition lost, none invented (unless its line declares it), same kind and container, none twice, at most 1% of files handed to tree-sitter; on tokio, Django, Express, Nest and Kubernetes with zero differences, on rust-analyzer and VS Code against pinned counts</td><td>the tree-sitter path, minus known differences listed in the file</td><td>CI step “Symbol parsers against tree-sitter”; pinned counts in <code>benches/parity/wide.toml</code></td></tr>
 <tr><td><code>src/symbols/search_parity.rs</code></td><td>symbol search through the engine, on a built and a reloaded index: every definition tree-sitter finds for a seeded sample of names comes back, and the reported total equals the list</td><td>the tree-sitter path</td><td>CI step “Symbol search against tree-sitter” (seeded like the backtest)</td></tr>
 <tr><td><code>examples/graph_oracle.rs</code></td><td>the import graph on Django, Vite, generated deep trees and generated monorepo layouts (projects side by side with their own <code>src/</code>, a root folder that is a package, a split namespace package, npm workspaces with tsconfig <code>paths</code> and <code>extends</code>); every edge missed or wrong must be a known gap listed with its reason and count</td><td>grimp, TypeScript’s resolver</td><td>CI job “graph oracle”, gaps in <code>benches/graph/known_gaps.toml</code></td></tr>
-<tr><td><code>examples/ref_oracle.rs</code>, <code>examples/impact_oracle.rs</code></td><td>Python and TypeScript references, Python diff impact, on real repositories</td><td>Jedi; the TypeScript compiler (every accepted TypeScript miss listed by position in <code>benches/refs/nest.toml</code>)</td><td>CI jobs “ref oracle”, “impact oracle”</td></tr>
+<tr><td><code>examples/ref_oracle.rs</code>, <code>examples/impact_oracle.rs</code></td><td>Python, TypeScript, Rust and Go references, Python diff impact, on real repositories (Flask, Click, Nest, regex-syntax, cobra)</td><td>Jedi; the TypeScript compiler; rust-analyzer; the Go type checker (every accepted TypeScript, Rust and Go miss and extra listed by position in <code>benches/refs/</code>)</td><td>CI jobs “ref oracle”, “impact oracle”</td></tr>
 <tr><td><code>examples/scoreboard.rs</code></td><td>the server binary over HTTP in seven scenarios (cold build, warm restart, branch switch, ten-minute stream, slow mix, saves under load, event-queue overflow): searches turned away, latency, time until the index matches the disk, memory, CPU, diagnostic captures, crashes, <code>/api/check</code></td><td>targets in <code>benches/scoreboard/targets.toml</code></td><td>nightly and on pull requests that touch locking or watching (workflow “Scale scoreboard”), see <a href="#scale-scoreboard">Scale scoreboard</a></td></tr>
 <tr><td><code>examples/soak.rs</code></td><td>the server binary for minutes or hours under a steady mix of REST and MCP calls (every search mode, page walks, <code>/api/symbols</code>, <code>/api/file</code>, <code>read_file</code>, <code>index_status</code>) while files are appended to, created, renamed and deleted, folders renamed and deleted, and 100 files added at once: no errors; every change shown at its exact path in text and symbol search (REST and MCP) within 30 s; 24 searches whose answer cannot change keep it the whole time; <code>/api/check</code> clean while files change and at each settle point, where searches walked to their last hit match <code>rg</code>; no check slows searches</td><td><code>rg</code> over the tree before the first change and at each settle, the canary words it wrote, the server’s own first answer for symbols and references</td><td>nightly (20 minutes) and on pull requests that touch locking, watching or the web API (4 minutes) (workflow “Scale scoreboard”, job “Soak”), see <a href="#soak">Soak</a></td></tr>
 <tr><td><code>scripts/release/smoke.sh</code></td><td>the Linux release binaries as a user starts them: both print the right version, the server indexes tokio, <code>/api/check</code> is clean, totals for three words equal <code>rg</code>, <code>fcs search</code> reaches the server; the static musl build also on Ubuntu 20.04, Debian 11, AlmaLinux 8, Amazon Linux 2 and Alpine</td><td><code>rg -F -i</code> on the same tree</td><td>in every release run before it publishes, monthly, and on pull requests that touch the release path (workflow “Release smoke”)</td></tr>
-<tr><td><code>cargo mutants</code> (workflow “Mutants”)</td><td>the tests themselves, on code where a wrong answer is silent (branch views, the FILES box, query parsing): each small change to that code (a `</td><td></td><td><code>for a</code>&amp;&amp;<code>, a dropped </code>!`, a function that returns a default) must make some test fail</td></tr>
+<tr><td><code>cargo mutants</code> (workflow “Mutants”)</td><td>the tests themselves, on code where a wrong answer is silent (branch views, the FILES box, query parsing, the engine lock, the watch loop, the trigram index in six shards, symbol search): each small change to that code (a `</td><td></td><td><code>for a</code>&amp;&amp;<code>, a dropped </code>!`, a function that returns a default) must make some test fail</td></tr>
 <tr><td><code>examples/chaos.rs</code></td><td><code>kill -9</code> of the server binary at random moments during a build, a load, a stream of edits, a periodic save, a burst and the shutdown save; after each, a restart must load the saved index (never reject it), leave no temp file, catch up with every change and pass <code>/api/check</code></td><td>the files on disk</td><td>nightly and on pull requests that touch saving or watching (workflow “Scale scoreboard”, job “Kill and restart”), see <a href="#killed-at-any-moment">below</a></td></tr>
 <tr><td><code>examples/watch_load.rs</code>, <code>examples/limits_bench.rs</code></td><td>searches answered and latency while a large tree changes; where limits bite</td><td>measured numbers</td><td>by hand, see <a href="#how-this-is-tested">Incremental updates</a></td></tr>
 </tbody>
@@ -7415,6 +7472,13 @@ Rust, Go, Python) and the rest IR, assembly, YAML and text; and contents
 tuned so that indexing costs, per megabyte, about what the real corpus
 costs. Until 2026-10-25 it was small Python files that all looked alike,
 which indexed several times faster than real code and hid the costs below.</p>
+<p><code>--shape deep</code> lays the same files out like a large monorepo instead:
+ten to a folder, eight folder levels below the root, with a <code>.gitignore</code>
+every 1,024 leaf folders. 200,000 files make about 26,000 folders (the
+real corpus has about 29,000). On 20,000 files locally (2026-12-14, 4
+cores) the deep and flat trees measured within noise of each other: ready
+after a cold build 6.8 s deep against 7.0 s flat, fresh after a branch
+switch 2.6 s against 3.1 s, stream p99 488 ms against 454 ms.</p>
 <p>The report holds numbers only: no paths, queries or file contents. That
 makes a run on a private tree safe to share. The server’s log and any
 diagnostic captures stay in <code>--dir</code>.</p>
@@ -7606,6 +7670,11 @@ are empty.</p>
 <li><strong>Nightly on GitHub</strong> (workflow “Scale scoreboard”): 200,000 files with
 the full ten-minute stream, against the targets. The table goes to the
 job summary, and the JSON and server logs are kept as an artifact.</li>
+<li><strong>Nightly, deep tree</strong> (job “Deep tree”): the same 200,000 files with
+<code>--shape deep</code>, scenarios cold build, warm restart, branch switch and a
+five-minute stream, against <code>benches/scoreboard/targets-deep.toml</code>.
+Only the zero targets apply until two nightly runs give the time and
+memory numbers.</li>
 <li><strong>On pull requests</strong> that touch locking, watching, saving, the web
 server or limits: 50,000 files with a two-minute stream. The zero
 targets apply; the time and memory targets are only for 200,000 files.
@@ -7620,7 +7689,8 @@ targets and records its numbers for comparison with the previous release.</li>
 whether it falls over. The soak asks a different question: if people use
 every API for a long time while the code keeps changing, do the answers stay
 right? It runs the real server binary for minutes or hours with a steady
-load from REST and MCP clients and a steady stream of file changes. While it
+load from REST, MCP and gRPC clients and a steady stream of file changes,
+in a <a href="#branch-folders">branch folder</a> layout. While it
 runs, it checks that each change shows up. At set points it checks the
 answers against ripgrep and the index against the disk.</p>
 <pre><code class="language-sh">cargo build --release --bins --example soak
@@ -7629,7 +7699,13 @@ target/release/examples/soak --dir /tmp/fcs-soak --minutes 30 \
 </code></pre>
 <p>The corpus folders are copied into <code>--dir/tree</code> once, and the editor
 changes the copy. The server watches it (<code>[indexer] watch = true</code>), and it
-saves after every <code>--save-after-updates</code> changes (2,000 by default). Its
+saves after every <code>--save-after-updates</code> changes (2,000 by default). The
+copy is the base of a branch layout whose branch root, <code>--dir/branches</code>,
+holds <code>--branches</code> fixed branch folders (3 by default; 0 turns the layout
+off): <code>static-1</code> and so on, each a copy of up to 12 base files with a new
+first line, so every line after it moves down one. The server rescans the
+branch root every <code>--branch-rescan-secs</code> (2). gRPC shares the web port
+(<code>[server] single_port = true</code>). Its
 <code>[search] max_page_size</code> and <code>[mcp] max_limit</code> are raised to 50,000 so
 that each steady search is one page. Offset paging is only stable while
 the index stands still, so a walk over several pages could not be held to
@@ -7641,10 +7717,10 @@ one answer while files change.</p>
 <tr><th>Part</th><th>What it does</th></tr>
 </thead>
 <tbody>
-<tr><td>Clients (<code>--clients</code>, 8)</td><td>Call a weighted mix of APIs and time each call. REST: <code>/api/search</code> as text, as a common word (<code>self</code>, <code>return</code>, <code>test</code>, <code>the</code>), as regex, symbols and references, plus <code>/api/symbols</code> and <code>/api/file</code>, and a search walked page by page to its last hit. MCP over HTTP: <code>search_code</code> in every mode, <code>read_file</code> and <code>index_status</code>. Any answer other than 200 is an error. A 429 “busy” is counted on its own. A page walk must not list a hit twice and must end where <code>total_matches</code> says, unless the index changed during the walk (or <code>/api/status</code> could not say when it last changed, because the server was applying changes at that moment): offset paging is only stable while the index stands still (see <a href="#how-matching-compares-with-grep-ripgrep-and-git-grep">How matching compares</a>), so those walks are counted apart and do not fail the run. The settle walks run with the editor paused, and there any repeat fails.</td></tr>
-<tr><td>Editor (<code>--edits-per-sec</code>, 5)</td><td>Appends a comment to an existing <code>.rs</code> or <code>.py</code> file, half the time in one append and half by renaming a whole new copy over the file (as many editors save). Creates a file under <code>_soak/</code> that defines a function, renames or deletes one of those, or renames or deletes a whole <code>_soak/</code> folder. Every <code>--burst-every</code> seconds (60) it adds <code>--burst-files</code> files (100) in one new folder at once, as a checkout or an unpacked archive does. Every change carries a unique made-up word, called a canary. The editor never changes a line that was there at the start.</td></tr>
-<tr><td>Canary checker</td><td>Waits until every API agrees on each change, and records how long that took. REST text search must find the canary in exactly the file it is in now: after a rename, at the new path and not the old one; after a delete, nowhere. For a canary that is a function name, REST and MCP symbol search must say the same. A canary not agreed on after <code>--max-canary-secs</code> (30) is late. A canary whose file is renamed again before the first rename showed is replaced by the new one (counted in the report).</td></tr>
-<tr><td>Steady checker</td><td>Asks 24 searches whose answer cannot change while the editor runs, because the editor never touches an original line and writes nothing they match: the seven words and five regexes of the settle, plus seven symbol and five reference searches. Each is asked as one page, through REST and MCP in turn, the whole run long, while files change. The word and regex answers must equal <code>rg</code> over the tree before the first change; the symbol and reference answers must equal the server’s own first answer (there is no outside oracle for those). Any other answer is a difference. This is what catches a hit that drops out while its file, or a file near it, is being re-indexed.</td></tr>
+<tr><td>Clients (<code>--clients</code>, 8)</td><td>Call a weighted mix of APIs and time each call. REST: <code>/api/search</code> as text, as a common word (<code>self</code>, <code>return</code>, <code>test</code>, <code>the</code>), as regex, symbols and references, plus <code>/api/symbols</code> and <code>/api/file</code>, and a search walked page by page to its last hit. MCP over HTTP: <code>search_code</code> in every mode, <code>read_file</code> and <code>index_status</code>. gRPC <code>Search</code> as text, regex and symbols. The import graph: <code>/api/dependencies</code>, <code>/api/dependents</code> and <code>/api/graph/neighborhood</code> for files with imports or importers, MCP <code>file_dependencies</code> and <code>dependency_overview</code>. Branch folders: <code>branch:static-N</code> searches through REST and MCP, <code>/api/branches</code> and MCP <code>list_branches</code>. Any answer other than 200 is an error. A 429 “busy” is counted on its own. A page walk must not list a hit twice and must end where <code>total_matches</code> says, unless the index changed during the walk (or <code>/api/status</code> could not say when it last changed, because the server was applying changes at that moment): offset paging is only stable while the index stands still (see <a href="#how-matching-compares-with-grep-ripgrep-and-git-grep">How matching compares</a>), so those walks are counted apart and do not fail the run. The settle walks run with the editor paused, and there any repeat fails.</td></tr>
+<tr><td>Editor (<code>--edits-per-sec</code>, 5)</td><td>Appends a comment to an existing <code>.rs</code> or <code>.py</code> file, half the time in one append and half by renaming a whole new copy over the file (as many editors save). Creates a file under <code>_soak/</code> that defines a function, renames or deletes one of those, or renames or deletes a whole <code>_soak/</code> folder. Every <code>--burst-every</code> seconds (60) it adds <code>--burst-files</code> files (100) in one new folder at once, as a checkout or an unpacked archive does. One change in ten (with branches) is to a branch folder of its own (<code>dyn-N</code>): a new one holding canary copies of three base files, a canary appended to one of its files, the folder renamed, or the folder removed. Every change carries a unique made-up word, called a canary. The editor never changes a line that was there at the start, nor a <code>static-</code> branch.</td></tr>
+<tr><td>Canary checker</td><td>Waits until every API agrees on each change, and records how long that took. REST text search must find the canary in exactly the file it is in now: after a rename, at the new path and not the old one; after a delete, nowhere. For a canary that is a function name, REST and MCP symbol search must say the same. A branch canary is searched with <code>changed:*</code> (a search without a branch filter covers the base only): it must be in exactly its branch file, under the new name after a rename, and nowhere after a removal. A canary not agreed on after <code>--max-canary-secs</code> (30) is late. A canary whose file is renamed again before the first rename showed is replaced by the new one (counted in the report).</td></tr>
+<tr><td>Steady checker</td><td>Asks searches whose answer cannot change while the editor runs, because the editor never touches an original line and writes nothing they match: the seven words and five regexes of the settle; five words under <code>branch:static-N</code> for each fixed branch; seven symbol and five reference searches; and the dependencies and dependents of up to 12 files with imports or importers (the editor never changes an import). Each search is asked as one page, through REST, MCP and gRPC in turn, the whole run long, while files change; the graph answers through REST. The word and regex answers must equal <code>rg</code> over the tree before the first change, and a <code>branch:</code> answer must equal <code>rg</code> over the files the branches guide says that view covers (the branch’s own files, and the base’s at every path it does not hold); the symbol, reference and graph answers must equal the server’s own first answer (there is no outside oracle for those). Any other answer is a difference. This is what catches a hit that drops out while its file, or a file near it, is being re-indexed.</td></tr>
 <tr><td>Sampler</td><td>Every 5 seconds: the server’s <code>RssAnon</code>, the changes it has not applied yet, and the latency of the calls made since the last sample.</td></tr>
 </tbody>
 </table>
@@ -7684,6 +7760,26 @@ run, a slope that keeps climbing is the thing to look at.</p>
 </tbody>
 </table>
 </div>
+<h2 id="with-grpc-the-graph-and-branch-folders"><a class="header" href="#with-grpc-the-graph-and-branch-folders">With gRPC, the graph and branch folders</a></h2>
+<p>Measured 2026-12-14, cloud VM with 4 cores, tokio + Django, 4 minutes, 4
+clients, 5 edits a second, 3 fixed branches rescanned every 2 s, seeds 1
+and 2: about 100,000 calls each with 0 errors; 59 steady searches asked
+about 940 times (546 REST, 195 MCP, 195 gRPC) with 0 differences; about
+2,500 canaries each, base and branch, none late; 0 differences from <code>rg</code>
+at every settle.</p>
+<p>The first runs found that every gRPC call on the shared port took about
+40 ms longer than the same search over REST (p50 43 ms against 5 ms): the
+web port did not set <code>TCP_NODELAY</code>, so HTTP/2’s small frames waited for
+Nagle’s algorithm and the client’s delayed acknowledgement. With it set,
+gRPC text search p50 is 6.4 ms and symbols 4.0 ms.</p>
+<p>The check-latency gate failed in 2 of 17 local runs of this mix (a check
+during which text p95 went from about 30 ms to 257 and 260 ms). Searches
+of 200 to 300 ms happen all through a run, not only during checks, and
+the new mix’s checks are short (4 to 6 s), so a cluster of them in one
+check moves its p95. Issue
+<a href="https://github.com/jburrow/fast_code_search/issues/310">#310</a> tracks it,
+to be fixed at the root (where those searches spend their time), not by
+loosening the gate.</p>
 <h2 id="first-run"><a class="header" href="#first-run">First run</a></h2>
 <p>Measured 2026-12-12, cloud VM with 4 cores, tokio + Django, 3 minutes, 4
 clients, 5 edits a second, settles at 80 s and at the end:</p>
@@ -7710,8 +7806,14 @@ counting such walks apart and documenting the limitation.</p>
 and reference answers under change are checked by
 <code>src/symbols/search_parity.rs</code> (watch history) and the canaries, not
 here.</li>
-<li>gRPC is not part of the load. <code>tests/frontend_parity.rs</code> and
-<code>tests/contract_walk.rs</code> check that it gives the same answers.</li>
+<li>gRPC is asked text, regex and symbol searches, not references or
+paging. <code>tests/frontend_parity.rs</code> and <code>tests/contract_walk.rs</code> check
+that it gives the same answers.</li>
+<li>Graph answers are compared with the server’s own first answer, not an
+outside oracle; the graph oracles (<code>graph-oracle.yml</code>) check them
+against grimp, the TypeScript compiler and rustc.</li>
+<li>Branch folders hold copies of whole base files; the fixed ones never
+change, the editor’s own ones are checked by canaries only.</li>
 <li>The editor touches <code>.rs</code> and <code>.py</code> files only, never changes ignore
 files, and never edits or deletes an original line (that is what keeps
 the steady answers fixed). Edits that change existing lines, and
@@ -7729,25 +7831,48 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 the upgrade; an index saved by this version cannot be read by 0.25.0.</p>
 <h3 id="changed"><a class="header" href="#changed">Changed</a></h3>
 <ul>
-<li><strong>Benchmark charts use linear axes.</strong> The comparison with ripgrep and
+<li>
+<p><strong>Building from source needs Rust 1.95 or newer</strong> (was 1.91), because
+the process-memory library (sysinfo) now requires it.</p>
+</li>
+<li>
+<p><strong><code>fcs</code> and semantic model downloads trust the operating system’s
+certificate store.</strong> The HTTP client (reqwest 0.13) now checks HTTPS
+certificates against the OS trust store instead of a built-in list, so a
+company root certificate installed on the machine is accepted.</p>
+</li>
+<li>
+<p><strong>Dependencies brought up to date</strong>, including a rewrite of the
+directory walker (walkdir 3) that opens folders relative to their parent,
+so a folder renamed or swapped for a symlink mid-walk no longer derails
+the walk.</p>
+</li>
+<li>
+<p><strong>Benchmark charts use linear axes.</strong> The comparison with ripgrep and
 ugrep on the benchmark trends page was drawn on log axes, which made a
 15x gap look like a small step. Every chart there is now linear, and
 the latest-run bar chart prints each bar’s time above it, so a
 microsecond engine answer stays readable next to ripgrep’s tens of
 milliseconds, and its tooltip says how many times faster or slower
-than ripgrep each tool was.</li>
-<li><strong>Faster index loading.</strong> On restart, files in folders whose ignore files
+than ripgrep each tool was.</p>
+</li>
+<li>
+<p><strong>Faster index loading.</strong> On restart, files in folders whose ignore files
 (<code>.gitignore</code>, <code>.ignore</code>, <code>.rgignore</code>, <code>.git/info/exclude</code>) have not
 changed since the last full scan are no longer matched against those
 rules again, which was about a third of loading. tokio + Django: 34 ms to
-28 ms.</li>
-<li><strong>Faster index save and load.</strong> The large tables in the index file
+28 ms.</p>
+</li>
+<li>
+<p><strong>Faster index save and load.</strong> The large tables in the index file
 (symbols, references, the symbol name dictionary, dependency edges) and
 every file path are now stored as single blocks of bytes, so loading
 copies each table in one go instead of decoding it value by value.
 Loading takes about 12% fewer instructions and saving about 13%
-(tokio + Django).</li>
-<li><strong>Go symbols much faster to index.</strong> Go files now get symbols and
+(tokio + Django).</p>
+</li>
+<li>
+<p><strong>Go symbols much faster to index.</strong> Go files now get symbols and
 references from fcs’s own Go parser instead of tree-sitter, which stays
 as the fallback when the parser can’t read a file. Indexing Kubernetes
 (15,365 Go files) with symbols on takes about 1.1 s instead of 10.6 s.
@@ -7756,19 +7881,52 @@ references (the rest are places where tree-sitter misreads Go
 generics). CI now compares the two parsers on Kubernetes. Memory after
 a Kubernetes build is about 15% higher (221 MB to 255 MB): the index
 itself is the same size, the extra is working memory the allocator keeps
-after the faster build. tokio + Django: +4%, within noise.</li>
+after the faster build. tokio + Django: +4%, within noise.</p>
+</li>
 </ul>
 <h3 id="fixed"><a class="header" href="#fixed">Fixed</a></h3>
 <ul>
-<li><strong>The watcher no longer drops Rust <code>super::</code> edges to a module file
+<li>
+<p><code>fcs check --live</code> and <code>/api/check</code> no longer report branch-folder files
+as missing or changed when the timed branch rescan simply has not run
+yet. With <code>rescan_secs</code> of 15 or less the check waits for the next
+rescan; with a longer one, such files are listed under
+<code>branches: N files changed since the last rescan</code> and not counted as
+problems.</p>
+</li>
+<li>
+<p><strong>gRPC on the shared port is no longer 40 ms slower than REST.</strong> With
+<code>[server] single_port = true</code> (or <code>--single-port</code>), every gRPC call
+waited about 40 ms for Nagle’s algorithm and the client’s delayed
+acknowledgement, because the web port did not set <code>TCP_NODELAY</code> as
+the separate gRPC port does. A text search took 43 ms at the median
+over gRPC and 5 ms over REST on tokio + Django; now 6 ms over both.
+Found by the soak, which now also drives gRPC, the import graph and
+branch folders.</p>
+</li>
+<li>
+<p><strong>A search no longer drops files right after an indexed folder is
+replaced.</strong> When a root folder was moved aside and a new one put in its
+place (a deploy-style swap) and the old one deleted, a search that read
+several files at once could leave some of them out of its results
+without saying so: the first reader re-checked the folder while the
+others, finding the file missing through the old folder’s handle, gave
+up on it. Every reader now re-checks before giving up and reads the file
+by its path. Found by the lifecycle model test, which now also adds,
+removes and renames branch folders and replaces the base root.</p>
+</li>
+<li>
+<p><strong>The watcher no longer drops Rust <code>super::</code> edges to a module file
 indexed after the importer.</strong> <code>use super::super::f0;</code> names neither
 <code>lib.rs</code> nor its folder, so when the watcher indexed the importing file
 before <code>lib.rs</code> (or before the parent module file), the edge was never
 drawn, and <code>deps:</code>/<code>rdeps:</code> and <code>fcs impact</code> missed it until a rebuild.
 A new Rust module file now resolves the <code>super::</code> and <code>crate::</code> imports
 of the files below it again. Found by the seeded Rust graph oracle
-(#299).</li>
-<li><strong>A server that runs for a long time no longer slows down as files
+(#299).</p>
+</li>
+<li>
+<p><strong>A server that runs for a long time no longer slows down as files
 change.</strong> Until the next save, text search, symbol search,
 <code>/api/symbols</code> and <code>/api/status</code> (MCP <code>index_status</code>) got slower with
 every file changed since the server started: after 3,500 changed files
@@ -7776,8 +7934,10 @@ of tokio + Django they took 1.5, 2.7, 4 and 20 times as long. Now text
 and symbol searches take the same time as before the first change, and
 <code>/api/status</code> 1.1 ms instead of 0.4 ms (it was 8 ms). The symbol name
 dictionary is now rebuilt after 256 changed files on small trees (it
-waited for 4,096); large trees are unchanged (a sixteenth of the files).</li>
-<li><strong>Creating and deleting files no longer slows the server down either.</strong>
+waited for 4,096); large trees are unchanged (a sixteenth of the files).</p>
+</li>
+<li>
+<p><strong>Creating and deleting files no longer slows the server down either.</strong>
 A removed file keeps its slot until the server stops, and every
 <code>/api/status</code> (MCP <code>index_status</code>), path match and symbol search tested
 each slot against a hashed set, so they got slower with every file
@@ -7788,28 +7948,36 @@ kept between changes, and the symbol name dictionary counts only files
 that have symbols when it decides to rebuild. With 60,000 files created
 and deleted on tokio + Django, <code>/api/status</code> stays at about 0.4 ms
 (it reached 1.1 ms after 30,000), and symbol search stays within the
-range it had after the first rebuild (it was 45% slower after 30,000).</li>
-<li><strong>A restart no longer reads again every file changed while the server
+range it had after the first rebuild (it was 45% slower after 30,000).</p>
+</li>
+<li>
+<p><strong>A restart no longer reads again every file changed while the server
 ran.</strong> A file read within 3 seconds of being written is marked as not
 trustworthy by its size and time, and nearly every change the watcher
 reads is. The mark now goes once the watcher has read the file again a
 few seconds later and found the same bytes. After 6 minutes of changes
-to tokio + Django, a restart read 3,883 of 6,627 files again; now none.</li>
-<li><strong><code>/api/check</code> no longer reports files that changed while it ran.</strong>
+to tokio + Django, a restart read 3,883 of 6,627 files again; now none.</p>
+</li>
+<li>
+<p><strong><code>/api/check</code> no longer reports files that changed while it ran.</strong>
 The check (and <code>fcs check --server</code>) could report a file as missing or
 extra just because it was renamed or deleted while the check ran. A difference is now reported only when the same file differs in
 both passes over the disk, as the guide already said; before, the second
 pass reported whatever changed during it. Found by the soak, which now
-runs a check while files keep changing.</li>
-<li><strong>The import graph links <code>use super::f;</code> in Rust.</strong> An import of an
+runs a check while files keep changing.</p>
+</li>
+<li>
+<p><strong>The import graph links <code>use super::f;</code> in Rust.</strong> An import of an
 item that sits directly in a parent or grandparent module
 (<code>use super::f;</code>, <code>use super::super::Config;</code>) drew no edge, so
 <code>deps:</code>/<code>rdeps:</code> scopes and <code>fcs graph</code> missed that dependency. It now
 links to the ancestor module’s file, or to <code>lib.rs</code> (else <code>main.rs</code>)
 when the ancestor is the crate root. Found by a new test that generates
 Rust crates, has rustc check them, and compares the graph with the
-generator’s answer key.</li>
-<li><strong>Symbol search no longer lists definitions that don’t exist.</strong> fcs’s
+generator’s answer key.</p>
+</li>
+<li>
+<p><strong>Symbol search no longer lists definitions that don’t exist.</strong> fcs’s
 own Rust parser took every cast to a raw pointer (<code>x as *const Notify</code>)
 for a constant named after the type: tokio had 30 such phantom
 constants, among them <code>Notify</code> and <code>Inner</code>. The TypeScript parser took
@@ -7819,8 +7987,10 @@ an anonymous <code>class implements X { .. }</code> for a class named
 <code>app.init = function init() { .. }</code> twice, once inside the other. Found
 by the parser check in CI, which now also fails on definitions only the
 fast parser reports, on kind and container differences, on duplicates,
-and when a fast parser refuses more than 1% of files.</li>
-<li><strong>Symbol search finds definitions it missed in wider code.</strong> Rust
+and when a fast parser refuses more than 1% of files.</p>
+</li>
+<li>
+<p><strong>Symbol search finds definitions it missed in wider code.</strong> Rust
 functions named <code>macro_rules</code> or <code>union</code> (and <code>union union&lt;'u&gt;</code>), and
 TypeScript methods named <code>const</code> (<code>static const&lt;T&gt;(..)</code>) or <code>with</code>
 were lost; a TypeScript <code>case ('x'):</code> label was listed as a method
@@ -7832,18 +8002,23 @@ rust-analyzer and VS Code, which CI now does too, against pinned
 counts of the differences left (<code>benches/parity/wide.toml</code>, mostly
 macro templates such as <code>quote!</code>). A new CI step also checks that
 symbol search, on a built and a reloaded index, returns every
-definition tree-sitter finds for a sample of names.</li>
-<li><strong><code>GET /api/check</code> (and <code>fcs check --server</code>) no longer slows searches
+definition tree-sitter finds for a sample of names.</p>
+</li>
+<li>
+<p><strong><code>GET /api/check</code> (and <code>fcs check --server</code>) no longer slows searches
 while it runs.</strong> The check read files on the same threads searches scan
 with, so every search queued behind it: on tokio + Django a rare-word
 search went from 4 ms to about 220 ms (p95) during a check, and up to
 2 s under load. The check now uses a thread pool of its own with half
 the CPUs; search p95 during a check is 4.8 ms, and the check takes
-about as long as before.</li>
-<li>Turning <code>respect_gitignore</code> off, or changing <code>extra_binary_extensions</code>,
+about as long as before.</p>
+</li>
+<li>
+<p>Turning <code>respect_gitignore</code> off, or changing <code>extra_binary_extensions</code>,
 now makes the next restart scan every folder. Before, folders that had
 not changed were skipped, so files those settings newly allowed were not
-indexed until their folder changed.</li>
+indexed until their folder changed.</p>
+</li>
 </ul>
 <h2 id="0250---2026-12-10"><a class="header" href="#0250---2026-12-10"><a href="https://github.com/jburrow/fast_code_search/compare/v0.24.0...v0.25.0">0.25.0</a> - 2026-12-10</a></h2>
 <p>Speed. Indexing, updates and almost every search are much faster than in
@@ -10544,7 +10719,7 @@ client, the run-at-startup guide.</li>
 <h2 id="getting-started"><a class="header" href="#getting-started">Getting Started</a></h2>
 <h3 id="prerequisites"><a class="header" href="#prerequisites">Prerequisites</a></h3>
 <ul>
-<li>Rust 1.91 or later (the pinned toolchain in <code>rust-toolchain.toml</code> is used by CI)</li>
+<li>Rust 1.95 or later (the pinned toolchain in <code>rust-toolchain.toml</code> is used by CI)</li>
 <li>Protocol Buffers compiler (<code>protoc</code>)</li>
 <li>Git</li>
 </ul>
@@ -10731,7 +10906,7 @@ its <code>TAGS_QUERY</code>. Bash has no tags query and relies on the walker.</l
 <h3 id="system-requirements-1"><a class="header" href="#system-requirements-1">System Requirements</a></h3>
 <ul>
 <li><strong>OS</strong>: Linux, macOS, or Windows (native or WSL2)</li>
-<li><strong>Rust</strong>: 1.91 or later (see <code>rust-toolchain.toml</code>)</li>
+<li><strong>Rust</strong>: 1.95 or later (see <code>rust-toolchain.toml</code>)</li>
 <li><strong>Memory</strong>: 4GB minimum, 8GB recommended</li>
 <li><strong>Disk</strong>: 2GB for dependencies and build artifacts</li>
 </ul>
@@ -10749,7 +10924,7 @@ brew install protobuf
 
 # Verify installation
 protoc --version  # Should be 3.x or later
-rustc --version   # Should be 1.91 or later
+rustc --version   # Should be 1.95 or later
 </code></pre>
 <h3 id="recommended-development-tools"><a class="header" href="#recommended-development-tools">Recommended Development Tools</a></h3>
 <pre><code class="language-bash"># Install clippy and rustfmt
