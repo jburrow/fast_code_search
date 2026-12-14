@@ -599,7 +599,7 @@
                     </div>
                     <label for="query" class="sr-only">Search query</label>
                     <input type="text" id="query" placeholder="Search the repository…" autocomplete="off" autofocus
-                        class="w-full bg-surface-container-lowest border border-black rounded pl-12 pr-4 lg:pr-24 py-4 font-mono text-base focus:outline-none focus:ring-1 focus:ring-focus placeholder:text-outline"/>
+                        class="w-full bg-surface-container-lowest border border-black rounded pl-12 pr-4 lg:pr-24 py-4 font-mono text-base focus:outline-hidden focus:ring-1 focus:ring-focus placeholder:text-outline"/>
                     <div class="absolute inset-y-0 right-4 flex items-center gap-2">
                         <span id="focus-shortcut" class="bg-surface-container-high px-2 py-0.5 text-[10px] font-label label-case border border-outline-variant hidden lg:inline" title="Focus the search box">Ctrl+K</span>
                     </div>
@@ -721,7 +721,7 @@
                 <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                     <label class="flex flex-col gap-1 text-xs font-label label-case text-outline">
                         Max results
-                        <select id="max-results" class="bg-white border border-black px-2 py-1.5 font-label text-xs text-on-surface focus:outline-none focus:ring-1 focus:ring-focus">
+                        <select id="max-results" class="bg-white border border-black px-2 py-1.5 font-label text-xs text-on-surface focus:outline-hidden focus:ring-1 focus:ring-focus">
                             <option value="25">25</option>
                             <option value="50" selected>50</option>
                             <option value="100">100</option>
@@ -732,7 +732,7 @@
                     </label>
                     <label class="flex flex-col gap-1 text-xs font-label label-case text-outline">
                         Context lines
-                        <select id="context-lines" class="bg-white border border-black px-2 py-1.5 font-label text-xs text-on-surface focus:outline-none focus:ring-1 focus:ring-focus" title="Lines of code shown either side of each match">
+                        <select id="context-lines" class="bg-white border border-black px-2 py-1.5 font-label text-xs text-on-surface focus:outline-hidden focus:ring-1 focus:ring-focus" title="Lines of code shown either side of each match">
                             <option value="0">Match only</option>
                             <option value="1" selected>±1 line</option>
                             <option value="2">±2 lines</option>
@@ -744,32 +744,32 @@
                     <label class="flex flex-col gap-1 text-xs font-label label-case text-outline">
                         Search only in
                         <input type="text" id="include-filter" placeholder="src/**/*.rs, lib/**" autocomplete="off"
-                            class="bg-white border border-black px-2 py-1.5 font-mono text-xs focus:outline-none focus:ring-1 focus:ring-focus placeholder:text-outline"/>
+                            class="bg-white border border-black px-2 py-1.5 font-mono text-xs focus:outline-hidden focus:ring-1 focus:ring-focus placeholder:text-outline"/>
                     </label>
                     <label class="flex flex-col gap-1 text-xs font-label label-case text-outline">
                         Skip paths
                         <input type="text" id="exclude-filter" placeholder="**/test/**, **/vendor/**" autocomplete="off"
-                            class="bg-white border border-black px-2 py-1.5 font-mono text-xs focus:outline-none focus:ring-1 focus:ring-focus placeholder:text-outline"/>
+                            class="bg-white border border-black px-2 py-1.5 font-mono text-xs focus:outline-hidden focus:ring-1 focus:ring-focus placeholder:text-outline"/>
                     </label>
                     <label class="flex flex-col gap-1 text-xs font-label label-case text-outline" title="Only this file and the files that import it. Add :2 for two import hops, :* for any distance. Same as rdeps: in the query.">
                         Files that import
                         <input type="text" id="rdeps-filter" placeholder="src/search/ranking.rs:2" autocomplete="off"
-                            class="bg-white border border-black px-2 py-1.5 font-mono text-xs focus:outline-none focus:ring-1 focus:ring-focus placeholder:text-outline"/>
+                            class="bg-white border border-black px-2 py-1.5 font-mono text-xs focus:outline-hidden focus:ring-1 focus:ring-focus placeholder:text-outline"/>
                     </label>
                     <label class="flex flex-col gap-1 text-xs font-label label-case text-outline" title="Only this file and the files it imports. Add :2 for two import hops, :* for any distance. Same as deps: in the query.">
                         Files imported by
                         <input type="text" id="deps-filter" placeholder="app/main.py" autocomplete="off"
-                            class="bg-white border border-black px-2 py-1.5 font-mono text-xs focus:outline-none focus:ring-1 focus:ring-focus placeholder:text-outline"/>
+                            class="bg-white border border-black px-2 py-1.5 font-mono text-xs focus:outline-hidden focus:ring-1 focus:ring-focus placeholder:text-outline"/>
                     </label>
                     <label class="branch-filter flex flex-col gap-1 text-xs font-label label-case text-outline" hidden title="The repository as this branch sees it: the branch's own files plus the base's files at every path it does not hold. A name or a glob (release-*); * for every branch. Without it, searches leave the branch folders out. Same as branch: in the query.">
                         Branch
                         <input type="text" id="branch-filter" list="branch-names" placeholder="A branch, or * for all" autocomplete="off"
-                            class="bg-white border border-black px-2 py-1.5 font-mono text-xs focus:outline-none focus:ring-1 focus:ring-focus placeholder:text-outline"/>
+                            class="bg-white border border-black px-2 py-1.5 font-mono text-xs focus:outline-hidden focus:ring-1 focus:ring-focus placeholder:text-outline"/>
                     </label>
                     <label class="branch-filter flex flex-col gap-1 text-xs font-label label-case text-outline" hidden title="Only the files this branch changed or added. A name or a glob; -NAME leaves a branch's files out. Same as changed: in the query.">
                         Only files changed on
                         <input type="text" id="changed-filter" list="branch-names" placeholder="Type to find a branch" autocomplete="off"
-                            class="bg-white border border-black px-2 py-1.5 font-mono text-xs focus:outline-none focus:ring-1 focus:ring-focus placeholder:text-outline"/>
+                            class="bg-white border border-black px-2 py-1.5 font-mono text-xs focus:outline-hidden focus:ring-1 focus:ring-focus placeholder:text-outline"/>
                     </label>
                     <datalist id="branch-names"></datalist>
                 </div>

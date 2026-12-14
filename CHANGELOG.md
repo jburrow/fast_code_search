@@ -53,7 +53,18 @@ the upgrade; an index saved by this version cannot be read by 0.25.0.
   itself is the same size, the extra is working memory the allocator keeps
   after the faster build. tokio + Django: +4%, within noise.
 
+- **The web UI's styles are built with Tailwind CSS 4** (was 3). The pages
+  look the same: every page was compared with the Tailwind 3 build, element
+  by element, in all three themes, on a desktop and a phone. The web UI now
+  needs Chrome or Edge 111, Safari 16.4 or Firefox 128 (all from 2023) or
+  newer, the versions Tailwind 4 supports.
+
 ### Fixed
+
+- **The branch filters stay hidden when the server has no branch folders.**
+  The search page meant to show **BRANCH** and **ONLY FILES CHANGED ON**
+  only when the index has a branch layout, but a styling rule kept them
+  visible everywhere, where they did nothing.
 
 - `fcs check --live` and `/api/check` no longer report branch-folder files
   as missing or changed when the timed branch rescan simply has not run

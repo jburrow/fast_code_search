@@ -4,6 +4,11 @@ The server embeds a single-page UI at its web address (default
 <http://127.0.0.1:8080>). Nothing to install or build; it is served from
 the binary.
 
+It needs a browser from 2023 or later: Chrome or Edge 111, Safari 16.4,
+Firefox 128, the versions Tailwind CSS 4 supports. Its styles use CSS
+features such as cascade layers that older browsers ignore, so the page
+can load there with parts of its styling missing.
+
 <img src="https://raw.githubusercontent.com/jburrow/fast_code_search/main/docs/images/demos/search.gif" alt="Typing TrigramIndex: the struct definitions rank first, the file viewer opens at the match, then a quoted phrase search for fn main" style="max-width:100%">
 
 ## Searching

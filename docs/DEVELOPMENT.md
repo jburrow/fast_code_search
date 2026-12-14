@@ -107,6 +107,7 @@ fast_code_search/
 │   ├── cli/                    # the `fcs` command-line client (docs/CLI.md)
 │   └── bin/                    # fcs, fast_code_search_semantic (feature), fast_code_search_validator
 ├── static/                     # embedded web UI (Tailwind build in tailwind.css)
+├── tailwind/                   # Tailwind 4 build inputs for static/tailwind.css
 ├── tests/integration_tests.rs  # end-to-end gRPC + HTTP tests on ephemeral ports
 ├── benches/                    # criterion benchmarks (search, persistence)
 ├── docs/                       # this guide, deployment, design notes, plans, archive
@@ -317,9 +318,14 @@ server to see a change.
   Bold shows them in capitals, the corporate themes as written. Never put a
   file name, path or query inside one. Buttons use `.btn` / `.btn-primary`.
   The token test fails on a literal `uppercase` or a hard-coded font name.
-- **Tailwind** colour names in `tailwind.config.js` point at the same tokens.
-  After changing classes or the config, run `npm run build:css` and commit
-  `static/tailwind.css` (CI checks it is up to date).
+- **Tailwind** (version 4) is configured in CSS: `tailwind/input.css` maps
+  its colour, font and corner names onto the same tokens, and
+  `tailwind/base.css` keeps the Tailwind 3 base styles the pages were built
+  on (form controls, default border and placeholder colours). Both are
+  imported unlayered, so a utility class still beats an `app.css` element
+  rule as it did under Tailwind 3. After changing classes or these files,
+  run `npm run build:css` and commit `static/tailwind.css` (CI checks it is
+  up to date).
 - **Code:** `static/code-view.js` is the one code viewer (the file viewer,
   the hover preview and the dependency explorer's source pane): line
   numbers, highlighting, a window of lines with "Show more", and the ruler
