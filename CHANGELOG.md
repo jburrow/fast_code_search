@@ -44,6 +44,30 @@ the upgrade; an index saved by this version cannot be read by 0.25.0.
 
 ### Fixed
 
+- `fcs check --live` and `/api/check` no longer report branch-folder files
+  as missing or changed when the timed branch rescan simply has not run
+  yet. With `rescan_secs` of 15 or less the check waits for the next
+  rescan; with a longer one, such files are listed under
+  `branches: N files changed since the last rescan` and not counted as
+  problems.
+
+- **gRPC on the shared port is no longer 40 ms slower than REST.** With
+  `[server] single_port = true` (or `--single-port`), every gRPC call
+  waited about 40 ms for Nagle's algorithm and the client's delayed
+  acknowledgement, because the web port did not set `TCP_NODELAY` as
+  the separate gRPC port does. A text search took 43 ms at the median
+  over gRPC and 5 ms over REST on tokio + Django; now 6 ms over both.
+  Found by the soak, which now also drives gRPC, the import graph and
+  branch folders.
+- **A search no longer drops files right after an indexed folder is
+  replaced.** When a root folder was moved aside and a new one put in its
+  place (a deploy-style swap) and the old one deleted, a search that read
+  several files at once could leave some of them out of its results
+  without saying so: the first reader re-checked the folder while the
+  others, finding the file missing through the old folder's handle, gave
+  up on it. Every reader now re-checks before giving up and reads the file
+  by its path. Found by the lifecycle model test, which now also adds,
+  removes and renames branch folders and replaces the base root.
 - **The watcher no longer drops Rust `super::` edges to a module file
   indexed after the importer.** `use super::super::f0;` names neither
   `lib.rs` nor its folder, so when the watcher indexed the importing file

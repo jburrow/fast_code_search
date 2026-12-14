@@ -24,6 +24,14 @@ tuned so that indexing costs, per megabyte, about what the real corpus
 costs. Until 2026-10-25 it was small Python files that all looked alike,
 which indexed several times faster than real code and hid the costs below.
 
+`--shape deep` lays the same files out like a large monorepo instead:
+ten to a folder, eight folder levels below the root, with a `.gitignore`
+every 1,024 leaf folders. 200,000 files make about 26,000 folders (the
+real corpus has about 29,000). On 20,000 files locally (2026-12-14, 4
+cores) the deep and flat trees measured within noise of each other: ready
+after a cold build 6.8 s deep against 7.0 s flat, fresh after a branch
+switch 2.6 s against 3.1 s, stream p99 488 ms against 454 ms.
+
 The report holds numbers only: no paths, queries or file contents. That
 makes a run on a private tree safe to share. The server's log and any
 diagnostic captures stay in `--dir`.
@@ -188,6 +196,11 @@ and 1.2 to 2.6 GB of memory.
 - **Nightly on GitHub** (workflow "Scale scoreboard"): 200,000 files with
   the full ten-minute stream, against the targets. The table goes to the
   job summary, and the JSON and server logs are kept as an artifact.
+- **Nightly, deep tree** (job "Deep tree"): the same 200,000 files with
+  `--shape deep`, scenarios cold build, warm restart, branch switch and a
+  five-minute stream, against `benches/scoreboard/targets-deep.toml`.
+  Only the zero targets apply until two nightly runs give the time and
+  memory numbers.
 - **On pull requests** that touch locking, watching, saving, the web
   server or limits: 50,000 files with a two-minute stream. The zero
   targets apply; the time and memory targets are only for 200,000 files.

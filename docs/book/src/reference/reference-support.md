@@ -292,9 +292,56 @@ cargo run --release --example ref_oracle -- --oracle nest.json \
     --root bench-corpus/nest --known benches/refs/nest.toml
 ```
 
+### Rust, against rust-analyzer
+
+`src/check/oracle/rs_refs.py` reads rust-analyzer's LSIF output (the
+rust-analyzer of the pinned toolchain, 1.98.1), which resolves every name
+in a crate, macro expansions included. A use counts when it resolves to a
+function or method, struct, enum, union, trait or type alias defined in
+the crate, other than the definition itself and `use` lines.
+
+| Repository | Found | Precision |
+|---|---|---|
+| rust-lang/regex 1.11.1 (`regex-syntax/`) | 49.0% | 77.1% |
+
+Almost every miss (4,736 of 4,773) is a name inside a macro's arguments
+(`assert!`, `vec!`, the test tables in `ast/parse.rs`), which fcs does not
+parse, as the Rust table above says. Most extras are names, not symbols:
+`Err` and `Ok` (the crate has an associated type `Err`), `from`, and
+method calls on other types with the same name (`b.iter(...)`).
+
+### Go, against the Go type checker
+
+`src/check/oracle/go_refs/` loads every package of a module, tests
+included, with `golang.org/x/tools/go/packages` and asks `go/types` what
+each identifier resolves to. A use counts when it resolves to a function,
+method or named type defined in the module.
+
+| Repository | Found | Precision |
+|---|---|---|
+| spf13/cobra v1.8.1 | 88.6% | 71.6% |
+
+Most misses are functions passed as values (`Run: emptyRun`, 361 of 386).
+Most extras are names, not symbols: cobra has a method called `string`,
+so every use of the built-in `string` type is listed under it.
+
+CI runs both (`.github/workflows/ref-oracle.yml`) against
+`benches/refs/regex-syntax.toml` and `benches/refs/cobra.toml`, by position
+as for Nest.
+
+```sh
+(cd bench-corpus/regex/regex-syntax && rust-analyzer lsif .) > regex-syntax.lsif
+python3 src/check/oracle/rs_refs.py regex-syntax.lsif bench-corpus/regex/regex-syntax > regex-syntax.json
+cargo run --release --example ref_oracle -- --oracle regex-syntax.json \
+    --root bench-corpus/regex/regex-syntax --known benches/refs/regex-syntax.toml
+(cd src/check/oracle/go_refs && go run . ../../../../bench-corpus/cobra) > cobra.json
+cargo run --release --example ref_oracle -- --oracle cobra.json \
+    --root bench-corpus/cobra --known benches/refs/cobra.toml
+```
+
 ### Other languages
 
-There is no oracle for the other languages yet. Each form above is checked
+There is no oracle for Java, C#, C, C++, Ruby or PHP yet. Each form above is checked
 with a small file per language. To give a sense of scale, a one-off count
 in October 2026 took every function, method and type defined in a public
 repository and counted how many of its uses in code fall on a reference.
@@ -303,8 +350,6 @@ local variable that shares a type's name, an import line).
 
 | Language | Repository | Uses found as references |
 |---|---|---|
-| Go | spf13/cobra | 90% |
-| Rust | fast_code_search `src/` | 53% |
 | Java | google/gson | 52% |
 | C# | JamesNK/Newtonsoft.Json | 50% |
 | TypeScript | colinhacks/zod | 40% |

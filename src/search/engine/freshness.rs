@@ -71,6 +71,10 @@ pub struct WatchBacklog {
     /// Folders the file watcher could not watch (shared with
     /// [`crate::search::FileWatcher`]).
     pub unwatched_folders: Arc<FolderProblems>,
+    /// Timed rescans of the branch folders finished so far (the branch
+    /// root is not watched; `[indexer.branches] rescan_secs`). `/api/check`
+    /// waits for one to run before it calls a branch file out of step.
+    pub branch_rescans: Arc<std::sync::atomic::AtomicU64>,
 }
 
 /// Folders that could not be read or watched, by path, with the error.

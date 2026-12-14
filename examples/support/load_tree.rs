@@ -1,5 +1,10 @@
 //! The generated tree the load tools use (`watch_load`, `scoreboard`,
 //! `chaos`): files, 1,000 to a folder, each rewritable with a new revision.
+//! With [`set_deep`] the same files are spread over a deep tree instead:
+//! 10 to a folder, eight folder levels below the root (4 to 64 subfolders
+//! each), with a `.gitignore` at the third level, like a large real
+//! repository (the pinned real corpus has about 29,000 folders for 302,000
+//! files; 200,000 files deep make 20,000 leaf folders).
 //!
 //! It is shaped like the pinned real corpus (Linux v6.11, LLVM 19.1.0, Rust
 //! 1.82.0, Kubernetes v1.31.0; 304,688 files, measured 2026-10-25):
@@ -48,6 +53,32 @@ pub const SYMBOL_QUERIES: &[(bool, &str)] = &[
 /// or `size_of` produce something different, so existing trees are
 /// regenerated rather than mixed with the new output.
 pub const GENERATOR: &str = "real-shaped-1";
+
+static DEEP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Lay files out in the deep tree (see the module docs) from now on. Call
+/// once, before [`generate`].
+pub fn set_deep(deep: bool) {
+    DEEP.store(deep, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn deep() -> bool {
+    DEEP.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The deep tree's folder for leaf folder `d` (10 files each): its index
+/// in base 4, eight digits, one folder level per digit.
+fn deep_dir(root: &Path, d: usize) -> PathBuf {
+    let mut p = root.to_path_buf();
+    for level in (0..8).rev() {
+        let digit = (d >> (2 * level)) & 3;
+        p.push(format!(
+            "{}{digit}",
+            ["src", "lib", "mod", "pkg", "sub", "core", "impl", "part"][7 - level]
+        ));
+    }
+    p
+}
 
 pub const WORDS: &[&str] = &[
     "amber", "basalt", "cobalt", "dune", "ember", "fjord", "garnet", "harbor", "indigo", "jasper",
@@ -232,8 +263,11 @@ fn data_filler(text: &mut String, i: usize, size: usize, lang: &str) {
 }
 
 pub fn path_of(root: &Path, i: usize) -> PathBuf {
-    root.join(format!("pkg{:04}", i / 1000))
-        .join(format!("job_{i}.{}", language(i)))
+    let name = format!("job_{i}.{}", language(i));
+    if deep() {
+        return deep_dir(root, i / 10).join(name);
+    }
+    root.join(format!("pkg{:04}", i / 1000)).join(name)
 }
 
 /// Write `files` scripts under `root` at revision 0, unless it already
@@ -241,7 +275,8 @@ pub fn path_of(root: &Path, i: usize) -> PathBuf {
 pub fn generate(root: &Path, files: usize) {
     // The marker names the generator, so a tree from an older one is
     // regenerated (rewriting it would leave the old files beside the new).
-    let marker = root.join(format!(".generated-{files}-{GENERATOR}"));
+    let shape = if deep() { "-deep" } else { "" };
+    let marker = root.join(format!(".generated-{files}-{GENERATOR}{shape}"));
     if marker.exists() {
         eprintln!("reusing {} ({files} files)", root.display());
         return;
@@ -250,7 +285,9 @@ pub fn generate(root: &Path, files: usize) {
     let t = Instant::now();
     use rayon::prelude::*;
     (0..files.div_ceil(1000)).into_par_iter().for_each(|d| {
-        let dir = root.join(format!("pkg{d:04}"));
+        // The helpers beside the group's first file (in the deep tree, one
+        // leaf folder in a hundred has them).
+        let dir = path_of(root, d * 1000).parent().unwrap().to_path_buf();
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
             dir.join("helpers.py"),
@@ -258,9 +295,22 @@ pub fn generate(root: &Path, files: usize) {
         )
         .unwrap();
         for i in d * 1000..((d + 1) * 1000).min(files) {
-            std::fs::write(path_of(root, i), script(i, 0)).unwrap();
+            let p = path_of(root, i);
+            if deep() && i % 10 == 0 {
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            }
+            std::fs::write(p, script(i, 0)).unwrap();
         }
     });
+    if deep() {
+        // An ignore file at the third level, as nested projects have; it
+        // matches nothing the generator writes.
+        for d in (0..files.div_ceil(10)).step_by(4usize.pow(5)) {
+            let third = deep_dir(root, d);
+            let third = third.ancestors().nth(5).unwrap();
+            std::fs::write(third.join(".gitignore"), "*.tmp\nbuild/\n").unwrap();
+        }
+    }
     std::fs::write(marker, "").unwrap();
     eprintln!("generated {files} files in {:.1?}", t.elapsed());
 }

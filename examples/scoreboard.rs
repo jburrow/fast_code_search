@@ -65,6 +65,11 @@ struct Args {
     /// Number of generated scripts.
     #[arg(long, default_value_t = 200_000)]
     files: usize,
+    /// Tree shape: `flat` (100 files a folder, two levels) or `deep`
+    /// (eight levels of nested folders, ten files each, with
+    /// `.gitignore` files on the way down), like a large monorepo.
+    #[arg(long, default_value = "flat", value_parser = ["flat", "deep"])]
+    shape: String,
     /// Comma-separated scenarios (default: all, in order).
     #[arg(long, value_delimiter = ',')]
     scenarios: Vec<String>,
@@ -217,6 +222,7 @@ fn main() -> Result<()> {
     }
     std::fs::create_dir_all(&args.dir)?;
     let tree = args.dir.join("tree");
+    load_tree::set_deep(args.shape == "deep");
     generate(&tree, args.files);
     let tree = tree.canonicalize()?;
     remove_created_files(&tree);
@@ -886,7 +892,8 @@ fn opt_secs(v: Option<f64>) -> String {
 fn render_markdown(scores: &[Score]) -> String {
     let mut out = String::new();
     let files = scores.first().map(|s| s.files).unwrap_or(0);
-    let _ = writeln!(out, "Scoreboard, {files} files\n");
+    let shape = if load_tree::deep() { ", deep tree" } else { "" };
+    let _ = writeln!(out, "Scoreboard, {files} files{shape}\n");
     out.push_str(
         "| Scenario | Searches | Incomplete | Turned away | Busy | Refused | Errors | p50 | p99 | Max | Symbol p99 | Symbol max | Listening | Ready | Changed | Fresh after | Max pending | Rescans | Peak own memory | Peak RSS | CPU | Captures | Crashes | Check problems |\n",
     );
