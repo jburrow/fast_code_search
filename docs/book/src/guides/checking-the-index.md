@@ -77,7 +77,14 @@ The same report is available as JSON from `GET /api/check`. It accepts
 `content`, `all`, `discovery` and `examples` parameters, and runs one
 check at a time. The check takes only read locks, so searches keep being
 answered. The longest lock is the invariant pass, about 0.6 s on
-200,000 files; the watcher waits for that, searches do not. The check
+200,000 files. If the watcher has changes to apply then, it waits for
+that pass, and a search that arrives meanwhile holds back up to 250 ms
+so the watcher can get in (see
+[Incremental updates](../how-it-works/incremental.md)). File
+contents are checked 32 files per lock, and the check gives way to a
+waiting watcher between locks as a search does. Before 0.26.0 it took
+256 files per lock, back to back, which kept the watcher out for up to
+3 s while every search arriving meanwhile waited 250 ms. The check
 reads files on a thread pool of its own with half the CPUs, so searches
 keep their speed while it runs: on tokio + Django under a search loop,
 search p95 was 4.8 ms during checks and 4.7 ms between them (it was

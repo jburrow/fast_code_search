@@ -33,8 +33,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-/// Files checked per read-lock hold.
-const FILES_PER_HOLD: usize = 256;
+/// Files checked per read-lock hold. Small, so a hold lasts milliseconds:
+/// with 256 a hold took 50-260 ms under the soak's load, and the check's
+/// holds followed each other so closely that the watcher could not get the
+/// write lock for 2.5-3.2 s, while every new search held back for it (#310).
+const FILES_PER_HOLD: usize = 32;
 
 /// How long a second look waits for the watcher to catch up.
 const SETTLE: Duration = Duration::from_secs(10);
@@ -519,8 +522,16 @@ fn absorb_invariants(report: &mut IntegrityReport, inv: &InvariantReport, max_ex
     }
 }
 
-fn read(engine: &Arc<RwLock<SearchEngine>>) -> std::sync::RwLockReadGuard<'_, SearchEngine> {
-    engine.read().unwrap_or_else(|p| p.into_inner())
+/// A read lock that gives way to a waiting writer, as a search's does
+/// ([`engine_lock::read_within`]): the check takes many holds in a row, and
+/// a plain `read()` between them left no moment for the watcher to get in
+/// (#310). Waits as long as it takes; the check has no deadline of its own.
+fn read(engine: &Arc<RwLock<SearchEngine>>) -> engine_lock::ReadGuard<'_, SearchEngine> {
+    loop {
+        if let Some(guard) = engine_lock::read_within(engine, Duration::from_secs(60)) {
+            return guard;
+        }
+    }
 }
 
 /// Check `ids`, a group per read lock; the ones not current, with their

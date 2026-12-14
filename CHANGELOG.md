@@ -70,6 +70,14 @@ the upgrade; an index saved by this version cannot be read by 0.25.0.
 
 ### Fixed
 
+- **Searches no longer stall for 250 ms while `/api/check` runs.** The
+  check read file contents 256 files per index lock, one lock straight
+  after another, so the watcher could not apply changes for up to 3 s and
+  every search that arrived meanwhile held back 250 ms for it. Under the
+  soak's load the slowest searches took 250-1,000 ms during a check. The
+  check now takes 32 files per lock and gives way to a waiting watcher
+  between locks, as searches do: the slowest search in the same run took
+  about 100 ms. The background scrub benefits the same way.
 - **MCP `file_dependencies` and `fcs graph deps` list every importer.** A
   file that both imports the file asked about and is imported by it (an
   import cycle) was listed only under "Imports", so "Imported by" left it
