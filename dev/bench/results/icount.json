@@ -1,22 +1,22 @@
 {
  "schema": 1,
- "commit": "168e3f3765c4c17b5aa1b41fb382571bfc9d5c7c",
+ "commit": "ad462563966603ef39bb06fe4483e04f3aa90ff7",
  "instructions": {
-  "index_build": 3897943510,
-  "text/common": 48291108,
-  "text/identifier": 12773936,
+  "index_build": 3898264597,
+  "text/common": 48277837,
+  "text/identifier": 12741288,
   "text/no_match": 2677,
-  "text/short": 21296743,
-  "text/full_rank": 48275649,
-  "text/filtered": 25903578,
-  "regex/literal": 14302091,
-  "regex/case_insensitive": 4886826,
-  "regex/no_literal": 74029437,
-  "symbol/exact": 2953368,
-  "symbol/prefix": 5517117,
-  "symbol/references": 2720764,
-  "incremental/modify_file": 176874,
-  "index_save": 166373897,
-  "index_load": 170023134
+  "text/short": 21293524,
+  "text/full_rank": 48272700,
+  "text/filtered": 25940742,
+  "regex/literal": 14300304,
+  "regex/case_insensitive": 4878447,
+  "regex/no_literal": 73997275,
+  "symbol/exact": 2946630,
+  "symbol/prefix": 5513579,
+  "symbol/references": 2709611,
+  "incremental/modify_file": 176872,
+  "index_save": 166373156,
+  "index_load": 170133513
  }
 }
