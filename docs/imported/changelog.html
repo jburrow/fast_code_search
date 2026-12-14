@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-30adc739.js";
+            window.path_to_searchindex_js = "../searchindex-04e585a4.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-a766537b.js"></script>
@@ -254,9 +254,22 @@ a Kubernetes build is about 15% higher (221 MB to 255 MB): the index
 itself is the same size, the extra is working memory the allocator keeps
 after the faster build. tokio + Django: +4%, within noise.</p>
 </li>
+<li>
+<p><strong>The web UI’s styles are built with Tailwind CSS 4</strong> (was 3). The pages
+look the same: every page was compared with the Tailwind 3 build, element
+by element, in all three themes, on a desktop and a phone. The web UI now
+needs Chrome or Edge 111, Safari 16.4 or Firefox 128 (all from 2023) or
+newer, the versions Tailwind 4 supports.</p>
+</li>
 </ul>
 <h3 id="fixed"><a class="header" href="#fixed">Fixed</a></h3>
 <ul>
+<li>
+<p><strong>The branch filters stay hidden when the server has no branch folders.</strong>
+The search page meant to show <strong>BRANCH</strong> and <strong>ONLY FILES CHANGED ON</strong>
+only when the index has a branch layout, but a styling rule kept them
+visible everywhere, where they did nothing.</p>
+</li>
 <li>
 <p><code>fcs check --live</code> and <code>/api/check</code> no longer report branch-folder files
 as missing or changed when the timed branch rescan simply has not run

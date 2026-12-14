@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "searchindex-30adc739.js";
+            window.path_to_searchindex_js = "searchindex-04e585a4.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-a766537b.js"></script>
@@ -644,6 +644,10 @@ the roots they stay workspace-relative.</li>
 <p>The server embeds a single-page UI at its web address (default
 <a href="http://127.0.0.1:8080">http://127.0.0.1:8080</a>). Nothing to install or build; it is served from
 the binary.</p>
+<p>It needs a browser from 2023 or later: Chrome or Edge 111, Safari 16.4,
+Firefox 128, the versions Tailwind CSS 4 supports. Its styles use CSS
+features such as cascade layers that older browsers ignore, so the page
+can load there with parts of its styling missing.</p>
 <img src="https://raw.githubusercontent.com/jburrow/fast_code_search/main/docs/images/demos/search.gif" alt="Typing TrigramIndex: the struct definitions rank first, the file viewer opens at the match, then a quoted phrase search for fn main" style="max-width:100%">
 <h2 id="searching"><a class="header" href="#searching">Searching</a></h2>
 <ul>
@@ -7910,9 +7914,22 @@ a Kubernetes build is about 15% higher (221 MB to 255 MB): the index
 itself is the same size, the extra is working memory the allocator keeps
 after the faster build. tokio + Django: +4%, within noise.</p>
 </li>
+<li>
+<p><strong>The web UI’s styles are built with Tailwind CSS 4</strong> (was 3). The pages
+look the same: every page was compared with the Tailwind 3 build, element
+by element, in all three themes, on a desktop and a phone. The web UI now
+needs Chrome or Edge 111, Safari 16.4 or Firefox 128 (all from 2023) or
+newer, the versions Tailwind 4 supports.</p>
+</li>
 </ul>
 <h3 id="fixed"><a class="header" href="#fixed">Fixed</a></h3>
 <ul>
+<li>
+<p><strong>The branch filters stay hidden when the server has no branch folders.</strong>
+The search page meant to show <strong>BRANCH</strong> and <strong>ONLY FILES CHANGED ON</strong>
+only when the index has a branch layout, but a styling rule kept them
+visible everywhere, where they did nothing.</p>
+</li>
 <li>
 <p><code>fcs check --live</code> and <code>/api/check</code> no longer report branch-folder files
 as missing or changed when the timed branch rescan simply has not run
@@ -11016,6 +11033,7 @@ cargo install cargo-deny
 │   ├── cli/                    # the `fcs` command-line client (docs/CLI.md)
 │   └── bin/                    # fcs, fast_code_search_semantic (feature), fast_code_search_validator
 ├── static/                     # embedded web UI (Tailwind build in tailwind.css)
+├── tailwind/                   # Tailwind 4 build inputs for static/tailwind.css
 ├── tests/integration_tests.rs  # end-to-end gRPC + HTTP tests on ephemeral ports
 ├── benches/                    # criterion benchmarks (search, persistence)
 ├── docs/                       # this guide, deployment, design notes, plans, archive
@@ -11206,9 +11224,14 @@ give them the <code>label-case</code> class (or <code>text-transform: var(--labe
 Bold shows them in capitals, the corporate themes as written. Never put a
 file name, path or query inside one. Buttons use <code>.btn</code> / <code>.btn-primary</code>.
 The token test fails on a literal <code>uppercase</code> or a hard-coded font name.</li>
-<li><strong>Tailwind</strong> colour names in <code>tailwind.config.js</code> point at the same tokens.
-After changing classes or the config, run <code>npm run build:css</code> and commit
-<code>static/tailwind.css</code> (CI checks it is up to date).</li>
+<li><strong>Tailwind</strong> (version 4) is configured in CSS: <code>tailwind/input.css</code> maps
+its colour, font and corner names onto the same tokens, and
+<code>tailwind/base.css</code> keeps the Tailwind 3 base styles the pages were built
+on (form controls, default border and placeholder colours). Both are
+imported unlayered, so a utility class still beats an <code>app.css</code> element
+rule as it did under Tailwind 3. After changing classes or these files,
+run <code>npm run build:css</code> and commit <code>static/tailwind.css</code> (CI checks it is
+up to date).</li>
 <li><strong>Code:</strong> <code>static/code-view.js</code> is the one code viewer (the file viewer,
 the hover preview and the dependency explorer’s source pane): line
 numbers, highlighting, a window of lines with “Show more”, and the ruler
