@@ -87,7 +87,7 @@ tower-http = { version = "0.6", features = ["cors", "trace", "timeout", "limit"]
 rust-embed = "8"
 mime_guess = "2"
 notify = "9"
-ndarray = { version = "0.15", optional = true } # semantic: vector operations
+ndarray = { version = "0.16", optional = true } # semantic: vector operations
 hnsw_rs = { version = "0.3", optional = true }  # semantic: approximate nearest neighbour search
 fs2 = "0.4"
 jiff = "0.2"                                                                  # Timestamp formatting in diagnostics (chrono is unmaintained: RUSTSEC-2026-0543)
