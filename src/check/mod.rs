@@ -109,6 +109,9 @@ impl Corpus {
                 // (`from django.db import models` before `models/` was
                 // indexed) was never re-resolved.
                 engine.resolve_imports();
+                // And finalizes it, so the watcher keeps each file's ranking
+                // metadata current as a server's does.
+                engine.finalize();
                 let engine = Arc::new(RwLock::new(engine));
                 let discovery = config.discovery_config(config.paths.clone());
                 let mut files: Vec<PathBuf> = FileDiscoveryIterator::new(&discovery).collect();

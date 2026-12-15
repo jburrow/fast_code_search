@@ -1686,6 +1686,12 @@ pub struct SearchEngine {
     short_docs: roaring::RoaringBitmap,
     /// Pre-computed file metadata for fast ranking
     file_metadata: Vec<FileMetadata>,
+    /// Whether [`Self::compute_all_file_metadata`] has run (a finished
+    /// build or a load): from then on every change keeps `file_metadata`
+    /// current file by file. Before it, a build's batches leave it to that
+    /// one pass. (`file_metadata.is_empty()` is no test for this: a server
+    /// started on an empty folder has none and must still keep them.)
+    metadata_ready: bool,
     /// Pending imports to resolve after all files are indexed
     pending_imports: Vec<(u32, std::sync::Arc<Path>, Vec<String>)>,
     /// Imports that could not be resolved yet (target not indexed, or an
@@ -1795,6 +1801,7 @@ impl SearchEngine {
             racy: Default::default(),
             short_docs: roaring::RoaringBitmap::new(),
             file_metadata: Vec::new(),
+            metadata_ready: false,
             pending_imports: Vec::new(),
             waiting_imports: Vec::new(),
             waiting_dead: 0,
@@ -2228,8 +2235,7 @@ impl SearchEngine {
                 }
             }
             if !dependents.is_empty() {
-                self.dependency_index
-                    .add_imports_batch(dependents.iter().map(|&from| (from, file_id)).collect());
+                self.add_import_edges(dependents.iter().map(|&from| (from, file_id)).collect());
             }
 
             match slot.entry(file_id) {
@@ -2340,6 +2346,17 @@ impl SearchEngine {
         }
         if need_symbol_rebuild {
             self.symbol_names_due_or_rebuild();
+        }
+        // A file the watcher adds needs its ranking metadata now: without it
+        // the file ranked as if it had no score at all (last among equal
+        // hits, no test-path penalty, no `src/` boost) until the next
+        // restart (`tests/rank_snapshot.rs`). A build leaves it to
+        // `finalize`. Its importer count is refreshed again as edges into
+        // it resolve (`add_import_edges`).
+        if self.metadata_ready {
+            for &(id, _) in &trigrams {
+                self.refresh_file_metadata(id);
+            }
         }
 
         count
@@ -2559,7 +2576,7 @@ impl SearchEngine {
         }
         touched.sort_unstable();
         touched.dedup();
-        if !self.file_metadata.is_empty() {
+        if self.metadata_ready {
             for id in touched {
                 self.refresh_file_metadata(id);
             }
@@ -2656,9 +2673,7 @@ impl SearchEngine {
             }
         }
         let edge_count = all_edges.len();
-        if !all_edges.is_empty() {
-            self.dependency_index.add_imports_batch(all_edges);
-        }
+        self.add_import_edges(all_edges);
         edge_count
     }
 
@@ -2952,10 +2967,32 @@ impl SearchEngine {
         }
         self.maybe_compact_waiting_imports();
         let n = edges.len();
-        if n > 0 {
-            self.dependency_index.add_imports_batch(edges);
-        }
+        self.add_import_edges(edges);
         n
+    }
+
+    /// Add import edges, and refresh the ranking metadata of every file
+    /// that gained an importer: its base score carries a boost for how many
+    /// files import it. Without the refresh, a file that gained importers
+    /// while the server ran kept the score of when it was last indexed, so
+    /// a watched index ranked it below where a fresh build of the same disk
+    /// would (`tests/rank_snapshot.rs`). Before the first `finalize` there
+    /// is no metadata to keep (see `metadata_ready`).
+    fn add_import_edges(&mut self, edges: Vec<(u32, u32)>) {
+        if edges.is_empty() {
+            return;
+        }
+        let mut targets: Vec<u32> = if self.metadata_ready {
+            edges.iter().map(|&(_, to)| to).collect()
+        } else {
+            Vec::new()
+        };
+        self.dependency_index.add_imports_batch(edges);
+        targets.sort_unstable();
+        targets.dedup();
+        for id in targets {
+            self.refresh_file_metadata(id);
+        }
     }
 
     /// Drop resolved slots and rebuild the key map (call occasionally, e.g.
@@ -3499,7 +3536,7 @@ impl SearchEngine {
         if !imports_unchanged {
             self.clear_waiting_for(id);
             let lost_targets = self.dependency_index.remove_out_edges(id);
-            if !self.file_metadata.is_empty() {
+            if self.metadata_ready {
                 for target in lost_targets {
                     self.refresh_file_metadata(target);
                 }
@@ -3890,6 +3927,7 @@ impl SearchEngine {
             })
             .collect();
         self.file_metadata = metadata;
+        self.metadata_ready = true;
     }
 }
 

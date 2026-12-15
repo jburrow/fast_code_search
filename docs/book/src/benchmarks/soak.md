@@ -48,8 +48,17 @@ Every `--settle-every` minutes (5), and once more at the end, the editor
 pauses while the clients keep going. Once `/api/status` reports nothing
 pending twice in a row, seven words and five regexes are each walked to
 their last hit through REST. Each result is compared line by line with
-`rg -F -i` (or `rg -i` for a regex) over the same tree. Then
-`GET /api/check?all=true` must find no problem.
+`rg -F -i` (or `rg -i` for a regex) over the same tree. Then the first
+page (20 hits, in order) of 31 searches is compared with a fresh
+in-process build of the same disk: the settle's words and regexes, the
+common words, the symbol and reference searches of the mix, and four
+aimed at the editor's own files (`soakcanary` as text and as symbols,
+`u32`, and references to `soak_shared`, which every new file calls; new
+files go under `_soak/src/`, `_soak/tests/` and `_soak/misc/`, whose
+ranking differs). The server's index got where it is through the
+watcher; its order must be the one a restart would give. A first page
+that moves while the fresh index is built is asked again before it is
+judged. Then `GET /api/check?all=true` must find no problem.
 
 Around every check, the REST text search p95 while it ran is compared with
 the p95 in as long a time (at least 30 s) just before it. `/api/check` has
@@ -153,6 +162,10 @@ looks again while such a file keeps changing on disk.
 
 ## Known gaps
 
+- Rank order is compared with a fresh build only at settle points, with
+  the editor paused, not while files change. The editor never changes an
+  import, so importer counts move only through new and deleted files;
+  `tests/rank_snapshot.rs` changes imports on purpose.
 - The settle compares only REST text and regex searches with `rg`. Symbol
   and reference answers under change are checked by
   `src/symbols/search_parity.rs` (watch history) and the canaries, not

@@ -21,17 +21,26 @@
 //! two different places on disk; both must give the same answer, so the
 //! order cannot depend on where a repository is checked out, on thread
 //! timing or on hash order.
+//!
+//! The order must not depend on how the index got where it is either: a
+//! server's index is built once and then changed by the watcher for weeks.
+//! [`first_pages_do_not_depend_on_history`] ranks the same corpus after a
+//! restart, after the watcher filled an empty index, and after the watcher
+//! undid a round of edits, deletes and new files that moved the import
+//! graph and the symbol counts, and compares each with a fresh build.
 
 #[path = "support/pygen.rs"]
 mod pygen;
 
+use fast_code_search::check::{Corpus, History};
 use fast_code_search::config::IndexerConfig;
 use fast_code_search::search::{
-    create_progress_broadcaster, run_background_indexer, BackgroundIndexerConfig, IndexingProgress,
-    SearchEngine, SearchMode, SearchRequest, SearchSettings,
+    create_progress_broadcaster, run_background_indexer, watch_loop, BackgroundIndexerConfig,
+    FileChange, IndexingProgress, SearchEngine, SearchMode, SearchRequest, SearchSettings,
 };
+use rand::{seq::SliceRandom, RngExt, SeedableRng};
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, RwLock};
 
@@ -65,12 +74,21 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
-/// Write the corpus under `root` and index it.
-fn build(root: &Path) -> SearchEngine {
+/// Write the corpus under `root`.
+fn write_corpus(root: &Path) {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/backtest");
     copy_dir(&fixtures, &root.join("fixtures"));
     python().write(&root.join("py"));
+}
 
+/// Write the corpus under `root` and index it.
+fn build(root: &Path) -> SearchEngine {
+    write_corpus(root);
+    build_server(root)
+}
+
+/// Index `root` with the server's indexer.
+fn build_server(root: &Path) -> SearchEngine {
     let engine = Arc::new(RwLock::new(SearchEngine::new()));
     run_background_indexer(BackgroundIndexerConfig {
         indexer_config: IndexerConfig {
@@ -267,4 +285,150 @@ fn first_pages_keep_their_order() {
              FCS_UPDATE_SNAPSHOTS=1 cargo test --test rank_snapshot and commit {SNAPSHOT}.\n{diff}"
         );
     }
+}
+
+/// Every file under `dir`, sorted.
+fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let e = e.unwrap();
+            if e.file_type().unwrap().is_dir() {
+                stack.push(e.path());
+            } else {
+                out.push(e.path());
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// An index that the watcher brought back to the corpus: the tree is
+/// first changed (a fifth of the files rewritten with another file's text,
+/// which moves their imports and definitions; a tenth deleted; 40 new
+/// files that import and define things), that tree is indexed, and then
+/// the corpus is put back on disk and the watcher applies the changes in
+/// random bursts. Every count ranking reads (importers per file, symbols
+/// per file) went up or down on the way and must end where a fresh build
+/// of the same disk puts it.
+fn churned(root: &Path, config: &IndexerConfig, seed: u64) -> SearchEngine {
+    let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
+    let files = files_under(root);
+    let originals: Vec<Vec<u8>> = files.iter().map(|f| std::fs::read(f).unwrap()).collect();
+    let mut changes: Vec<FileChange> = Vec::new();
+    for f in &files {
+        match rng.random_range(0..100) {
+            0..=19 => {
+                let other = &originals[rng.random_range(0..files.len())];
+                std::fs::write(f, other).unwrap();
+                changes.push(FileChange::Modified(f.clone()));
+            }
+            20..=29 => {
+                std::fs::remove_file(f).unwrap();
+                changes.push(FileChange::Modified(f.clone()));
+            }
+            _ => {}
+        }
+    }
+    for n in 0..40 {
+        let from = rng.random_range(0..files.len());
+        let src = &files[from];
+        let ext = src
+            .extension()
+            .map_or(String::new(), |e| format!(".{}", e.to_string_lossy()));
+        let extra = src.with_file_name(format!("churn_extra_{n}{ext}"));
+        std::fs::write(&extra, &originals[from]).unwrap();
+        changes.push(FileChange::Deleted(extra));
+    }
+    let engine = std::sync::Arc::new(RwLock::new(Corpus::build(config).unwrap().engine));
+    // Back to the corpus.
+    for (f, bytes) in files.iter().zip(&originals) {
+        if std::fs::read(f).ok().as_deref() != Some(bytes.as_slice()) {
+            std::fs::write(f, bytes).unwrap();
+        }
+    }
+    for c in &changes {
+        if let FileChange::Deleted(p) = c {
+            std::fs::remove_file(p).unwrap();
+        }
+    }
+    changes.shuffle(&mut rng);
+    let mut rest = &changes[..];
+    while !rest.is_empty() {
+        let n = rng.random_range(1..=60).min(rest.len());
+        watch_loop::apply_burst(&engine, &rest[..n], config).expect("a watcher burst panicked");
+        rest = &rest[n..];
+    }
+    match Arc::try_unwrap(engine) {
+        Ok(lock) => lock.into_inner().unwrap(),
+        Err(shared) => std::mem::take(&mut *shared.write().unwrap()),
+    }
+}
+
+/// The first line where two renders differ, with its search.
+fn first_difference(want: &str, have: &str) -> Option<String> {
+    let (w, h): (Vec<&str>, Vec<&str>) = (want.lines().collect(), have.lines().collect());
+    let mut section = "";
+    for i in 0..w.len().max(h.len()) {
+        let (x, y) = (w.get(i).copied(), h.get(i).copied());
+        if let Some(s) = x.filter(|s| s.starts_with("## ")) {
+            section = s;
+        }
+        if x != y {
+            return Some(format!(
+                "{section}\n  fresh build: {x:?}\n  this index:  {y:?}"
+            ));
+        }
+    }
+    None
+}
+
+#[test]
+fn first_pages_do_not_depend_on_history() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap().join(ROOT);
+    write_corpus(&root);
+    let config = IndexerConfig {
+        paths: vec![root.to_string_lossy().into_owned()],
+        watch: false,
+        ..Default::default()
+    };
+    let fresh = render(&Corpus::build(&config).unwrap().engine);
+    let seeds: Vec<u64> = match std::env::var("FCS_RANK_SEEDS") {
+        Ok(v) => v.split(',').filter_map(|s| s.trim().parse().ok()).collect(),
+        Err(_) => vec![1, 2, 3],
+    };
+    let mut problems = Vec::new();
+    let mut check = |name: String, engine: &SearchEngine| {
+        if let Some(d) = first_difference(&fresh, &render(engine)) {
+            problems.push(format!("{name}:\n{d}"));
+        }
+    };
+    check("server build".into(), &build_server(&root));
+    check(
+        "restart (saved, loaded, reconciled)".into(),
+        &Corpus::build_with(&config, History::Reload, 0)
+            .unwrap()
+            .engine,
+    );
+    for &seed in &seeds {
+        check(
+            format!("watcher filled an empty index, seed {seed}"),
+            &Corpus::build_with(&config, History::Watch, seed)
+                .unwrap()
+                .engine,
+        );
+        check(
+            format!("watcher undid a round of changes, seed {seed}"),
+            &churned(&root, &config, seed),
+        );
+    }
+    assert!(
+        problems.is_empty(),
+        "the first page of a search depends on how the index got there \
+         (replay with FCS_RANK_SEEDS=<seed>):\n\n{}",
+        problems.join("\n\n")
+    );
 }
