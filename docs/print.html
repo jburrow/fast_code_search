@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "searchindex-fa85993f.js";
+            window.path_to_searchindex_js = "searchindex-dc2f8924.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-a766537b.js"></script>
@@ -287,7 +287,7 @@ and containers. Before a release is published, its musl archive is started
 on Ubuntu 20.04, Debian 11, AlmaLinux 8, Amazon Linux 2 and Alpine, indexes
 a public tree and must answer like <code>rg</code> (workflow “Release smoke”).</p>
 <p>The <code>gnu</code> archive links against the system glibc and needs one at least as
-new as the release runner’s. For v0.22.0 that is <strong>glibc 2.39</strong> (the
+new as the release runner’s. For v0.22.0 through v0.26.0 that is <strong>glibc 2.39</strong> (the
 binaries use <code>pidfd_spawnp</code> and <code>pidfd_getpid</code>, added in 2.39):</p>
 <div class="table-wrapper">
 <table>
@@ -316,12 +316,12 @@ identity.
 The checksum proves the file is intact; the signature proves it was built
 by this repository’s release workflow for this tag, and not merely
 uploaded by someone holding the account.</p>
-<pre><code class="language-bash">sha256sum -c fast_code_search-v0.25.0-x86_64-unknown-linux-musl.tar.gz.sha256
+<pre><code class="language-bash">sha256sum -c fast_code_search-v0.26.0-x86_64-unknown-linux-musl.tar.gz.sha256
 cosign verify-blob \
-  --bundle fast_code_search-v0.25.0-x86_64-unknown-linux-musl.tar.gz.sigstore.json \
+  --bundle fast_code_search-v0.26.0-x86_64-unknown-linux-musl.tar.gz.sigstore.json \
   --certificate-identity-regexp '^https://github.com/jburrow/fast_code_search/' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  fast_code_search-v0.25.0-x86_64-unknown-linux-musl.tar.gz
+  fast_code_search-v0.26.0-x86_64-unknown-linux-musl.tar.gz
 </code></pre>
 <p><a href="https://docs.sigstore.dev/cosign/installation/"><code>cosign</code></a> is a single
 binary; no key management is involved because the signing is keyless.</p>
@@ -340,7 +340,7 @@ its repository exists; until then use the archive, <code>cargo binstall</code> o
 container image.</p>
 <h2 id="container-image"><a class="header" href="#container-image">Container image</a></h2>
 <p>Every release from v0.13.0 is also published as
-<code>ghcr.io/jburrow/fast_code_search</code> (tags <code>latest</code>, <code>0.25</code>, <code>0.25.0</code>). The
+<code>ghcr.io/jburrow/fast_code_search</code> (tags <code>latest</code>, <code>0.26</code>, <code>0.26.0</code>). The
 image indexes whatever is mounted at <code>/src</code>, watches it for changes, and
 serves the web UI and REST API on port 8080 and gRPC on 50051 (add
 <code>--single-port</code> to the command, or <code>single_port = true</code> in its config, to
@@ -6778,8 +6778,8 @@ large the tree is, and ranks. Results are on the
 </script>
 <h2 id="pinned-run"><a class="header" href="#pinned-run">Pinned run</a></h2>
 <!-- bench:latest-run -->
-<p>From <a href="https://github.com/jburrow/fast_code_search/actions/runs/48624264765">run 48624264765</a>
-on commit <code>6845693</code> (2026-12-10, version 0.24.0), GitHub-hosted <code>ubuntu-latest</code> (Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz, 4 vCPU, Ubuntu 26.04).</p>
+<p>From <a href="https://github.com/jburrow/fast_code_search/actions/runs/49436176282">run 49436176282</a>
+on commit <code>675770d</code> (2026-12-15, version 0.25.0), GitHub-hosted <code>ubuntu-latest</code> (AMD EPYC 9V45, 4 vCPU, Ubuntu 26.04).</p>
 <!-- /bench:latest-run -->
 <p>The <a href="https://github.com/jburrow/fast_code_search#benchmarks">README</a> carries the
 same numbers; the per-commit trend is at
@@ -6791,18 +6791,18 @@ of the exhaustive top 50 (81% now). <a href="#search-limits">Search limits</a> h
 measurements and the cost on small repositories.</p>
 <h2 id="real-corpus-tokio-1450--django-52"><a class="header" href="#real-corpus-tokio-1450--django-52">Real corpus: tokio 1.45.0 + Django 5.2</a></h2>
 <!-- bench:latest-corpus -->
-<p>6,268 files, 41.4 MB of text, 390k symbol references, 136k distinct trigrams, 10,030 dependency edges.</p>
+<p>6,268 files, 41.4 MB of text, 390k symbol references, 136k distinct trigrams, 10,065 dependency edges.</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>Build</th><th>Value</th></tr>
 </thead>
 <tbody>
-<tr><td>Discovery</td><td>53.3 ms</td></tr>
-<tr><td>Build (read, trigrams, symbols, imports, merge)</td><td>304 ms, 20,649 files/s, 136.3 MB/s</td></tr>
-<tr><td>Resident memory after build</td><td>135 MB (process before build: 14.0 MB)</td></tr>
-<tr><td>Index save</td><td>35.9 ms (25.1 MB on disk)</td></tr>
-<tr><td>Index load, reconciling</td><td>38.1 ms</td></tr>
+<tr><td>Discovery</td><td>110 ms</td></tr>
+<tr><td>Build (read, trigrams, symbols, imports, merge)</td><td>262 ms, 23,947 files/s, 158.1 MB/s</td></tr>
+<tr><td>Resident memory after build</td><td>133 MB (process before build: 13.9 MB)</td></tr>
+<tr><td>Index save</td><td>103 ms (25.0 MB on disk)</td></tr>
+<tr><td>Index load, reconciling</td><td>26.8 ms</td></tr>
 </tbody>
 </table>
 </div>
@@ -6812,23 +6812,23 @@ measurements and the cost on small repositories.</p>
 <tr><th>Query</th><th>p50</th><th>p95</th></tr>
 </thead>
 <tbody>
-<tr><td>text, common word</td><td>7.46 ms</td><td>8.16 ms</td></tr>
-<tr><td>text, identifier</td><td>1.98 ms</td><td>2.70 ms</td></tr>
-<tr><td>text, no match</td><td>365 ns</td><td>672 ns</td></tr>
-<tr><td>text, short (two characters)</td><td>3.17 ms</td><td>3.67 ms</td></tr>
-<tr><td>text, full ranking</td><td>7.46 ms</td><td>7.90 ms</td></tr>
-<tr><td>text, path-filtered</td><td>3.38 ms</td><td>3.57 ms</td></tr>
-<tr><td>regex with literal</td><td>1.99 ms</td><td>2.17 ms</td></tr>
-<tr><td>regex, case-insensitive</td><td>782 µs</td><td>850 µs</td></tr>
-<tr><td>regex, no literal (full scan)</td><td>11.0 ms</td><td>11.2 ms</td></tr>
-<tr><td>symbol, exact</td><td>503 µs</td><td>577 µs</td></tr>
-<tr><td>symbol, prefix</td><td>834 µs</td><td>1.08 ms</td></tr>
-<tr><td>references</td><td>526 µs</td><td>655 µs</td></tr>
-<tr><td>incremental: modify one file</td><td>102 µs</td><td>515 µs</td></tr>
+<tr><td>text, common word</td><td>5.61 ms</td><td>6.54 ms</td></tr>
+<tr><td>text, identifier</td><td>1.50 ms</td><td>1.78 ms</td></tr>
+<tr><td>text, no match</td><td>481 ns</td><td>630 ns</td></tr>
+<tr><td>text, short (two characters)</td><td>2.73 ms</td><td>3.29 ms</td></tr>
+<tr><td>text, full ranking</td><td>5.95 ms</td><td>8.54 ms</td></tr>
+<tr><td>text, path-filtered</td><td>2.55 ms</td><td>2.96 ms</td></tr>
+<tr><td>regex with literal</td><td>1.51 ms</td><td>1.88 ms</td></tr>
+<tr><td>regex, case-insensitive</td><td>593 µs</td><td>726 µs</td></tr>
+<tr><td>regex, no literal (full scan)</td><td>8.70 ms</td><td>9.23 ms</td></tr>
+<tr><td>symbol, exact</td><td>309 µs</td><td>501 µs</td></tr>
+<tr><td>symbol, prefix</td><td>537 µs</td><td>730 µs</td></tr>
+<tr><td>references</td><td>418 µs</td><td>542 µs</td></tr>
+<tr><td>incremental: modify one file</td><td>126 µs</td><td>528 µs</td></tr>
 </tbody>
 </table>
 </div>
-<p>Ranking quality in the same run: precision@1 1.00, precision@5 1.00.</p>
+<p>Ranking quality in the same run: precision@1 0.95, precision@5 0.97.</p>
 <!-- /bench:latest-corpus -->
 <h2 id="synthetic-criterion-last-ci-run"><a class="header" href="#synthetic-criterion-last-ci-run">Synthetic (Criterion), last CI run</a></h2>
 <p>From <a href="https://github.com/jburrow/fast_code_search/actions/runs/40113519420">run 40113519420</a>
@@ -6889,9 +6889,9 @@ forty milliseconds, and publishing that would have been dishonest.</li>
 </ul>
 <h2 id="results-on-the-ci-runner"><a class="header" href="#results-on-the-ci-runner">Results on the CI runner</a></h2>
 <!-- bench:comparison-run -->
-<p>From <a href="https://github.com/jburrow/fast_code_search/actions/runs/48624264765">run 48624264765</a>
-on commit <code>6845693</code> (2026-12-10, version 0.24.0): GitHub-hosted <code>ubuntu-latest</code>,
-Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz, 4 vCPU, ripgrep 15.1.0, ugrep 7.5.0.</p>
+<p>From <a href="https://github.com/jburrow/fast_code_search/actions/runs/49436176282">run 49436176282</a>
+on commit <code>675770d</code> (2026-12-15, version 0.25.0): GitHub-hosted <code>ubuntu-latest</code>,
+AMD EPYC 9V45, 4 vCPU, ripgrep 15.1.0, ugrep 7.5.0.</p>
 <!-- /bench:comparison-run -->
 <!-- bench:comparison-table -->
 <p><strong>tokio 1.45.0 + Django 5.2</strong>, 7,601 files.</p>
@@ -6901,13 +6901,13 @@ Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz, 4 vCPU, ripgrep 15.1.0, ugrep 7.5
 <tr><th>Query</th><th>ripgrep</th><th>ugrep</th><th>fcs (client)</th><th>fcs (engine)</th></tr>
 </thead>
 <tbody>
-<tr><td>common word <code>return</code></td><td>48.4 ms</td><td>55.9 ms</td><td>15.6 ms</td><td>10.20 ms</td></tr>
-<tr><td>identifier <code>Config</code></td><td>42.8 ms</td><td>48.2 ms</td><td>10.0 ms</td><td>3.30 ms</td></tr>
-<tr><td>rare identifier <code>xq9zv_nothing_here</code></td><td>40.1 ms</td><td>51.4 ms</td><td>7.2 ms</td><td>0.02 ms</td></tr>
-<tr><td>two words <code>fn main</code></td><td>41.6 ms</td><td>52.0 ms</td><td>7.9 ms</td><td>1.05 ms</td></tr>
-<tr><td>regex with literal <code>fn\s+\w+\(</code></td><td>46.3 ms</td><td>150.6 ms</td><td>10.2 ms</td><td>3.15 ms</td></tr>
-<tr><td>regex, no literal <code>[a-z]+_[a-z]+_[a-z]+\(</code></td><td>58.9 ms</td><td>85.7 ms</td><td>19.3 ms</td><td>15.00 ms</td></tr>
-<tr><td>case-insensitive <code>(?i)unwrap\(</code></td><td>41.4 ms</td><td>52.7 ms</td><td>8.3 ms</td><td>1.45 ms</td></tr>
+<tr><td>common word <code>return</code></td><td>49.1 ms</td><td>59.2 ms</td><td>16.3 ms</td><td>8.78 ms</td></tr>
+<tr><td>identifier <code>Config</code></td><td>41.5 ms</td><td>58.8 ms</td><td>11.7 ms</td><td>2.99 ms</td></tr>
+<tr><td>rare identifier <code>xq9zv_nothing_here</code></td><td>39.8 ms</td><td>62.1 ms</td><td>9.0 ms</td><td>0.02 ms</td></tr>
+<tr><td>two words <code>fn main</code></td><td>41.2 ms</td><td>57.9 ms</td><td>9.9 ms</td><td>0.98 ms</td></tr>
+<tr><td>regex with literal <code>fn\s+\w+\(</code></td><td>45.5 ms</td><td>120.4 ms</td><td>11.7 ms</td><td>3.26 ms</td></tr>
+<tr><td>regex, no literal <code>[a-z]+_[a-z]+_[a-z]+\(</code></td><td>54.9 ms</td><td>68.2 ms</td><td>24.9 ms</td><td>13.82 ms</td></tr>
+<tr><td>case-insensitive <code>(?i)unwrap\(</code></td><td>40.3 ms</td><td>61.3 ms</td><td>10.6 ms</td><td>1.52 ms</td></tr>
 </tbody>
 </table>
 </div>
@@ -7909,54 +7909,61 @@ scenario, <code>tests/lifecycle_model.rs</code> and <code>tests/branch_oracle.rs
 <p>All notable changes to this project will be documented in this file.</p>
 <p>The format is based on <a href="https://keepachangelog.com/en/1.1.0/">Keep a Changelog</a>,
 and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semantic Versioning</a>.</p>
-<h2 id="unreleased"><a class="header" href="#unreleased"><a href="https://github.com/jburrow/fast_code_search/compare/v0.25.0...HEAD">Unreleased</a></a></h2>
-<p><strong>Upgrading:</strong> the index file format changed (v16). An index saved by
-0.25.0 or earlier is rebuilt from scratch, once, on the first start after
-the upgrade; an index saved by this version cannot be read by 0.25.0.</p>
+<h2 id="unreleased"><a class="header" href="#unreleased"><a href="https://github.com/jburrow/fast_code_search/compare/v0.26.0...HEAD">Unreleased</a></a></h2>
+<h2 id="0260---2026-12-15"><a class="header" href="#0260---2026-12-15"><a href="https://github.com/jburrow/fast_code_search/compare/v0.25.0...v0.26.0">0.26.0</a> - 2026-12-15</a></h2>
+<p>Steadiness. A server that runs for days while files change now stays as
+fast, as small and as correct as a fresh build: memory no longer grows with
+every edit, lookups no longer slow down as files come and go, ranking keeps
+up with the watcher, and <code>/api/check</code> no longer holds searches back. The
+index file drops bincode for fcs’s own format, every dependency is on its
+latest version, and the web UI is built with Tailwind CSS 4. Most of these
+fixes were found by new tests: a soak that drives REST, MCP, gRPC, the
+import graph and branch folders while files change, and new oracles for
+symbols, references, ranking and branch views.</p>
+<p><strong>Upgrading:</strong></p>
+<ul>
+<li><strong>The index is rebuilt once.</strong> The index file format changed (v16). An
+index saved by 0.25.0 or earlier is rebuilt from scratch on the first
+start after the upgrade; an index saved by this version cannot be read
+by 0.25.0. No config change is needed.</li>
+<li><strong>Building from source needs Rust 1.95</strong> or newer (was 1.91).</li>
+<li><strong>The web UI needs a 2023 or newer browser:</strong> Chrome or Edge 111,
+Safari 16.4, Firefox 128.</li>
+<li><code>fcs</code> and model downloads now trust the operating system’s certificate
+store, so a company root certificate installed on the machine is
+accepted.</li>
+</ul>
 <h3 id="changed"><a class="header" href="#changed">Changed</a></h3>
 <ul>
-<li>
-<p><strong>Building from source needs Rust 1.95 or newer</strong> (was 1.91), because
-the process-memory library (sysinfo) now requires it.</p>
-</li>
-<li>
-<p><strong><code>fcs</code> and semantic model downloads trust the operating system’s
+<li><strong>Building from source needs Rust 1.95 or newer</strong> (was 1.91), because
+the process-memory library (sysinfo) now requires it.</li>
+<li><strong><code>fcs</code> and semantic model downloads trust the operating system’s
 certificate store.</strong> The HTTP client (reqwest 0.13) now checks HTTPS
 certificates against the OS trust store instead of a built-in list, so a
-company root certificate installed on the machine is accepted.</p>
-</li>
-<li>
-<p><strong>Dependencies brought up to date</strong>, including a rewrite of the
+company root certificate installed on the machine is accepted.</li>
+<li><strong>Dependencies brought up to date</strong>, including a rewrite of the
 directory walker (walkdir 3) that opens folders relative to their parent,
 so a folder renamed or swapped for a symlink mid-walk no longer derails
-the walk.</p>
-</li>
-<li>
-<p><strong>Benchmark charts use linear axes.</strong> The comparison with ripgrep and
+the walk.</li>
+<li><strong>Benchmark charts use linear axes.</strong> The comparison with ripgrep and
 ugrep on the benchmark trends page was drawn on log axes, which made a
 15x gap look like a small step. Every chart there is now linear, and
 the latest-run bar chart prints each bar’s time above it, so a
 microsecond engine answer stays readable next to ripgrep’s tens of
 milliseconds, and its tooltip says how many times faster or slower
-than ripgrep each tool was.</p>
-</li>
-<li>
-<p><strong>Faster index loading.</strong> On restart, files in folders whose ignore files
+than ripgrep each tool was.</li>
+<li><strong>Faster index loading.</strong> On restart, files in folders whose ignore files
 (<code>.gitignore</code>, <code>.ignore</code>, <code>.rgignore</code>, <code>.git/info/exclude</code>) have not
 changed since the last full scan are no longer matched against those
 rules again, which was about a third of loading. tokio + Django: 34 ms to
-28 ms.</p>
-</li>
-<li>
-<p><strong>Faster index save and load.</strong> The large tables in the index file
+28 ms.</li>
+<li><strong>Faster index save and load.</strong> The large tables in the index file
 (symbols, references, the symbol name dictionary, dependency edges) and
 every file path are now stored as single blocks of bytes, so loading
 copies each table in one go instead of decoding it value by value.
 Loading takes about 12% fewer instructions and saving about 13%
-(tokio + Django).</p>
-</li>
-<li>
-<p><strong>The index file no longer uses bincode.</strong> The part of the index file
+(tokio + Django).</li>
+<li><strong>The index file no longer uses bincode.</strong> The part of the index file
 that lists files, symbols and references was written with bincode 1.x,
 a library that is no longer maintained (RUSTSEC-2025-0141). fcs now
 writes it with its own simple format, in labelled sections. When the
@@ -7964,10 +7971,8 @@ file is damaged, fcs now says which part is damaged and rebuilds the
 index; it never crashes or reserves huge amounts of memory. Saving and
 loading take the same time as before. The standard build no longer
 includes bincode; only the optional semantic search feature still
-uses it, for its own files.</p>
-</li>
-<li>
-<p><strong>Go symbols much faster to index.</strong> Go files now get symbols and
+uses it, for its own files.</li>
+<li><strong>Go symbols much faster to index.</strong> Go files now get symbols and
 references from fcs’s own Go parser instead of tree-sitter, which stays
 as the fallback when the parser can’t read a file. Indexing Kubernetes
 (15,365 Go files) with symbols on takes about 1.1 s instead of 10.6 s.
@@ -7976,20 +7981,16 @@ references (the rest are places where tree-sitter misreads Go
 generics). CI now compares the two parsers on Kubernetes. Memory after
 a Kubernetes build is about 15% higher (221 MB to 255 MB): the index
 itself is the same size, the extra is working memory the allocator keeps
-after the faster build. tokio + Django: +4%, within noise.</p>
-</li>
-<li>
-<p><strong>The web UI’s styles are built with Tailwind CSS 4</strong> (was 3). The pages
+after the faster build. tokio + Django: +4%, within noise.</li>
+<li><strong>The web UI’s styles are built with Tailwind CSS 4</strong> (was 3). The pages
 look the same: every page was compared with the Tailwind 3 build, element
 by element, in all three themes, on a desktop and a phone. The web UI now
 needs Chrome or Edge 111, Safari 16.4 or Firefox 128 (all from 2023) or
-newer, the versions Tailwind 4 supports.</p>
-</li>
+newer, the versions Tailwind 4 supports.</li>
 </ul>
 <h3 id="fixed"><a class="header" href="#fixed">Fixed</a></h3>
 <ul>
-<li>
-<p><strong>Ranking no longer drifts while the server watches files.</strong> Two
+<li><strong>Ranking no longer drifts while the server watches files.</strong> Two
 things a fresh build would rank differently: a file that gained
 importers while the server ran kept the ranking score it had when it
 was last indexed (the score includes a boost for how many files import
@@ -7999,67 +8000,51 @@ last when a search reached its match budget. Both are now kept current
 as the watcher applies changes. Found by a new test that ranks the same
 files after a restart and after watcher changes and compares each with
 a fresh build; the soak now makes the same comparison against the live
-server.</p>
-</li>
-<li>
-<p><strong>Searches no longer stall for 250 ms while <code>/api/check</code> runs.</strong> The
+server.</li>
+<li><strong>Searches no longer stall for 250 ms while <code>/api/check</code> runs.</strong> The
 check read file contents 256 files per index lock, one lock straight
 after another, so the watcher could not apply changes for up to 3 s and
 every search that arrived meanwhile held back 250 ms for it. Under the
 soak’s load the slowest searches took 250-1,000 ms during a check. The
 check now takes 32 files per lock and gives way to a waiting watcher
 between locks, as searches do: the slowest search in the same run took
-about 100 ms. The background scrub benefits the same way.</p>
-</li>
-<li>
-<p><strong>MCP <code>file_dependencies</code> and <code>fcs graph deps</code> list every importer.</strong> A
+about 100 ms. The background scrub benefits the same way.</li>
+<li><strong>MCP <code>file_dependencies</code> and <code>fcs graph deps</code> list every importer.</strong> A
 file that both imports the file asked about and is imported by it (an
 import cycle) was listed only under “Imports”, so “Imported by” left it
 out while its count said otherwise. Each side is now walked on its own,
 so a file in a cycle is listed under both. <code>GET /api/graph/neighborhood</code>
-takes a new <code>side</code> parameter (<code>imports</code> or <code>imported_by</code>) for this.</p>
-</li>
-<li>
-<p><strong>A watched server no longer grows its memory with every edit.</strong> Each
+takes a new <code>side</code> parameter (<code>imports</code> or <code>imported_by</code>) for this.</li>
+<li><strong>A watched server no longer grows its memory with every edit.</strong> Each
 time a file was indexed again, its imports that point outside the
 project were parked again without the old entries being dropped, and a
 deleted file stayed in the table that finds which files import a name.
 Under a steady stream of edits (tokio + Django, 50 edits a second) the
 import tables grew from 3 MB to 65 MB in a few minutes and kept going;
 they now stay at about 3 MB. A 3-hour soak at 5 edits a second had shown
-resident memory rising by about 40 MB an hour.</p>
-</li>
-<li>
-<p><code>fcs check --live</code> and <code>/api/check</code> no longer report a file that was
+resident memory rising by about 40 MB an hour.</li>
+<li><code>fcs check --live</code> and <code>/api/check</code> no longer report a file that was
 edited again while the check ran as changed; such a file is looked at
-again (up to four times) once the watcher has caught up.</p>
-</li>
-<li>
-<p><strong>The branch filters stay hidden when the server has no branch folders.</strong>
+again (up to four times) once the watcher has caught up.</li>
+<li><strong>The branch filters stay hidden when the server has no branch folders.</strong>
 The search page meant to show <strong>BRANCH</strong> and <strong>ONLY FILES CHANGED ON</strong>
 only when the index has a branch layout, but a styling rule kept them
-visible everywhere, where they did nothing.</p>
-</li>
-<li>
-<p><code>fcs check --live</code> and <code>/api/check</code> no longer report branch-folder files
+visible everywhere, where they did nothing.</li>
+<li><code>fcs check --live</code> and <code>/api/check</code> no longer report branch-folder files
 as missing or changed when the timed branch rescan simply has not run
 yet. With <code>rescan_secs</code> of 15 or less the check waits for the next
 rescan; with a longer one, such files are listed under
 <code>branches: N files changed since the last rescan</code> and not counted as
-problems.</p>
-</li>
-<li>
-<p><strong>gRPC on the shared port is no longer 40 ms slower than REST.</strong> With
+problems.</li>
+<li><strong>gRPC on the shared port is no longer 40 ms slower than REST.</strong> With
 <code>[server] single_port = true</code> (or <code>--single-port</code>), every gRPC call
 waited about 40 ms for Nagle’s algorithm and the client’s delayed
 acknowledgement, because the web port did not set <code>TCP_NODELAY</code> as
 the separate gRPC port does. A text search took 43 ms at the median
 over gRPC and 5 ms over REST on tokio + Django; now 6 ms over both.
 Found by the soak, which now also drives gRPC, the import graph and
-branch folders.</p>
-</li>
-<li>
-<p><strong>A search no longer drops files right after an indexed folder is
+branch folders.</li>
+<li><strong>A search no longer drops files right after an indexed folder is
 replaced.</strong> When a root folder was moved aside and a new one put in its
 place (a deploy-style swap) and the old one deleted, a search that read
 several files at once could leave some of them out of its results
@@ -8067,20 +8052,16 @@ without saying so: the first reader re-checked the folder while the
 others, finding the file missing through the old folder’s handle, gave
 up on it. Every reader now re-checks before giving up and reads the file
 by its path. Found by the lifecycle model test, which now also adds,
-removes and renames branch folders and replaces the base root.</p>
-</li>
-<li>
-<p><strong>The watcher no longer drops Rust <code>super::</code> edges to a module file
+removes and renames branch folders and replaces the base root.</li>
+<li><strong>The watcher no longer drops Rust <code>super::</code> edges to a module file
 indexed after the importer.</strong> <code>use super::super::f0;</code> names neither
 <code>lib.rs</code> nor its folder, so when the watcher indexed the importing file
 before <code>lib.rs</code> (or before the parent module file), the edge was never
 drawn, and <code>deps:</code>/<code>rdeps:</code> and <code>fcs impact</code> missed it until a rebuild.
 A new Rust module file now resolves the <code>super::</code> and <code>crate::</code> imports
 of the files below it again. Found by the seeded Rust graph oracle
-(#299).</p>
-</li>
-<li>
-<p><strong>A server that runs for a long time no longer slows down as files
+(#299).</li>
+<li><strong>A server that runs for a long time no longer slows down as files
 change.</strong> Until the next save, text search, symbol search,
 <code>/api/symbols</code> and <code>/api/status</code> (MCP <code>index_status</code>) got slower with
 every file changed since the server started: after 3,500 changed files
@@ -8088,10 +8069,8 @@ of tokio + Django they took 1.5, 2.7, 4 and 20 times as long. Now text
 and symbol searches take the same time as before the first change, and
 <code>/api/status</code> 1.1 ms instead of 0.4 ms (it was 8 ms). The symbol name
 dictionary is now rebuilt after 256 changed files on small trees (it
-waited for 4,096); large trees are unchanged (a sixteenth of the files).</p>
-</li>
-<li>
-<p><strong>Creating and deleting files no longer slows the server down either.</strong>
+waited for 4,096); large trees are unchanged (a sixteenth of the files).</li>
+<li><strong>Creating and deleting files no longer slows the server down either.</strong>
 A removed file keeps its slot until the server stops, and every
 <code>/api/status</code> (MCP <code>index_status</code>), path match and symbol search tested
 each slot against a hashed set, so they got slower with every file
@@ -8102,36 +8081,28 @@ kept between changes, and the symbol name dictionary counts only files
 that have symbols when it decides to rebuild. With 60,000 files created
 and deleted on tokio + Django, <code>/api/status</code> stays at about 0.4 ms
 (it reached 1.1 ms after 30,000), and symbol search stays within the
-range it had after the first rebuild (it was 45% slower after 30,000).</p>
-</li>
-<li>
-<p><strong>A restart no longer reads again every file changed while the server
+range it had after the first rebuild (it was 45% slower after 30,000).</li>
+<li><strong>A restart no longer reads again every file changed while the server
 ran.</strong> A file read within 3 seconds of being written is marked as not
 trustworthy by its size and time, and nearly every change the watcher
 reads is. The mark now goes once the watcher has read the file again a
 few seconds later and found the same bytes. After 6 minutes of changes
-to tokio + Django, a restart read 3,883 of 6,627 files again; now none.</p>
-</li>
-<li>
-<p><strong><code>/api/check</code> no longer reports files that changed while it ran.</strong>
+to tokio + Django, a restart read 3,883 of 6,627 files again; now none.</li>
+<li><strong><code>/api/check</code> no longer reports files that changed while it ran.</strong>
 The check (and <code>fcs check --server</code>) could report a file as missing or
 extra just because it was renamed or deleted while the check ran. A difference is now reported only when the same file differs in
 both passes over the disk, as the guide already said; before, the second
 pass reported whatever changed during it. Found by the soak, which now
-runs a check while files keep changing.</p>
-</li>
-<li>
-<p><strong>The import graph links <code>use super::f;</code> in Rust.</strong> An import of an
+runs a check while files keep changing.</li>
+<li><strong>The import graph links <code>use super::f;</code> in Rust.</strong> An import of an
 item that sits directly in a parent or grandparent module
 (<code>use super::f;</code>, <code>use super::super::Config;</code>) drew no edge, so
 <code>deps:</code>/<code>rdeps:</code> scopes and <code>fcs graph</code> missed that dependency. It now
 links to the ancestor module’s file, or to <code>lib.rs</code> (else <code>main.rs</code>)
 when the ancestor is the crate root. Found by a new test that generates
 Rust crates, has rustc check them, and compares the graph with the
-generator’s answer key.</p>
-</li>
-<li>
-<p><strong>Symbol search no longer lists definitions that don’t exist.</strong> fcs’s
+generator’s answer key.</li>
+<li><strong>Symbol search no longer lists definitions that don’t exist.</strong> fcs’s
 own Rust parser took every cast to a raw pointer (<code>x as *const Notify</code>)
 for a constant named after the type: tokio had 30 such phantom
 constants, among them <code>Notify</code> and <code>Inner</code>. The TypeScript parser took
@@ -8141,10 +8112,8 @@ an anonymous <code>class implements X { .. }</code> for a class named
 <code>app.init = function init() { .. }</code> twice, once inside the other. Found
 by the parser check in CI, which now also fails on definitions only the
 fast parser reports, on kind and container differences, on duplicates,
-and when a fast parser refuses more than 1% of files.</p>
-</li>
-<li>
-<p><strong>Symbol search finds definitions it missed in wider code.</strong> Rust
+and when a fast parser refuses more than 1% of files.</li>
+<li><strong>Symbol search finds definitions it missed in wider code.</strong> Rust
 functions named <code>macro_rules</code> or <code>union</code> (and <code>union union&lt;'u&gt;</code>), and
 TypeScript methods named <code>const</code> (<code>static const&lt;T&gt;(..)</code>) or <code>with</code>
 were lost; a TypeScript <code>case ('x'):</code> label was listed as a method
@@ -8156,23 +8125,18 @@ rust-analyzer and VS Code, which CI now does too, against pinned
 counts of the differences left (<code>benches/parity/wide.toml</code>, mostly
 macro templates such as <code>quote!</code>). A new CI step also checks that
 symbol search, on a built and a reloaded index, returns every
-definition tree-sitter finds for a sample of names.</p>
-</li>
-<li>
-<p><strong><code>GET /api/check</code> (and <code>fcs check --server</code>) no longer slows searches
+definition tree-sitter finds for a sample of names.</li>
+<li><strong><code>GET /api/check</code> (and <code>fcs check --server</code>) no longer slows searches
 while it runs.</strong> The check read files on the same threads searches scan
 with, so every search queued behind it: on tokio + Django a rare-word
 search went from 4 ms to about 220 ms (p95) during a check, and up to
 2 s under load. The check now uses a thread pool of its own with half
 the CPUs; search p95 during a check is 4.8 ms, and the check takes
-about as long as before.</p>
-</li>
-<li>
-<p>Turning <code>respect_gitignore</code> off, or changing <code>extra_binary_extensions</code>,
+about as long as before.</li>
+<li>Turning <code>respect_gitignore</code> off, or changing <code>extra_binary_extensions</code>,
 now makes the next restart scan every folder. Before, folders that had
 not changed were skipped, so files those settings newly allowed were not
-indexed until their folder changed.</p>
-</li>
+indexed until their folder changed.</li>
 </ul>
 <h2 id="0250---2026-12-10"><a class="header" href="#0250---2026-12-10"><a href="https://github.com/jburrow/fast_code_search/compare/v0.24.0...v0.25.0">0.25.0</a> - 2026-12-10</a></h2>
 <p>Speed. Indexing, updates and almost every search are much faster than in

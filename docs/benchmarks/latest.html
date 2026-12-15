@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-fa85993f.js";
+            window.path_to_searchindex_js = "../searchindex-dc2f8924.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-a766537b.js"></script>
@@ -216,8 +216,8 @@
 </script>
 <h2 id="pinned-run"><a class="header" href="#pinned-run">Pinned run</a></h2>
 <!-- bench:latest-run -->
-<p>From <a href="https://github.com/jburrow/fast_code_search/actions/runs/48624264765">run 48624264765</a>
-on commit <code>6845693</code> (2026-12-10, version 0.24.0), GitHub-hosted <code>ubuntu-latest</code> (Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz, 4 vCPU, Ubuntu 26.04).</p>
+<p>From <a href="https://github.com/jburrow/fast_code_search/actions/runs/49436176282">run 49436176282</a>
+on commit <code>675770d</code> (2026-12-15, version 0.25.0), GitHub-hosted <code>ubuntu-latest</code> (AMD EPYC 9V45, 4 vCPU, Ubuntu 26.04).</p>
 <!-- /bench:latest-run -->
 <p>The <a href="https://github.com/jburrow/fast_code_search#benchmarks">README</a> carries the
 same numbers; the per-commit trend is at
@@ -229,18 +229,18 @@ of the exhaustive top 50 (81% now). <a href="search-limits.html">Search limits</
 measurements and the cost on small repositories.</p>
 <h2 id="real-corpus-tokio-1450--django-52"><a class="header" href="#real-corpus-tokio-1450--django-52">Real corpus: tokio 1.45.0 + Django 5.2</a></h2>
 <!-- bench:latest-corpus -->
-<p>6,268 files, 41.4 MB of text, 390k symbol references, 136k distinct trigrams, 10,030 dependency edges.</p>
+<p>6,268 files, 41.4 MB of text, 390k symbol references, 136k distinct trigrams, 10,065 dependency edges.</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>Build</th><th>Value</th></tr>
 </thead>
 <tbody>
-<tr><td>Discovery</td><td>53.3 ms</td></tr>
-<tr><td>Build (read, trigrams, symbols, imports, merge)</td><td>304 ms, 20,649 files/s, 136.3 MB/s</td></tr>
-<tr><td>Resident memory after build</td><td>135 MB (process before build: 14.0 MB)</td></tr>
-<tr><td>Index save</td><td>35.9 ms (25.1 MB on disk)</td></tr>
-<tr><td>Index load, reconciling</td><td>38.1 ms</td></tr>
+<tr><td>Discovery</td><td>110 ms</td></tr>
+<tr><td>Build (read, trigrams, symbols, imports, merge)</td><td>262 ms, 23,947 files/s, 158.1 MB/s</td></tr>
+<tr><td>Resident memory after build</td><td>133 MB (process before build: 13.9 MB)</td></tr>
+<tr><td>Index save</td><td>103 ms (25.0 MB on disk)</td></tr>
+<tr><td>Index load, reconciling</td><td>26.8 ms</td></tr>
 </tbody>
 </table>
 </div>
@@ -250,23 +250,23 @@ measurements and the cost on small repositories.</p>
 <tr><th>Query</th><th>p50</th><th>p95</th></tr>
 </thead>
 <tbody>
-<tr><td>text, common word</td><td>7.46 ms</td><td>8.16 ms</td></tr>
-<tr><td>text, identifier</td><td>1.98 ms</td><td>2.70 ms</td></tr>
-<tr><td>text, no match</td><td>365 ns</td><td>672 ns</td></tr>
-<tr><td>text, short (two characters)</td><td>3.17 ms</td><td>3.67 ms</td></tr>
-<tr><td>text, full ranking</td><td>7.46 ms</td><td>7.90 ms</td></tr>
-<tr><td>text, path-filtered</td><td>3.38 ms</td><td>3.57 ms</td></tr>
-<tr><td>regex with literal</td><td>1.99 ms</td><td>2.17 ms</td></tr>
-<tr><td>regex, case-insensitive</td><td>782 µs</td><td>850 µs</td></tr>
-<tr><td>regex, no literal (full scan)</td><td>11.0 ms</td><td>11.2 ms</td></tr>
-<tr><td>symbol, exact</td><td>503 µs</td><td>577 µs</td></tr>
-<tr><td>symbol, prefix</td><td>834 µs</td><td>1.08 ms</td></tr>
-<tr><td>references</td><td>526 µs</td><td>655 µs</td></tr>
-<tr><td>incremental: modify one file</td><td>102 µs</td><td>515 µs</td></tr>
+<tr><td>text, common word</td><td>5.61 ms</td><td>6.54 ms</td></tr>
+<tr><td>text, identifier</td><td>1.50 ms</td><td>1.78 ms</td></tr>
+<tr><td>text, no match</td><td>481 ns</td><td>630 ns</td></tr>
+<tr><td>text, short (two characters)</td><td>2.73 ms</td><td>3.29 ms</td></tr>
+<tr><td>text, full ranking</td><td>5.95 ms</td><td>8.54 ms</td></tr>
+<tr><td>text, path-filtered</td><td>2.55 ms</td><td>2.96 ms</td></tr>
+<tr><td>regex with literal</td><td>1.51 ms</td><td>1.88 ms</td></tr>
+<tr><td>regex, case-insensitive</td><td>593 µs</td><td>726 µs</td></tr>
+<tr><td>regex, no literal (full scan)</td><td>8.70 ms</td><td>9.23 ms</td></tr>
+<tr><td>symbol, exact</td><td>309 µs</td><td>501 µs</td></tr>
+<tr><td>symbol, prefix</td><td>537 µs</td><td>730 µs</td></tr>
+<tr><td>references</td><td>418 µs</td><td>542 µs</td></tr>
+<tr><td>incremental: modify one file</td><td>126 µs</td><td>528 µs</td></tr>
 </tbody>
 </table>
 </div>
-<p>Ranking quality in the same run: precision@1 1.00, precision@5 1.00.</p>
+<p>Ranking quality in the same run: precision@1 0.95, precision@5 0.97.</p>
 <!-- /bench:latest-corpus -->
 <h2 id="synthetic-criterion-last-ci-run"><a class="header" href="#synthetic-criterion-last-ci-run">Synthetic (Criterion), last CI run</a></h2>
 <p>From <a href="https://github.com/jburrow/fast_code_search/actions/runs/40113519420">run 40113519420</a>

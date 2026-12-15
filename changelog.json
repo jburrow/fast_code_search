@@ -1,6 +1,12 @@
 {
   "releases": [
     {
+      "version": "0.26.0",
+      "date": "2026-12-15",
+      "summary": "Steadiness. A server that runs for days while files change now stays as fast, as small and as correct as a fresh build: memory no longer grows with every edit, lookups no longer slow down as files come and go, ranking keeps up with the watcher, and `/api/check` no longer holds searches back. The ...",
+      "url": "https://github.com/jburrow/fast_code_search/releases/tag/v0.26.0"
+    },
+    {
       "version": "0.25.0",
       "date": "2026-12-10",
       "summary": "Speed. Indexing, updates and almost every search are much faster than in 0.24.0, with the same results: the ripgrep backtest, the symbol and reference oracles and the parser parity check all match. On 302,000 files (Linux, LLVM, Rust, Kubernetes) a full build takes about a sixth less time and tex...",
@@ -41,12 +47,6 @@
       "date": "2026-10-24",
       "summary": "Searches keep running while the watcher applies changes, the index checks itself and survives crashes and full disks, and fcs gains diff impact (`fcs impact`, MCP `diff_impact`) and diagnostic captures. The web UI's Ranking setting is gone: every search is ranked the same way. Upgrading:** no re-...",
       "url": "https://github.com/jburrow/fast_code_search/releases/tag/v0.19.0"
-    },
-    {
-      "version": "0.18.1",
-      "date": "2026-10-16",
-      "summary": "Small fixes to piped `fcs` paths and MCP totals. No re-index or config change is needed.",
-      "url": "https://github.com/jburrow/fast_code_search/releases/tag/v0.18.1"
     }
   ]
 }
