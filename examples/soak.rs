@@ -372,6 +372,10 @@ struct Settle {
     settle_secs: f64,
     queries: usize,
     rg_differences: Vec<String>,
+    /// Searches whose first page was compared with a fresh build of the
+    /// same disk, and those that came out in another order.
+    ranked: usize,
+    rank_differences: Vec<String>,
     check_secs: f64,
     check_problems: Vec<String>,
     /// Client latency p99 while the check ran.
@@ -823,7 +827,12 @@ impl Editor {
         let w = self.word();
         std::fs::create_dir_all(dir)?;
         let f = dir.join(format!("f{}.rs", self.next));
-        std::fs::write(&f, format!("pub fn {w}() -> u32 {{ {} }}\n", self.next))?;
+        // Every new file calls `soak_shared`, so a references search for it
+        // lists the editor's files (see `compare_ranking`).
+        std::fs::write(
+            &f,
+            format!("pub fn {w}() -> u32 {{ soak_shared({}) }}\n", self.next),
+        )?;
         self.created.push((f.clone(), w.clone()));
         Ok(self.canary(w, Some(&f), true))
     }
@@ -981,7 +990,16 @@ impl Editor {
             }
             out.push(self.canary(w, Some(&f), false));
         } else if roll < 72 || self.created.is_empty() {
-            let dir = self.tree.join("_soak").join(format!("d{}", self.next % 20));
+            // Some under `src/` and some under `tests/`: ranking boosts the
+            // one and demotes the other, so a new file whose ranking
+            // metadata the server never computed shows in the order of a
+            // first page (see `compare_ranking`).
+            let kind = ["src", "tests", "misc"][(self.next % 3) as usize];
+            let dir = self
+                .tree
+                .join("_soak")
+                .join(kind)
+                .join(format!("d{}", self.next % 20));
             out.push(self.create_in(&dir)?);
         } else if roll < 84 {
             let i = self.rng.below(self.created.len());
@@ -1484,6 +1502,117 @@ fn rg_lines(
     Ok(set)
 }
 
+/// Hits on a ranked first page.
+const RANK_PAGE: usize = 20;
+
+/// The first page of a REST search, in order.
+fn first_page(
+    http: &reqwest::blocking::Client,
+    base: &str,
+    q: &str,
+    mode: &str,
+) -> Result<Vec<Hit>> {
+    let v: Value = http
+        .get(format!("{base}/api/search"))
+        .query(&search_params(q, mode, RANK_PAGE, 0))
+        .send()?
+        .error_for_status()?
+        .json()?;
+    Ok(v["results"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|r| {
+            (
+                r["file_path"].as_str().unwrap_or_default().to_string(),
+                r["line_number"].as_u64().unwrap_or(0) as usize,
+            )
+        })
+        .collect())
+}
+
+/// Ranking under change: the live server's first page of every search in
+/// the mix (text, common words, regex, symbols, references), in order,
+/// against a fresh in-process build of the same disk. The server's index
+/// got where it is through hours of watcher changes; the order must be the
+/// one a restart would give. The editor is paused; a first page that moves
+/// while the fresh index is built is asked again, not judged.
+fn compare_ranking(run: &Run, http: &reqwest::blocking::Client) -> Result<(usize, Vec<String>)> {
+    use fast_code_search::check::Corpus;
+    use fast_code_search::config::IndexerConfig;
+    use fast_code_search::search::{SearchMode, SearchRequest, SearchSettings};
+    let queries: Vec<(&str, &str, SearchMode)> = TEXT
+        .iter()
+        .chain(COMMON)
+        .map(|q| (*q, "text", SearchMode::Text))
+        .chain(REGEX.iter().map(|q| (*q, "regex", SearchMode::Regex)))
+        .chain(SYMBOLS.iter().map(|q| (*q, "symbols", SearchMode::Symbols)))
+        .chain(
+            REFS.iter()
+                .map(|q| (*q, "references", SearchMode::References)),
+        )
+        // The editor's own files: new, renamed and moved files, and lines
+        // appended to old ones, all hold canaries; the canary definitions
+        // in `_soak/src/` rank above those in `_soak/tests/`. References
+        // rank by the file's precomputed score, so `soak_shared` (which
+        // every new file calls) shows a new file the server gave no score.
+        .chain([
+            ("soakcanary", "text", SearchMode::Text),
+            ("u32", "text", SearchMode::Text),
+            ("soakcanary", "symbols", SearchMode::Symbols),
+            ("soak_shared", "references", SearchMode::References),
+        ])
+        .collect();
+    let live: Vec<Vec<Hit>> = queries
+        .iter()
+        .map(|(q, mode, _)| first_page(http, &run.base, q, mode))
+        .collect::<Result<_>>()?;
+    let tree = run.tree.canonicalize()?;
+    let fresh = Corpus::build(&IndexerConfig {
+        paths: vec![tree.to_string_lossy().into_owned()],
+        ..Default::default()
+    })?;
+    let settings = SearchSettings::default();
+    let mut differences = Vec::new();
+    for ((q, mode, m), live) in queries.iter().zip(live) {
+        let req = SearchRequest {
+            query: q.to_string(),
+            mode: *m,
+            max_results: RANK_PAGE,
+            ..Default::default()
+        };
+        let limits = req.limits(&settings, None).map_err(anyhow::Error::msg)?;
+        let want: Vec<Hit> = fresh
+            .engine
+            .run(&req, limits)
+            .map_err(anyhow::Error::msg)?
+            .matches
+            .iter()
+            .map(|h| (h.file_path.replace('\\', "/"), h.line_number))
+            .collect();
+        if live == want {
+            continue;
+        }
+        // Moved since it was asked? Ask once more before judging.
+        let again = first_page(http, &run.base, q, mode)?;
+        if again == want {
+            continue;
+        }
+        let at = again
+            .iter()
+            .zip(&want)
+            .position(|(a, b)| a != b)
+            .unwrap_or(again.len().min(want.len()));
+        differences.push(format!(
+            "{mode} {q:?}: first page differs from a fresh build at hit {}: live {:?}, fresh {:?}",
+            at + 1,
+            again.get(at),
+            want.get(at)
+        ));
+    }
+    Ok((queries.len(), differences))
+}
+
 fn settle(
     run: &Run,
     server: &Server,
@@ -1540,6 +1669,7 @@ fn settle(
             ));
         }
     }
+    let (ranked, rank_differences) = compare_ranking(run, &http)?;
     // The check, while the clients keep searching.
     let before = run.shared.lock().unwrap().minute.len();
     let c0 = Instant::now();
@@ -1561,6 +1691,8 @@ fn settle(
         settle_secs,
         queries,
         rg_differences: differences,
+        ranked,
+        rank_differences,
         check_secs,
         check_problems,
         p99_during_check_ms: pct(&during, 99.0),
@@ -1927,9 +2059,10 @@ fn main() -> Result<()> {
         if Instant::now() >= next_settle && next_settle + every / 2 < end {
             let s = settle(&run, &server, &args, &paused, t0)?;
             eprintln!(
-                "settle at {:.0} s: {} rg differences, {} check problems",
+                "settle at {:.0} s: {} rg differences, {} first pages ranked differently, {} check problems",
                 s.at_secs,
                 s.rg_differences.len(),
+                s.rank_differences.len(),
                 s.check_problems.len()
             );
             settles.push(s);
@@ -2039,6 +2172,16 @@ fn main() -> Result<()> {
     let diffs: usize = report.settles.iter().map(|s| s.rg_differences.len()).sum();
     if diffs > 0 {
         failures.push(format!("{diffs} differences from rg"));
+    }
+    let rank_diffs: usize = report
+        .settles
+        .iter()
+        .map(|s| s.rank_differences.len())
+        .sum();
+    if rank_diffs > 0 {
+        failures.push(format!(
+            "{rank_diffs} first pages ranked differently from a fresh build"
+        ));
     }
     if report.steady_differences > 0 {
         failures.push(format!(
@@ -2205,14 +2348,16 @@ fn markdown(r: &Report) -> String {
         r.rss_anon_slope_mb_per_hour
             .map_or("–".into(), |v| format!("{v:+.0} MB/hour"))
     ));
-    s.push_str("| Settle at | Settled in | Searches vs rg | Differences | Check | Problems | p99 during check | Text p95 before / during check |\n|---|---|---|---|---|---|---|---|\n");
+    s.push_str("| Settle at | Settled in | Searches vs rg | Differences | First pages vs fresh build | Check | Problems | p99 during check | Text p95 before / during check |\n|---|---|---|---|---|---|---|---|---|\n");
     for st in &r.settles {
         s.push_str(&format!(
-            "| {:.0} s | {:.1} s | {} | {} | {:.1} s | {} | {:.0} ms | {:.0} / {:.0} ms |\n",
+            "| {:.0} s | {:.1} s | {} | {} | {} ({} differ) | {:.1} s | {} | {:.0} ms | {:.0} / {:.0} ms |\n",
             st.at_secs,
             st.settle_secs,
             st.queries,
             st.rg_differences.len(),
+            st.ranked,
+            st.rank_differences.len(),
             st.check_secs,
             st.check_problems.len(),
             st.p99_during_check_ms,
@@ -2221,7 +2366,13 @@ fn markdown(r: &Report) -> String {
         ));
     }
     for st in &r.settles {
-        for d in st.rg_differences.iter().chain(&st.check_problems).take(10) {
+        for d in st
+            .rg_differences
+            .iter()
+            .chain(&st.rank_differences)
+            .chain(&st.check_problems)
+            .take(10)
+        {
             s.push_str(&format!("\n- {d}"));
         }
     }

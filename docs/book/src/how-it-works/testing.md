@@ -24,7 +24,7 @@ wrote every line and knows the answer.
 | `tests/python_codebase.rs` | the import graph, symbol search, reference search and strict `-deps:`/`-rdeps:` scopes on generated Python trees, after a build and after the watcher rewrites the tree | the generator's answer key, itself checked by Python and grimp | `cargo test --test python_codebase` |
 | `tests/rust_codebase.rs` | the Rust import graph on generated crates (modules four deep, `a.rs` beside `a/` and `a/mod.rs` mixed, a binary): every supported form on the [graph support](../reference/graph-support.md) page, after a build, a save and reload, and when the watcher indexed the tree file by file | the generator's answer key, which rustc checks by compiling the crate | `cargo test --test rust_codebase` (`FCS_RSGEN_SEEDS=1,2,3`) |
 | `tests/contract_walk.rs` | ten searches (text; with a path filter, `case:yes`, `word:yes`; inside `deps:` and `rdeps:` scopes; regex, also `(?i)` on upper-case lines; symbols; references), each walked to its last hit through every surface: REST at several page sizes and random offsets, gRPC, MCP over HTTP and `fcs mcp`, `fcs` (piped, `-l`, offline) and the web page in headless Chromium with LOAD MORE and "Show N more hits" pressed until they are gone; no hit twice or missing, each file's hits together, files by best hit, honest counts. Also every generated module's imports and importers through `/api/dependencies`, `/api/dependents`, MCP `file_dependencies` and `fcs graph deps`, and MCP `dependency_overview` | the engine's exhaustive list, itself checked against the files on disk and the generator's reference key | `cargo test --test contract_walk` (the web page needs Playwright, see below) |
-| `tests/rank_snapshot.rs` | the first 20 hits and the total of about a hundred searches; the same corpus at two places on disk must rank the same | `tests/snapshots/rank_order.txt`, changed only on purpose | `cargo test --test rank_snapshot` |
+| `tests/rank_snapshot.rs` | the first 20 hits and the total of about a hundred searches; the same corpus at two places on disk must rank the same; and it must rank the same after a restart, after the watcher filled an empty index, and after the watcher undid a round of edits, deletes and new files that moved imports and symbol counts (3 seeds; `FCS_RANK_SEEDS` for more) | `tests/snapshots/rank_order.txt`, changed only on purpose | `cargo test --test rank_snapshot` |
 | `tests/discovery_oracle.rs` | which files are indexed (the build and the watcher's per-file check) on random trees of `.gitignore`, `.ignore`, `.rgignore` and `.git/info/exclude` rules; the FILES box with a regex and with plain words | `rg --files`, and `rg` over the path list | `cargo test --test discovery_oracle` (needs `rg`) |
 | `tests/branch_oracle.rs` | `branch:`, `changed:` and `-changed:` (names, globs, two views) on random branch layouts: base files replaced, files added, a file loose in the branch root; a name that matches no branch is an error; then eight random rewrites of the layout under the live watch loop (base through the watcher, branch folders through the timed rescan), each converging to rg's answer for every word and filter | `rg -F -i` over exactly the files the [branch folders guide](../guides/branches.md) says each filter covers | `cargo test --test branch_oracle` (needs `rg`); more cases, seeded on `main`, in CI step "Branch views against ripgrep" |
 | `tests/lock_sim.rs` | the engine lock and the watcher's install steps under minutes of made-up load (back-to-back half-second searches, one 20 s search among quick ones, a busy server during a branch switch): every search answered, no search waits past its hold-back plus one step, backlogs drain at half speed or better, a slow search delays only the writer | bounds derived from the protocol, on a simulated clock (`fast_code_search::sim`): the real lock code, the same schedule on every run and OS, four minutes in about a second | `cargo test --test lock_sim` (`-- --ignored --nocapture` prints the tuning table) |
@@ -83,6 +83,19 @@ FCS_UPDATE_SNAPSHOTS=1 cargo test --test rank_snapshot
 ```
 
 and the snapshot's diff then shows in the pull request what moved.
+
+The order must not depend on how the index got where it is either: a
+server builds once and then lives on watcher changes for weeks. The same
+test ranks the corpus after a restart, after the watcher filled an empty
+index file by file, and after the watcher undid a round of changes (a
+fifth of the files rewritten with another file's text, a tenth deleted,
+40 new files), and each first page must equal a fresh build's. It found
+two bugs on its first run (December 2026): a file that gained importers
+while the server ran kept the ranking score it had when it was last
+indexed, and a file the watcher added had no ranking score at all until
+the next restart, so it came last among equal reference hits. The soak
+makes the same comparison against the live server at every settle point
+([Soak](../benchmarks/soak.md)).
 
 ## The web page
 

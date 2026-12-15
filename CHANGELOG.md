@@ -70,6 +70,17 @@ the upgrade; an index saved by this version cannot be read by 0.25.0.
 
 ### Fixed
 
+- **Ranking no longer drifts while the server watches files.** Two
+  things a fresh build would rank differently: a file that gained
+  importers while the server ran kept the ranking score it had when it
+  was last indexed (the score includes a boost for how many files import
+  it), and a file the watcher added had no ranking score at all until the
+  next restart, so it came last among equal reference hits and was read
+  last when a search reached its match budget. Both are now kept current
+  as the watcher applies changes. Found by a new test that ranks the same
+  files after a restart and after watcher changes and compares each with
+  a fresh build; the soak now makes the same comparison against the live
+  server.
 - **Searches no longer stall for 250 ms while `/api/check` runs.** The
   check read file contents 256 files per index lock, one lock straight
   after another, so the watcher could not apply changes for up to 3 s and
