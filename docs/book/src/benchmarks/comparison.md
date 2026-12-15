@@ -35,9 +35,9 @@ the benchmark workflow runs it on every push and the result appears on the
 ## Results on the CI runner
 
 <!-- bench:comparison-run -->
-From [run 48624264765](https://github.com/jburrow/fast_code_search/actions/runs/48624264765)
-on commit `6845693` (2026-12-10, version 0.24.0): GitHub-hosted `ubuntu-latest`,
-Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz, 4 vCPU, ripgrep 15.1.0, ugrep 7.5.0.
+From [run 49436176282](https://github.com/jburrow/fast_code_search/actions/runs/49436176282)
+on commit `675770d` (2026-12-15, version 0.25.0): GitHub-hosted `ubuntu-latest`,
+AMD EPYC 9V45, 4 vCPU, ripgrep 15.1.0, ugrep 7.5.0.
 <!-- /bench:comparison-run -->
 
 <!-- bench:comparison-table -->
@@ -45,13 +45,13 @@ Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz, 4 vCPU, ripgrep 15.1.0, ugrep 7.5
 
 | Query | ripgrep | ugrep | fcs (client) | fcs (engine) |
 |---|---|---|---|---|
-| common word `return` | 48.4 ms | 55.9 ms | 15.6 ms | 10.20 ms |
-| identifier `Config` | 42.8 ms | 48.2 ms | 10.0 ms | 3.30 ms |
-| rare identifier `xq9zv_nothing_here` | 40.1 ms | 51.4 ms | 7.2 ms | 0.02 ms |
-| two words `fn main` | 41.6 ms | 52.0 ms | 7.9 ms | 1.05 ms |
-| regex with literal `fn\s+\w+\(` | 46.3 ms | 150.6 ms | 10.2 ms | 3.15 ms |
-| regex, no literal `[a-z]+_[a-z]+_[a-z]+\(` | 58.9 ms | 85.7 ms | 19.3 ms | 15.00 ms |
-| case-insensitive `(?i)unwrap\(` | 41.4 ms | 52.7 ms | 8.3 ms | 1.45 ms |
+| common word `return` | 49.1 ms | 59.2 ms | 16.3 ms | 8.78 ms |
+| identifier `Config` | 41.5 ms | 58.8 ms | 11.7 ms | 2.99 ms |
+| rare identifier `xq9zv_nothing_here` | 39.8 ms | 62.1 ms | 9.0 ms | 0.02 ms |
+| two words `fn main` | 41.2 ms | 57.9 ms | 9.9 ms | 0.98 ms |
+| regex with literal `fn\s+\w+\(` | 45.5 ms | 120.4 ms | 11.7 ms | 3.26 ms |
+| regex, no literal `[a-z]+_[a-z]+_[a-z]+\(` | 54.9 ms | 68.2 ms | 24.9 ms | 13.82 ms |
+| case-insensitive `(?i)unwrap\(` | 40.3 ms | 61.3 ms | 10.6 ms | 1.52 ms |
 <!-- /bench:comparison-table -->
 
 The [latest results](latest.md) page shows the newest run. Hand-run laptop

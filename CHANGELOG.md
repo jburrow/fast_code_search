@@ -7,9 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-**Upgrading:** the index file format changed (v16). An index saved by
-0.25.0 or earlier is rebuilt from scratch, once, on the first start after
-the upgrade; an index saved by this version cannot be read by 0.25.0.
+## [0.26.0] - 2026-12-15
+
+Steadiness. A server that runs for days while files change now stays as
+fast, as small and as correct as a fresh build: memory no longer grows with
+every edit, lookups no longer slow down as files come and go, ranking keeps
+up with the watcher, and `/api/check` no longer holds searches back. The
+index file drops bincode for fcs's own format, every dependency is on its
+latest version, and the web UI is built with Tailwind CSS 4. Most of these
+fixes were found by new tests: a soak that drives REST, MCP, gRPC, the
+import graph and branch folders while files change, and new oracles for
+symbols, references, ranking and branch views.
+
+**Upgrading:**
+
+- **The index is rebuilt once.** The index file format changed (v16). An
+  index saved by 0.25.0 or earlier is rebuilt from scratch on the first
+  start after the upgrade; an index saved by this version cannot be read
+  by 0.25.0. No config change is needed.
+- **Building from source needs Rust 1.95** or newer (was 1.91).
+- **The web UI needs a 2023 or newer browser:** Chrome or Edge 111,
+  Safari 16.4, Firefox 128.
+- `fcs` and model downloads now trust the operating system's certificate
+  store, so a company root certificate installed on the machine is
+  accepted.
 
 ### Changed
 
@@ -23,7 +44,6 @@ the upgrade; an index saved by this version cannot be read by 0.25.0.
   directory walker (walkdir 3) that opens folders relative to their parent,
   so a folder renamed or swapped for a symlink mid-walk no longer derails
   the walk.
-
 - **Benchmark charts use linear axes.** The comparison with ripgrep and
   ugrep on the benchmark trends page was drawn on log axes, which made a
   15x gap look like a small step. Every chart there is now linear, and
@@ -61,7 +81,6 @@ the upgrade; an index saved by this version cannot be read by 0.25.0.
   a Kubernetes build is about 15% higher (221 MB to 255 MB): the index
   itself is the same size, the extra is working memory the allocator keeps
   after the faster build. tokio + Django: +4%, within noise.
-
 - **The web UI's styles are built with Tailwind CSS 4** (was 3). The pages
   look the same: every page was compared with the Tailwind 3 build, element
   by element, in all three themes, on a desktop and a phone. The web UI now
@@ -106,19 +125,16 @@ the upgrade; an index saved by this version cannot be read by 0.25.0.
 - `fcs check --live` and `/api/check` no longer report a file that was
   edited again while the check ran as changed; such a file is looked at
   again (up to four times) once the watcher has caught up.
-
 - **The branch filters stay hidden when the server has no branch folders.**
   The search page meant to show **BRANCH** and **ONLY FILES CHANGED ON**
   only when the index has a branch layout, but a styling rule kept them
   visible everywhere, where they did nothing.
-
 - `fcs check --live` and `/api/check` no longer report branch-folder files
   as missing or changed when the timed branch rescan simply has not run
   yet. With `rescan_secs` of 15 or less the check waits for the next
   rescan; with a longer one, such files are listed under
   `branches: N files changed since the last rescan` and not counted as
   problems.
-
 - **gRPC on the shared port is no longer 40 ms slower than REST.** With
   `[server] single_port = true` (or `--single-port`), every gRPC call
   waited about 40 ms for Nagle's algorithm and the client's delayed
@@ -2732,7 +2748,8 @@ brew install protobuf
 cargo build --release
 ```
 
-[Unreleased]: https://github.com/jburrow/fast_code_search/compare/v0.25.0...HEAD
+[Unreleased]: https://github.com/jburrow/fast_code_search/compare/v0.26.0...HEAD
+[0.26.0]: https://github.com/jburrow/fast_code_search/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/jburrow/fast_code_search/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/jburrow/fast_code_search/compare/v0.23.0...v0.24.0
 [0.23.0]: https://github.com/jburrow/fast_code_search/compare/v0.22.0...v0.23.0
