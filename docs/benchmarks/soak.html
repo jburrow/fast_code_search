@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-d597713b.js";
+            window.path_to_searchindex_js = "../searchindex-fa85993f.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-a766537b.js"></script>
@@ -230,8 +230,17 @@ again whatever is still pending, but it must still find no problem.</p>
 pauses while the clients keep going. Once <code>/api/status</code> reports nothing
 pending twice in a row, seven words and five regexes are each walked to
 their last hit through REST. Each result is compared line by line with
-<code>rg -F -i</code> (or <code>rg -i</code> for a regex) over the same tree. Then
-<code>GET /api/check?all=true</code> must find no problem.</p>
+<code>rg -F -i</code> (or <code>rg -i</code> for a regex) over the same tree. Then the first
+page (20 hits, in order) of 31 searches is compared with a fresh
+in-process build of the same disk: the settle’s words and regexes, the
+common words, the symbol and reference searches of the mix, and four
+aimed at the editor’s own files (<code>soakcanary</code> as text and as symbols,
+<code>u32</code>, and references to <code>soak_shared</code>, which every new file calls; new
+files go under <code>_soak/src/</code>, <code>_soak/tests/</code> and <code>_soak/misc/</code>, whose
+ranking differs). The server’s index got where it is through the
+watcher; its order must be the one a restart would give. A first page
+that moves while the fresh index is built is asked again before it is
+judged. Then <code>GET /api/check?all=true</code> must find no problem.</p>
 <p>Around every check, the REST text search p95 while it ran is compared with
 the p95 in as long a time (at least 30 s) just before it. <code>/api/check</code> has
 threads of its own, so searches must not slow down: more than 3 times the
@@ -328,6 +337,10 @@ it had been edited again during the check’s second look; the check now
 looks again while such a file keeps changing on disk.</p>
 <h2 id="known-gaps"><a class="header" href="#known-gaps">Known gaps</a></h2>
 <ul>
+<li>Rank order is compared with a fresh build only at settle points, with
+the editor paused, not while files change. The editor never changes an
+import, so importer counts move only through new and deleted files;
+<code>tests/rank_snapshot.rs</code> changes imports on purpose.</li>
 <li>The settle compares only REST text and regex searches with <code>rg</code>. Symbol
 and reference answers under change are checked by
 <code>src/symbols/search_parity.rs</code> (watch history) and the canaries, not
