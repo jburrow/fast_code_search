@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "searchindex-d83c595d.js";
+            window.path_to_searchindex_js = "searchindex-2b11685c.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-a766537b.js"></script>
@@ -7614,6 +7614,30 @@ rescanned the tree once in each run, as it is meant to. The same code
 moved by up to 2x between the two runs on the same kind of runner
 (branch-switch p99, save-under-load fresh), which is why the targets take
 the worse run.</p>
+<p>The deep tree (<code>--shape deep</code>, job “Deep tree”, a five-minute stream) on
+the same runners: nightly run 49449944616 (2026-12-15, commit 675770d) /
+run 49704243066 (2026-12-16, commit 262f928). These two runs are behind
+<code>benches/scoreboard/targets-deep.toml</code>, set the same way.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Scenario</th><th>p50</th><th>p99</th><th>Max</th><th>Symbol p99</th><th>Ready</th><th>Fresh after</th><th>Max pending</th><th>Own memory</th></tr>
+</thead>
+<tbody>
+<tr><td>cold-build</td><td>249 / 195 ms</td><td>833 / 554 ms</td><td>1.51 / 1.05 s</td><td>549 / 321 ms</td><td>177 / 98 s</td><td>–</td><td>–</td><td>966 / 973 MB</td></tr>
+<tr><td>warm-restart</td><td>359 / 314 ms</td><td>1.09 / 1.11 s</td><td>1.21 / 1.25 s</td><td>368 / 277 ms</td><td>1.0 / 0.9 s</td><td>–</td><td>–</td><td>587 / 595 MB</td></tr>
+<tr><td>branch-switch</td><td>622 / 439 ms</td><td>1.40 / 1.17 s</td><td>1.52 / 1.20 s</td><td>690 / 431 ms</td><td>–</td><td>115 / 30 s</td><td>79,930 / 40,001</td><td>1,445 / 1,086 MB</td></tr>
+<tr><td>stream</td><td>455 / 349 ms</td><td>1.08 / 0.78 s</td><td>1.40 / 1.14 s</td><td>553 / 532 ms</td><td>–</td><td>2.1 / 2.1 s</td><td>1,762 / 1,117</td><td>1,014 / 971 MB</td></tr>
+</tbody>
+</table>
+</div>
+<p>The first night was a slow one for the runner: the flat job’s searches
+were 20-45% slower than the night before, and a same-machine A/B of the
+two commits showed no difference (#317). Its branch switch also
+overflowed the change queue and rescanned once, which is why it was
+fresh after 115 s against 30 s the next night. Apart from that, the deep
+tree measures close to the flat one; nothing was turned away, refused or
+failed, nothing crashed and the check found nothing.</p>
 <p>On 2026-10-25 (commit d943516, a 4 vCPU, 16 GB VM) the same scenarios
 measured: cold build ready in 618 s, branch switch fresh in 169 s,
 overflow fresh in 496 s, search p99 2.5 to 4.7 s and p50 1 to 2.5 s,
@@ -7715,8 +7739,8 @@ job summary, and the JSON and server logs are kept as an artifact.</li>
 <li><strong>Nightly, deep tree</strong> (job “Deep tree”): the same 200,000 files with
 <code>--shape deep</code>, scenarios cold build, warm restart, branch switch and a
 five-minute stream, against <code>benches/scoreboard/targets-deep.toml</code>.
-Only the zero targets apply until two nightly runs give the time and
-memory numbers.</li>
+The time and memory targets come from its first two nightly runs
+(above).</li>
 <li><strong>On pull requests</strong> that touch locking, watching, saving, the web
 server or limits: 50,000 files with a two-minute stream. The zero
 targets apply; the time and memory targets are only for 200,000 files.
