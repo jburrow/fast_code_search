@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.26.1] - 2026-12-16
+
+The first published release with the 0.26.0 changes below. 0.26.0 was
+tagged but never published: its release check found that `fcs` would not
+start on a machine without CA certificates, which this release fixes.
+Its container image (`0.26.0`) was pushed before the check; use `0.26.1`.
+
+**Upgrading:** from 0.25.0, read 0.26.0's upgrade notes below (the index
+is rebuilt once, Rust 1.95 to build from source, a 2023 or newer browser).
+Nothing else changes.
+
 ### Fixed
 
 - **`fcs` starts on a machine with no CA certificates.** Since 0.26.0's
@@ -2760,7 +2771,8 @@ brew install protobuf
 cargo build --release
 ```
 
-[Unreleased]: https://github.com/jburrow/fast_code_search/compare/v0.26.0...HEAD
+[Unreleased]: https://github.com/jburrow/fast_code_search/compare/v0.26.1...HEAD
+[0.26.1]: https://github.com/jburrow/fast_code_search/compare/v0.26.0...v0.26.1
 [0.26.0]: https://github.com/jburrow/fast_code_search/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/jburrow/fast_code_search/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/jburrow/fast_code_search/compare/v0.23.0...v0.24.0
