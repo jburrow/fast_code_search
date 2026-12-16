@@ -1124,12 +1124,26 @@ pub fn http_client(total: Duration) -> Result<reqwest::blocking::Client> {
         value.set_sensitive(true);
         headers.insert(reqwest::header::AUTHORIZATION, value);
     }
-    reqwest::blocking::Client::builder()
-        .connect_timeout(Duration::from_secs(2))
-        .timeout(total)
-        .default_headers(headers)
-        .build()
-        .context("building HTTP client")
+    let builder = || {
+        reqwest::blocking::Client::builder()
+            .connect_timeout(Duration::from_secs(2))
+            .timeout(total)
+            .default_headers(headers.clone())
+    };
+    match builder().build() {
+        Ok(client) => Ok(client),
+        // The TLS setup reads the operating system's CA certificates and
+        // fails when there are none (a minimal container without the
+        // ca-certificates package). Most servers are plain http on this
+        // machine or the network, which needs no certificate, so carry on
+        // with no trusted roots: http works, and an https server fails at
+        // connect with an unknown-issuer error instead of fcs not starting.
+        Err(first) => builder()
+            .tls_certs_only(Vec::new())
+            .build()
+            .map_err(|_| first)
+            .context("building HTTP client"),
+    }
 }
 
 /// Print a subcommand's text and return its exit code; a closed pipe is
