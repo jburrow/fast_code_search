@@ -973,7 +973,7 @@ dependencies = [
 
 [[package]]
 name = "fast_code_search"
-version = "0.26.0"
+version = "0.26.1"
 dependencies = [
  "anyhow",
  "axum",
