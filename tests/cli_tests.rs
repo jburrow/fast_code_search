@@ -95,6 +95,30 @@ async fn search_against_server_uses_grep_exit_codes_and_vimgrep_output() -> Resu
     Ok(())
 }
 
+/// A machine with no CA certificates (a minimal container without the
+/// ca-certificates package, as the v0.26.0 release smoke found on Debian 11
+/// and Ubuntu 20.04) can still talk to a plain-http server. Pointing
+/// SSL_CERT_FILE and SSL_CERT_DIR at empty places gives the TLS setup no
+/// system roots, as on such a machine.
+#[cfg(all(unix, not(target_vendor = "apple")))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn searches_a_plain_http_server_without_system_ca_certificates() -> Result<()> {
+    let (temp, engine) = corpus()?;
+    let url = serve(engine).await?;
+    let empty_file = temp.path().join("no-certs.pem");
+    std::fs::write(&empty_file, "")?;
+    let empty_dir = temp.path().join("no-certs");
+    std::fs::create_dir_all(&empty_dir)?;
+
+    let (code, out, err) = run(fcs()
+        .env("SSL_CERT_FILE", &empty_file)
+        .env("SSL_CERT_DIR", &empty_dir)
+        .args(["--server", &url, "helper_target"]));
+    assert_eq!(code, 0, "stderr: {err}");
+    assert!(out.contains("proj/src/main.rs:2:5:"), "{out}");
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn warns_when_the_server_is_not_watching_for_changes() -> Result<()> {
     let (_temp, mut engine) = corpus()?;

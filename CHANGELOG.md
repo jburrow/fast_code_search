@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`fcs` starts on a machine with no CA certificates.** Since 0.26.0's
+  HTTP client trusts the operating system's certificate store, `fcs`
+  stopped at once with "No CA certificates were loaded from the system"
+  on a minimal Linux image without the `ca-certificates` package (Debian
+  11 and Ubuntu 20.04 containers, for example), even to reach a plain
+  `http://` server. It now carries on with no trusted certificates there:
+  `http://` servers work as before, and an `https://` server fails to
+  connect with a certificate error. Found by the release smoke test,
+  which stopped 0.26.0 from being published.
+
 ## [0.26.0] - 2026-12-15
 
 Steadiness. A server that runs for days while files change now stays as
