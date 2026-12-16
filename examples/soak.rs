@@ -343,11 +343,44 @@ struct Canary {
     at: Instant,
 }
 
+/// A late canary, still watched: what the APIs said at the deadline,
+/// and when (if ever) they agreed after it.
+struct Late {
+    canary: Canary,
+    at_deadline: String,
+    agreed_after: Option<Duration>,
+    /// A later change to the same word (a rename, a delete) came before
+    /// the APIs agreed: this one can no longer be watched.
+    replaced_after: Option<Duration>,
+}
+
+impl Late {
+    fn describe(&self) -> String {
+        let c = &self.canary;
+        let then = match (self.agreed_after, self.replaced_after) {
+            (Some(d), _) => format!("agreed {:.1} s after the change", d.as_secs_f64()),
+            (None, Some(d)) => format!(
+                "not agreed when a later change replaced it {:.1} s after the change",
+                d.as_secs_f64()
+            ),
+            (None, None) => "never agreed before the run ended".to_string(),
+        };
+        format!(
+            "{} (want {:?}{}{}): at the deadline {}; {then}",
+            c.word,
+            c.want,
+            if c.def { ", a function" } else { "" },
+            c.scope,
+            self.at_deadline,
+        )
+    }
+}
+
 #[derive(Default)]
 struct Canaries {
     pending: VecDeque<Canary>,
     seen: Vec<Duration>,
-    late: Vec<String>,
+    late: Vec<Late>,
     /// Canaries replaced by a later change to the same word before every
     /// API agreed on them (a file renamed twice in quick succession).
     superseded: u64,
@@ -1190,6 +1223,33 @@ fn canary_agreed(
                 && same(mcp_hits(http, base, word, "symbols", 10))))
 }
 
+/// What each API a canary is checked with lists for its word, for the
+/// report of a late canary.
+fn canary_answers(
+    http: &reqwest::blocking::Client,
+    base: &str,
+    word: &str,
+    def: bool,
+    scope: &str,
+) -> String {
+    let show = |r: Result<(BTreeSet<Hit>, bool)>| match r {
+        Ok((h, _)) => format!("{:?}", h.iter().map(|h| &h.0).collect::<BTreeSet<_>>()),
+        Err(e) => format!("error {e}"),
+    };
+    let mut s = format!(
+        "REST text {}",
+        show(rest_hits(http, base, &format!("{word}{scope}"), "text", 10))
+    );
+    if def {
+        s.push_str(&format!(
+            ", REST symbols {}, MCP symbols {}",
+            show(rest_hits(http, base, word, "symbols", 10)),
+            show(mcp_hits(http, base, word, "symbols", 10))
+        ));
+    }
+    s
+}
+
 /// Checks the oldest pending canaries until every API agrees on each.
 fn canary_loop(run: Arc<Run>, canaries: Arc<Mutex<Canaries>>, max: Duration) {
     let http = client(Duration::from_secs(60));
@@ -1206,9 +1266,29 @@ fn canary_loop(run: Arc<Run>, canaries: Arc<Mutex<Canaries>>, max: Duration) {
         let mut done = Vec::new();
         for (word, want, def, scope, at) in batch {
             if canary_agreed(&http, &run.base, &word, &want, def, scope) {
-                done.push((word, at, Some(at.elapsed())));
+                done.push((word, at, Ok(at.elapsed())));
             } else if at.elapsed() > max {
-                done.push((word, at, None));
+                let answers = canary_answers(&http, &run.base, &word, def, scope);
+                done.push((word, at, Err(answers)));
+            }
+        }
+        // Late canaries stay watched, to tell a slow answer from one that
+        // never comes (a change the index missed).
+        let watched: Vec<Pending> = {
+            let c = canaries.lock().unwrap();
+            c.late
+                .iter()
+                .filter(|l| l.agreed_after.is_none() && l.replaced_after.is_none())
+                .map(|l| {
+                    let c = &l.canary;
+                    (c.word.clone(), c.want.clone(), c.def, c.scope, c.at)
+                })
+                .collect()
+        };
+        let mut agreed_late = Vec::new();
+        for (word, want, def, scope, at) in watched {
+            if canary_agreed(&http, &run.base, &word, &want, def, scope) {
+                agreed_late.push((word, at, at.elapsed()));
             }
         }
         {
@@ -1216,14 +1296,27 @@ fn canary_loop(run: Arc<Run>, canaries: Arc<Mutex<Canaries>>, max: Duration) {
             for (word, at, took) in done {
                 // A later change to the same word (a rename) replaced this
                 // canary while it was checked: that one is still pending.
-                let before = c.pending.len();
-                c.pending.retain(|p| p.word != word || p.at != at);
-                if c.pending.len() == before {
+                let Some(i) = c.pending.iter().position(|p| p.word == word && p.at == at) else {
                     continue;
-                }
+                };
+                let canary = c.pending.remove(i).unwrap();
                 match took {
-                    Some(d) => c.seen.push(d),
-                    None => c.late.push(word),
+                    Ok(d) => c.seen.push(d),
+                    Err(at_deadline) => c.late.push(Late {
+                        canary,
+                        at_deadline,
+                        agreed_after: None,
+                        replaced_after: None,
+                    }),
+                }
+            }
+            for (word, at, d) in agreed_late {
+                if let Some(l) = c
+                    .late
+                    .iter_mut()
+                    .find(|l| l.canary.word == word && l.canary.at == at)
+                {
+                    l.agreed_after = Some(d);
                 }
             }
         }
@@ -1236,6 +1329,11 @@ fn canary_loop(run: Arc<Run>, canaries: Arc<Mutex<Canaries>>, max: Duration) {
 fn queue(canaries: &Mutex<Canaries>, new: Vec<Canary>) {
     let mut c = canaries.lock().unwrap();
     for n in new {
+        for l in c.late.iter_mut().filter(|l| l.canary.word == n.word) {
+            if l.agreed_after.is_none() && l.replaced_after.is_none() {
+                l.replaced_after = Some(l.canary.at.elapsed());
+            }
+        }
         if let Some(i) = c.pending.iter().position(|p| p.word == n.word) {
             c.pending.remove(i);
             c.superseded += 1;
@@ -2105,8 +2203,12 @@ fn main() -> Result<()> {
         })
         .collect();
     let c = canaries.lock().unwrap();
-    let mut late = c.late.clone();
-    late.extend(c.pending.iter().map(|p| p.word.clone()));
+    let mut late: Vec<String> = c.late.iter().map(Late::describe).collect();
+    late.extend(
+        c.pending
+            .iter()
+            .map(|p| format!("{} (want {:?}): still pending at the end", p.word, p.want)),
+    );
     let samples = samples.lock().unwrap().clone();
     // The slope leaves out the first half: memory climbs while caches and
     // allocator arenas warm up, and that is not a leak.
@@ -2381,11 +2483,8 @@ fn markdown(r: &Report) -> String {
             s.push_str(&format!("\n- {}: {e}", a.api));
         }
     }
-    if !r.canaries_late.is_empty() {
-        s.push_str(&format!(
-            "\n- late canaries: {:?}",
-            &r.canaries_late[..r.canaries_late.len().min(10)]
-        ));
+    for l in r.canaries_late.iter().take(10) {
+        s.push_str(&format!("\n- late canary: {l}"));
     }
     s.push('\n');
     s

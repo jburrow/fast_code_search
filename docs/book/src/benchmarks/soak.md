@@ -35,7 +35,7 @@ one answer while files change.
 |---|---|
 | Clients (`--clients`, 8) | Call a weighted mix of APIs and time each call. REST: `/api/search` as text, as a common word (`self`, `return`, `test`, `the`), as regex, symbols and references, plus `/api/symbols` and `/api/file`, and a search walked page by page to its last hit. MCP over HTTP: `search_code` in every mode, `read_file` and `index_status`. gRPC `Search` as text, regex and symbols. The import graph: `/api/dependencies`, `/api/dependents` and `/api/graph/neighborhood` for files with imports or importers, MCP `file_dependencies` and `dependency_overview`. Branch folders: `branch:static-N` searches through REST and MCP, `/api/branches` and MCP `list_branches`. Any answer other than 200 is an error. A 429 "busy" is counted on its own. A page walk must not list a hit twice and must end where `total_matches` says, unless the index changed during the walk (or `/api/status` could not say when it last changed, because the server was applying changes at that moment): offset paging is only stable while the index stands still (see [How matching compares](../reference/matching.md)), so those walks are counted apart and do not fail the run. The settle walks run with the editor paused, and there any repeat fails. |
 | Editor (`--edits-per-sec`, 5) | Appends a comment to an existing `.rs` or `.py` file, half the time in one append and half by renaming a whole new copy over the file (as many editors save). Creates a file under `_soak/` that defines a function, renames or deletes one of those, or renames or deletes a whole `_soak/` folder. Every `--burst-every` seconds (60) it adds `--burst-files` files (100) in one new folder at once, as a checkout or an unpacked archive does. One change in ten (with branches) is to a branch folder of its own (`dyn-N`): a new one holding canary copies of three base files, a canary appended to one of its files, the folder renamed, or the folder removed; it keeps at most 24 such folders (at the cap, a new one is a removal instead), so the tree stays about the same size however long the run. Every change carries a unique made-up word, called a canary. The editor never changes a line that was there at the start, nor a `static-` branch. |
-| Canary checker | Waits until every API agrees on each change, and records how long that took. REST text search must find the canary in exactly the file it is in now: after a rename, at the new path and not the old one; after a delete, nowhere. For a canary that is a function name, REST and MCP symbol search must say the same. A branch canary is searched with `changed:*` (a search without a branch filter covers the base only): it must be in exactly its branch file, under the new name after a rename, and nowhere after a removal. A canary not agreed on after `--max-canary-secs` (30) is late. A canary whose file is renamed again before the first rename showed is replaced by the new one (counted in the report). |
+| Canary checker | Waits until every API agrees on each change, and records how long that took. REST text search must find the canary in exactly the file it is in now: after a rename, at the new path and not the old one; after a delete, nowhere. For a canary that is a function name, REST and MCP symbol search must say the same. A branch canary is searched with `changed:*` (a search without a branch filter covers the base only): it must be in exactly its branch file, under the new name after a rename, and nowhere after a removal. A canary not agreed on after `--max-canary-secs` (30) is late. The report lists each late canary with the file it should be in, what each API listed at the deadline, and whether they agreed later (and after how long), a later change to the same file replaced it first, or they never did. A canary whose file is renamed again before the first rename showed is replaced by the new one (counted in the report). |
 | Steady checker | Asks searches whose answer cannot change while the editor runs, because the editor never touches an original line and writes nothing they match: the seven words and five regexes of the settle; five words under `branch:static-N` for each fixed branch; seven symbol and five reference searches; and the dependencies and dependents of up to 12 files with imports or importers (the editor never changes an import). Each search is asked as one page, through REST, MCP and gRPC in turn, the whole run long, while files change; the graph answers through REST. The word and regex answers must equal `rg` over the tree before the first change, and a `branch:` answer must equal `rg` over the files the branches guide says that view covers (the branch's own files, and the base's at every path it does not hold); the symbol, reference and graph answers must equal the server's own first answer (there is no outside oracle for those). Any other answer is a difference. This is what catches a hit that drops out while its file, or a file near it, is being re-indexed. |
 | Sampler | Every 5 seconds: the server's `RssAnon`, the files in its index, the changes it has not applied yet, and the latency of the calls made since the last sample. The report gives the file count at the start and the end, so a memory or latency trend can be told apart from a tree that grew. |
 
@@ -127,6 +127,35 @@ differences from `rg` and a clean check. Memory went from 176 to 241 MB
 (max 254 MB), and grew by 79 MB/hour over the second half. One page walk
 listed a hit twice while files were changing. That run is what led to
 counting such walks apart and documenting the limitation.
+
+## Three hours on a laptop (2026-12-16)
+
+Main at `20295a8` (with #316's ranking check), the same laptop and mix
+as on 2026-12-14, settles every 15 minutes, 182 minutes: about 960,000
+calls with 0 errors and 0 "busy", 0 differences from `rg` and 0 first
+pages ranked differently from a fresh build at all 11 settles, every
+check clean (11 at settles, 11 while files changed), 0 differences in
+the steady searches over REST, MCP and gRPC, and memory flat (371 MB at
+the start, 366 MB at the end, +4 MB an hour over the second half).
+
+It **failed on 2 late canaries out of 110,715**: two files the editor
+made 11 seconds apart, at about 9,600 s, while a 100-file burst was
+being applied, were not found within 30 seconds. Both files were deleted
+later in the run, so the tree could not say more, and the report then
+gave only their words. The report now says what each API listed at the
+deadline and whether the canary showed later. Runs here to reproduce it
+did not: 25 minutes at 50 edits a second with a burst every 20 s
+(95,428 canaries), and 25 minutes at 20 edits a second pinned to 2
+cores (49,317 canaries), none late. Issue
+[#324](https://github.com/jburrow/fast_code_search/issues/324) tracks
+it.
+
+Searches on the laptop were much slower than on 2026-12-14 (REST text
+median 49.6 ms against about 8 ms; about a tenth of the calls). The
+same soak run here against the 2026-12-14 server (`ad46256`) and
+today's, one after the other, measured the same (REST text median 8.0
+and 8.3 ms, MCP 9.4 and 9.8 ms), so the difference was the laptop, not
+the code.
 
 ## Three hours on a laptop (2026-12-14)
 
