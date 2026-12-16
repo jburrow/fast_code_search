@@ -1193,12 +1193,42 @@ async fn every_surface_shows_the_whole_list_in_order() -> Result<()> {
     Ok(())
 }
 
-/// MCP text without the parts that differ between two calls (timings).
+/// MCP text without the parts that differ between two calls: timings, and
+/// the index's age in the freshness note, which turns from "just now" to
+/// "1 min ago" when the walk takes over a minute (a slow release runner did).
 fn strip_timing(text: &str) -> String {
+    const SYNCED: &str = "Index last synced with disk ";
     text.lines()
         .filter(|l| !l.contains(" ms"))
+        .map(|l| match l.find(SYNCED) {
+            Some(at) => {
+                let rest = &l[at + SYNCED.len()..];
+                let tail = rest.find(" (").map_or("", |i| &rest[i..]);
+                format!("{}{SYNCED}<age>{tail}", &l[..at])
+            }
+            None => l.to_string(),
+        })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+#[test]
+fn strip_timing_ignores_the_index_age() {
+    let note = |age: &str| {
+        format!(
+            "3 matches; showing 3.\na.rs:1:1: x\n\nIndex last synced with disk {age} \
+             (2026-12-15 17:54 UTC); file watching is off, so files written since then \
+             may be missing or out of date."
+        )
+    };
+    assert_eq!(
+        strip_timing(&note("just now")),
+        strip_timing(&note("1 min ago"))
+    );
+    assert_ne!(
+        strip_timing(&note("just now")),
+        strip_timing(&note("just now").replace("17:54", "17:55"))
+    );
 }
 
 /// The import graph through REST and MCP, against the generator's key:
