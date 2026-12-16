@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "searchindex-2b11685c.js";
+            window.path_to_searchindex_js = "searchindex-6455e623.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-a766537b.js"></script>
@@ -287,7 +287,7 @@ and containers. Before a release is published, its musl archive is started
 on Ubuntu 20.04, Debian 11, AlmaLinux 8, Amazon Linux 2 and Alpine, indexes
 a public tree and must answer like <code>rg</code> (workflow “Release smoke”).</p>
 <p>The <code>gnu</code> archive links against the system glibc and needs one at least as
-new as the release runner’s. For v0.22.0 through v0.26.0 that is <strong>glibc 2.39</strong> (the
+new as the release runner’s. For v0.22.0 through v0.26.1 that is <strong>glibc 2.39</strong> (the
 binaries use <code>pidfd_spawnp</code> and <code>pidfd_getpid</code>, added in 2.39):</p>
 <div class="table-wrapper">
 <table>
@@ -316,12 +316,12 @@ identity.
 The checksum proves the file is intact; the signature proves it was built
 by this repository’s release workflow for this tag, and not merely
 uploaded by someone holding the account.</p>
-<pre><code class="language-bash">sha256sum -c fast_code_search-v0.26.0-x86_64-unknown-linux-musl.tar.gz.sha256
+<pre><code class="language-bash">sha256sum -c fast_code_search-v0.26.1-x86_64-unknown-linux-musl.tar.gz.sha256
 cosign verify-blob \
-  --bundle fast_code_search-v0.26.0-x86_64-unknown-linux-musl.tar.gz.sigstore.json \
+  --bundle fast_code_search-v0.26.1-x86_64-unknown-linux-musl.tar.gz.sigstore.json \
   --certificate-identity-regexp '^https://github.com/jburrow/fast_code_search/' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  fast_code_search-v0.26.0-x86_64-unknown-linux-musl.tar.gz
+  fast_code_search-v0.26.1-x86_64-unknown-linux-musl.tar.gz
 </code></pre>
 <p><a href="https://docs.sigstore.dev/cosign/installation/"><code>cosign</code></a> is a single
 binary; no key management is involved because the signing is keyless.</p>
@@ -340,7 +340,7 @@ its repository exists; until then use the archive, <code>cargo binstall</code> o
 container image.</p>
 <h2 id="container-image"><a class="header" href="#container-image">Container image</a></h2>
 <p>Every release from v0.13.0 is also published as
-<code>ghcr.io/jburrow/fast_code_search</code> (tags <code>latest</code>, <code>0.26</code>, <code>0.26.0</code>). The
+<code>ghcr.io/jburrow/fast_code_search</code> (tags <code>latest</code>, <code>0.26</code>, <code>0.26.1</code>). The
 image indexes whatever is mounted at <code>/src</code>, watches it for changes, and
 serves the web UI and REST API on port 8080 and gRPC on 50051 (add
 <code>--single-port</code> to the command, or <code>single_port = true</code> in its config, to
@@ -7933,7 +7933,15 @@ scenario, <code>tests/lifecycle_model.rs</code> and <code>tests/branch_oracle.rs
 <p>All notable changes to this project will be documented in this file.</p>
 <p>The format is based on <a href="https://keepachangelog.com/en/1.1.0/">Keep a Changelog</a>,
 and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semantic Versioning</a>.</p>
-<h2 id="unreleased"><a class="header" href="#unreleased"><a href="https://github.com/jburrow/fast_code_search/compare/v0.26.0...HEAD">Unreleased</a></a></h2>
+<h2 id="unreleased"><a class="header" href="#unreleased"><a href="https://github.com/jburrow/fast_code_search/compare/v0.26.1...HEAD">Unreleased</a></a></h2>
+<h2 id="0261---2026-12-16"><a class="header" href="#0261---2026-12-16"><a href="https://github.com/jburrow/fast_code_search/compare/v0.26.0...v0.26.1">0.26.1</a> - 2026-12-16</a></h2>
+<p>The first published release with the 0.26.0 changes below. 0.26.0 was
+tagged but never published: its release check found that <code>fcs</code> would not
+start on a machine without CA certificates, which this release fixes.
+Its container image (<code>0.26.0</code>) was pushed before the check; use <code>0.26.1</code>.</p>
+<p><strong>Upgrading:</strong> from 0.25.0, read 0.26.0’s upgrade notes below (the index
+is rebuilt once, Rust 1.95 to build from source, a 2023 or newer browser).
+Nothing else changes.</p>
 <h3 id="fixed"><a class="header" href="#fixed">Fixed</a></h3>
 <ul>
 <li><strong><code>fcs</code> starts on a machine with no CA certificates.</strong> Since 0.26.0’s

@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-2b11685c.js";
+            window.path_to_searchindex_js = "../searchindex-6455e623.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-a766537b.js"></script>
@@ -185,7 +185,15 @@
 <p>All notable changes to this project will be documented in this file.</p>
 <p>The format is based on <a href="https://keepachangelog.com/en/1.1.0/">Keep a Changelog</a>,
 and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semantic Versioning</a>.</p>
-<h2 id="unreleased"><a class="header" href="#unreleased"><a href="https://github.com/jburrow/fast_code_search/compare/v0.26.0...HEAD">Unreleased</a></a></h2>
+<h2 id="unreleased"><a class="header" href="#unreleased"><a href="https://github.com/jburrow/fast_code_search/compare/v0.26.1...HEAD">Unreleased</a></a></h2>
+<h2 id="0261---2026-12-16"><a class="header" href="#0261---2026-12-16"><a href="https://github.com/jburrow/fast_code_search/compare/v0.26.0...v0.26.1">0.26.1</a> - 2026-12-16</a></h2>
+<p>The first published release with the 0.26.0 changes below. 0.26.0 was
+tagged but never published: its release check found that <code>fcs</code> would not
+start on a machine without CA certificates, which this release fixes.
+Its container image (<code>0.26.0</code>) was pushed before the check; use <code>0.26.1</code>.</p>
+<p><strong>Upgrading:</strong> from 0.25.0, read 0.26.0’s upgrade notes below (the index
+is rebuilt once, Rust 1.95 to build from source, a 2023 or newer browser).
+Nothing else changes.</p>
 <h3 id="fixed"><a class="header" href="#fixed">Fixed</a></h3>
 <ul>
 <li><strong><code>fcs</code> starts on a machine with no CA certificates.</strong> Since 0.26.0’s
