@@ -117,6 +117,26 @@ moved by up to 2x between the two runs on the same kind of runner
 (branch-switch p99, save-under-load fresh), which is why the targets take
 the worse run.
 
+The deep tree (`--shape deep`, job "Deep tree", a five-minute stream) on
+the same runners: nightly run 49449944616 (2026-12-15, commit 675770d) /
+run 49704243066 (2026-12-16, commit 262f928). These two runs are behind
+`benches/scoreboard/targets-deep.toml`, set the same way.
+
+| Scenario | p50 | p99 | Max | Symbol p99 | Ready | Fresh after | Max pending | Own memory |
+|---|---|---|---|---|---|---|---|---|
+| cold-build | 249 / 195 ms | 833 / 554 ms | 1.51 / 1.05 s | 549 / 321 ms | 177 / 98 s | – | – | 966 / 973 MB |
+| warm-restart | 359 / 314 ms | 1.09 / 1.11 s | 1.21 / 1.25 s | 368 / 277 ms | 1.0 / 0.9 s | – | – | 587 / 595 MB |
+| branch-switch | 622 / 439 ms | 1.40 / 1.17 s | 1.52 / 1.20 s | 690 / 431 ms | – | 115 / 30 s | 79,930 / 40,001 | 1,445 / 1,086 MB |
+| stream | 455 / 349 ms | 1.08 / 0.78 s | 1.40 / 1.14 s | 553 / 532 ms | – | 2.1 / 2.1 s | 1,762 / 1,117 | 1,014 / 971 MB |
+
+The first night was a slow one for the runner: the flat job's searches
+were 20-45% slower than the night before, and a same-machine A/B of the
+two commits showed no difference (#317). Its branch switch also
+overflowed the change queue and rescanned once, which is why it was
+fresh after 115 s against 30 s the next night. Apart from that, the deep
+tree measures close to the flat one; nothing was turned away, refused or
+failed, nothing crashed and the check found nothing.
+
 On 2026-10-25 (commit d943516, a 4 vCPU, 16 GB VM) the same scenarios
 measured: cold build ready in 618 s, branch switch fresh in 169 s,
 overflow fresh in 496 s, search p99 2.5 to 4.7 s and p50 1 to 2.5 s,
@@ -199,8 +219,8 @@ and 1.2 to 2.6 GB of memory.
 - **Nightly, deep tree** (job "Deep tree"): the same 200,000 files with
   `--shape deep`, scenarios cold build, warm restart, branch switch and a
   five-minute stream, against `benches/scoreboard/targets-deep.toml`.
-  Only the zero targets apply until two nightly runs give the time and
-  memory numbers.
+  The time and memory targets come from its first two nightly runs
+  (above).
 - **On pull requests** that touch locking, watching, saving, the web
   server or limits: 50,000 files with a two-minute stream. The zero
   targets apply; the time and memory targets are only for 200,000 files.

@@ -4,11 +4,18 @@
 # folder levels deep, with .gitignore files on the way down
 # (examples/support/load_tree.rs).
 #
-# Only the zero targets so far. Time and memory targets come from the
-# first two nightly runs, set the same way as targets.toml (1.3x the worse
-# run, memory 1.15x). Measured locally on 20,000 files (2026-12-14, 4
-# cores): deep and flat within noise of each other (ready 6.8 / 7.0 s,
-# fresh after a branch switch 2.6 / 3.1 s, stream p99 488 / 454 ms).
+# The time and memory targets were set from the first two nightly runs,
+# the same way as targets.toml: run 49449944616 (commit 675770d,
+# 2026-12-15) and run 49704243066 (commit 262f928, 2026-12-16), on a
+# GitHub 4 vCPU Linux runner. 1.3x the worse of the two (memory: 1.15x),
+# rounded up to 10 ms, 10 MB or the next whole second. The 2026-12-15 run
+# was the worse one in every cell; it was a slow runner night (the flat
+# job's searches were 20-45% slower than the night before, and a
+# same-machine A/B of the two commits showed no difference, see #317).
+# Its branch switch also overflowed the change queue and rescanned once
+# (fresh after 115 s, against 30 s the next night without a rescan). The
+# measurements are on the book's "Scale scoreboard" page; change a target
+# only with a new measurement there.
 
 files = 200000
 
@@ -20,3 +27,32 @@ crashes = 0
 not_settled = 0
 check_problems = 0
 stall_captures = 0
+
+[cold-build]
+ready_secs = 231
+p99_ms = 1090
+max_ms = 1970
+symbol_p99_ms = 720
+peak_anon_mb = 1120
+
+[warm-restart]
+listen_secs = 1
+ready_secs = 2
+p99_ms = 1450
+max_ms = 1630
+symbol_p99_ms = 480
+peak_anon_mb = 690
+
+[branch-switch]
+fresh_secs = 150
+p99_ms = 1820
+max_ms = 1980
+symbol_p99_ms = 900
+peak_anon_mb = 1670
+
+[stream]
+fresh_secs = 3
+p99_ms = 1410
+max_ms = 1820
+symbol_p99_ms = 720
+peak_anon_mb = 1170
