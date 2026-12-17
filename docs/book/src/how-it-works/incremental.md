@@ -19,6 +19,14 @@ of an event or on matching the two halves of a rename. Events are
 gathered until there has been a quiet gap of 200 ms (at most two
 seconds), then applied as one batch.
 
+The watcher's own queue holds 65,536 changes. A change that repeats the
+one already waiting for the same path (a save raises one event for the
+truncate and one for each write on Linux) is not queued again, because
+the path is read only after its change is taken off the queue; so the
+queue holds about one change per file waiting, not one per event. Before
+December 2026 it held every event, and a branch switch that rewrote
+40,000 files (about 80,000 events) could fill it.
+
 When events are known to be lost (the OS reports an overflow, or the
 bounded queue fills up), the watched roots are reconciled with the disk
 instead. Reconciling skips files whose size and modification time match

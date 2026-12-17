@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Rewriting tens of thousands of files no longer makes the server
+  rescan the whole tree.** The file watcher's queue (65,536 places) held
+  every event, and Linux raises two or more for each saved file, so a
+  branch switch that rewrote 40,000 files could fill it while the first
+  part was being applied; the server then rescanned every file, which
+  took two to four times as long and up to 600 MB more memory (the
+  nightly deep-tree scoreboard, issue #326). A save of a file whose
+  change is still waiting is now left out of the queue, since the file is
+  read only after its change is taken off, so the queue holds about one
+  change per file. More than 65,536 files changed at once still rescans.
+
 ## [0.26.1] - 2026-12-16
 
 The first published release with the 0.26.0 changes below. 0.26.0 was
