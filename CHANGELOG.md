@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   change is still waiting is now left out of the queue, since the file is
   read only after its change is taken off, so the queue holds about one
   change per file. More than 65,536 files changed at once still rescans.
+  A batch of changes is now also applied once it names 32,768 files, so
+  a mass rewrite is read in parts: rewriting 100,000 of 200,000 files
+  peaks at about 2.0 GB instead of 2.15 GB and is searchable after 95 s
+  instead of about 126 s (same machine).
 
 ## [0.26.1] - 2026-12-16
 
