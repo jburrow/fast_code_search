@@ -2648,7 +2648,7 @@ mod tests {
                 (id, extract_unique_trigrams_lowercase_pair("", &s, true))
             })
             .collect();
-        live.add_documents(&batch);
+        live.add_documents::<Vec<Trigram>>(&batch);
         live.finalize();
 
         let meta = crate::index::PersistedIndex::new(
