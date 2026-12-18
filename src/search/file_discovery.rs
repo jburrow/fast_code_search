@@ -230,10 +230,16 @@ impl EligibilityProbe {
     /// Would discovery index `path`? `known_size` avoids a stat when the
     /// caller already has it.
     pub fn is_eligible_path(&self, path: &Path, known_size: Option<u64>) -> bool {
-        if self.compiled.respect_gitignore && self.is_gitignored_cached(path) {
+        if !self.accepts_with_size(path, known_size) {
             return false;
         }
-        self.accepts_with_size(path, known_size)
+        !(self.compiled.respect_gitignore && self.is_gitignored_cached(path))
+    }
+
+    /// Indexed roots (raw and canonicalized), cached in `compiled`.
+    #[inline]
+    pub(crate) fn roots(&self) -> &[PathBuf] {
+        &self.compiled.roots
     }
 
     /// Is folder `dir` ignored by the ignore files above it (`sub/` in a
@@ -601,7 +607,7 @@ impl EligibilityProbe {
     }
 
     /// [`Self::accepts`] with the file size already known (skips the stat).
-    fn accepts_with_size(&self, path: &Path, known_size: Option<u64>) -> bool {
+    pub(crate) fn accepts_with_size(&self, path: &Path, known_size: Option<u64>) -> bool {
         if self.is_excluded(path) {
             return false;
         }

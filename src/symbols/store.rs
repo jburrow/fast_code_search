@@ -126,6 +126,8 @@ struct Names {
     table: HashTable<u32>,
     /// Names no symbol uses.
     dead: usize,
+    /// True if any interned name contains a non-ASCII byte (recomputed on rebuild).
+    has_non_ascii: bool,
 }
 
 impl Names {
@@ -140,6 +142,7 @@ impl Names {
             uses,
             table,
             dead,
+            has_non_ascii,
         } = self;
         let h = hash(name);
         let id = match table.find(h, |&id| name_at(text, starts, id as usize) == name) {
@@ -147,6 +150,9 @@ impl Names {
             None => {
                 let id = clamp(starts.len());
                 starts.push(u32::try_from(text.len()).expect("symbol names over 4 GiB"));
+                if !name.is_ascii() {
+                    *has_non_ascii = true;
+                }
                 text.push_str(name);
                 uses.push(0);
                 *dead += 1;
@@ -284,6 +290,12 @@ impl SymbolStore {
         self.names.starts.len()
     }
 
+    /// True if every currently interned symbol name is pure ASCII.
+    #[inline]
+    pub fn names_all_ascii(&self) -> bool {
+        !self.names.has_non_ascii
+    }
+
     /// Build a bitset indexed by [`PackedSymbol::name`] of every interned symbol
     /// name matching `original_query` / `query_lower` under `(case_sensitive,
     /// whole_word)` in a single SIMD pass over the contiguous `Names::text` pool.
@@ -304,7 +316,10 @@ impl SymbolStore {
         let text = &self.names.text;
         let bytes = text.as_bytes();
         let n_names = starts.len();
-        if !case_sensitive && !crate::search::fold::ascii_fold_suffices(text, query_lower) {
+        if !case_sensitive
+            && (self.names.has_non_ascii || !query_lower.is_ascii())
+            && !crate::search::fold::ascii_fold_suffices(text, query_lower)
+        {
             return None;
         }
         let mut bits = vec![0u64; n_names.div_ceil(64)];
@@ -577,12 +592,14 @@ impl SymbolStore {
             });
         }
         let dead = uses.iter().filter(|&&n| n == 0).count();
+        let has_non_ascii = !crate::index::lazy_file_store::is_ascii_fast(names.as_bytes());
         store.names = Names {
             text: names,
             starts: name_starts,
             uses,
             table,
             dead,
+            has_non_ascii,
         };
         store.collect_dead_names();
         store

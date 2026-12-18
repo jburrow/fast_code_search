@@ -156,7 +156,7 @@ pub fn plan_changes(
         let dir = if is_dir {
             Some(path.clone())
         } else {
-            path.parent().map(Path::to_path_buf)
+            crate::utils::parent_fast(path).map(Path::to_path_buf)
         };
         (part, dir)
     };
@@ -308,13 +308,31 @@ fn plan_path(
         plan.remove.extend(path_ids(engine, path));
         return;
     }
-    if config.is_file_excluded(path) || !probe.is_eligible_path(path, Some(meta.len())) {
+    let already_registered = engine.is_registered_exact(path);
+    let eligible = if config.is_file_excluded(path) {
+        false
+    } else if config.respect_gitignore
+        && already_registered
+        && !is_ignore_file(path)
+        && engine.dir_stamps.as_ref().is_some_and(|stamps| {
+            crate::utils::parent_fast(path).is_some_and(|dir| {
+                crate::search::dir_stamps::is_dir_ignore_chain_unchanged(stamps, probe.roots(), dir)
+            })
+        })
+    {
+        // Already indexed and every ignore file governing its folder is
+        // unchanged since the last complete walk: skip `.gitignore` DFA work.
+        probe.accepts_with_size(path, Some(meta.len()))
+    } else {
+        probe.is_eligible_path(path, Some(meta.len()))
+    };
+    if !eligible {
         // A file that is not eligible (wrong extension, excluded) but was
         // previously indexed must be dropped rather than refreshed.
         plan.remove.extend(engine.find_file_id_exact(path));
         return;
     }
-    plan.canonical_known.push(engine.is_registered_exact(path));
+    plan.canonical_known.push(already_registered);
     plan.index.push(path.to_path_buf());
 }
 

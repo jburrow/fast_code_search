@@ -421,6 +421,51 @@ pub(crate) fn unchanged_ignore_dirs_fast(
     Some(UnchangedIgnoreDirs { dirs: clean })
 }
 
+/// Fast O(depth) check for a single folder: are `dir`'s ignore files, every
+/// ancestor's up to an indexed root in `roots`, and the user's global excludes
+/// all unchanged since `saved` was recorded?
+///
+/// Used by incremental single-file planning (`plan_path`) to avoid compiling
+/// `.gitignore` regex DFAs when an already-indexed file is edited and none of
+/// the ignore files governing its folder changed. Returns `false` conservatively
+/// whenever `saved.dirs` lacks any folder along the chain or any stamp moved.
+pub(crate) fn is_dir_ignore_chain_unchanged(
+    saved: &DirStamps,
+    roots: &[PathBuf],
+    dir: &Path,
+) -> bool {
+    if roots.is_empty() || saved.dirs.is_empty() || saved.global != global_stamp() {
+        return false;
+    }
+    let empty_ignores = rustc_hash::FxHasher::default().finish();
+    let mut buf = IgnorePathBuf::new();
+    let mut cur = dir;
+    loop {
+        let Ok(idx) = saved.dirs.binary_search_by(|d| d.path.as_path().cmp(cur)) else {
+            return false;
+        };
+        let stamp = &saved.dirs[idx];
+        // When no ignore files existed at walk time and the folder's mtime is
+        // unchanged (the walk already rejected racy folders), no ignore file
+        // could have appeared: 1 stat instead of 4.
+        let fast_clean = stamp.ignores == empty_ignores
+            && stamp.mtime_ns != 0
+            && std::fs::symlink_metadata(cur)
+                .ok()
+                .is_some_and(|m| m.is_dir() && mtime_ns(&m) == stamp.mtime_ns);
+        if !fast_clean && ignore_stamp_with_buf(cur, &mut buf).0 != stamp.ignores {
+            return false;
+        }
+        if roots.iter().any(|r| r.as_path() == cur) {
+            return true;
+        }
+        let Some(parent) = crate::utils::parent_fast(cur) else {
+            return false;
+        };
+        cur = parent;
+    }
+}
+
 /// Folders whose ignore rules are what they were at the last complete
 /// walk: the folder's own ignore files and those of every folder above it,
 /// up to its root, are unchanged, and so is the global excludes file.
@@ -706,5 +751,52 @@ mod tests {
         walk.set_recorder(settled());
         walk.next();
         assert!(walk.take_stamps().is_none());
+    }
+
+    #[test]
+    fn is_dir_ignore_chain_unchanged_tracks_ancestors_and_global() {
+        let (_t, root) = tree();
+        let sub = root.join("a/sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("leaf.rs"), "fn leaf() {}\n").unwrap();
+        let (_, mut saved) = full_walk(&root);
+        let roots = std::slice::from_ref(&root);
+
+        assert!(is_dir_ignore_chain_unchanged(&saved, roots, &root));
+        assert!(is_dir_ignore_chain_unchanged(
+            &saved,
+            roots,
+            &root.join("a")
+        ));
+        assert!(is_dir_ignore_chain_unchanged(&saved, roots, &sub));
+        assert!(!is_dir_ignore_chain_unchanged(
+            &saved,
+            roots,
+            &root.join("missing")
+        ));
+
+        // Adding a `.gitignore` in an ancestor invalidates both it and descendants,
+        // while leaving sibling subtrees unchanged.
+        std::fs::write(root.join("a/.gitignore"), "*.tmp\n").unwrap();
+        assert!(!is_dir_ignore_chain_unchanged(
+            &saved,
+            roots,
+            &root.join("a")
+        ));
+        assert!(!is_dir_ignore_chain_unchanged(&saved, roots, &sub));
+        assert!(is_dir_ignore_chain_unchanged(
+            &saved,
+            roots,
+            &root.join("c")
+        ));
+
+        // A changed global excludes stamp invalidates every directory.
+        saved.global ^= 1;
+        assert!(!is_dir_ignore_chain_unchanged(&saved, roots, &root));
+        assert!(!is_dir_ignore_chain_unchanged(
+            &saved,
+            roots,
+            &root.join("c")
+        ));
     }
 }
