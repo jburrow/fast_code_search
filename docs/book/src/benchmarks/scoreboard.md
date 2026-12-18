@@ -51,7 +51,7 @@ finished (see [Known gaps](#known-gaps)).
 | `stream` | Change 200 files a second for ten minutes: rewrites, plus a new file and a removed one every 100 ms. |
 | `slow-mix` | Eight searchers, plus a regex that reads every file every 3 s, while 50 files a second change for two minutes. |
 | `save-under-load` | 500 files a second for two minutes, with the index saved every 5,000 applied changes. |
-| `overflow` | Rewrite half the files at once: more events than the watcher's queue holds (65,536), so it rescans the tree. |
+| `overflow` | Rewrite half the files at once: more changed files than the watcher's queue holds (65,536), so it rescans the tree. |
 
 The searchers cycle through cheap and expensive queries (`task_17_`,
 `return value`, `revision`, `default_\w+\(\)`, `task_\d+_amber`,
@@ -133,7 +133,13 @@ The first night was a slow one for the runner: the flat job's searches
 were 20-45% slower than the night before, and a same-machine A/B of the
 two commits showed no difference (#317). Its branch switch also
 overflowed the change queue and rescanned once, which is why it was
-fresh after 115 s against 30 s the next night. Apart from that, the deep
+fresh after 115 s against 30 s the next night. It did so again on
+2026-12-17 (run 49961902116: fresh after 70 s, own memory 1,678 MB, over
+the 1,670 MB target, issue #326). The queue then counted every event, two
+or more for each rewritten file, so 40,000 files could fill its 65,536
+places; it now holds one change per waiting file. The scoreboard prints
+the server's "will be rescanned" lines into the job log, which says
+whether the server's queue or the OS's lost the events. Apart from that, the deep
 tree measures close to the flat one; nothing was turned away, refused or
 failed, nothing crashed and the check found nothing.
 
