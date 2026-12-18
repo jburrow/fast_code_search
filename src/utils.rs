@@ -183,6 +183,220 @@ pub fn content_safety_check(content: &str) -> Option<&'static str> {
     tree_sitter_safety_check(content)
 }
 
+/// Result of a single-pass pre-scan over raw file bytes during indexing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FileBytesInspection {
+    /// Every byte is `< 0x80` (guaranteed valid UTF-8 with no UTF-8 BOM).
+    pub is_ascii: bool,
+    /// A NUL byte (`0x00`) appeared in the first [`BINARY_SNIFF_BYTES`] bytes.
+    pub has_nul_in_prefix: bool,
+    /// Whether the raw bytes satisfy the structural tree-sitter safety checks
+    /// (no line > 100 KB and bracket nesting depth <= 500).
+    pub tree_sitter_safe: bool,
+}
+
+/// Inspect raw file bytes in a single pass for ASCII-ness, binary NUL prefix,
+/// maximum line length, and bracket nesting depth.
+pub(crate) fn inspect_file_bytes_fast(bytes: &[u8]) -> FileBytesInspection {
+    let len = bytes.len();
+    #[cfg(target_arch = "x86_64")]
+    {
+        if len >= 32
+            && std::arch::is_x86_feature_detected!("avx2")
+            && std::arch::is_x86_feature_detected!("popcnt")
+        {
+            // SAFETY: AVX2 + POPCNT checked above; all loads stay within `bytes`.
+            return unsafe { inspect_file_bytes_avx2(bytes) };
+        }
+    }
+    let is_ascii = crate::index::lazy_file_store::is_ascii_fast(bytes);
+    let has_nul_in_prefix = is_binary_bytes(bytes);
+    let tree_sitter_safe = if len <= MAX_NESTING_DEPTH {
+        true
+    } else if len > MAX_SAFE_LINE_LENGTH && line_exceeds_max(bytes) {
+        false
+    } else {
+        !nesting_depth_exceeds_max_scalar(bytes)
+    };
+    FileBytesInspection {
+        is_ascii,
+        has_nul_in_prefix,
+        tree_sitter_safe,
+    }
+}
+
+fn line_exceeds_max(bytes: &[u8]) -> bool {
+    let mut line_start = 0usize;
+    for nl in memchr::memchr_iter(b'\n', bytes) {
+        if nl - line_start > MAX_SAFE_LINE_LENGTH {
+            return true;
+        }
+        line_start = nl + 1;
+    }
+    bytes.len() - line_start > MAX_SAFE_LINE_LENGTH
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2", enable = "popcnt")]
+unsafe fn inspect_file_bytes_avx2(bytes: &[u8]) -> FileBytesInspection {
+    use std::arch::x86_64::*;
+
+    let len = bytes.len();
+    let ptr = bytes.as_ptr();
+    let zero = _mm256_setzero_si256();
+    let prefix_end = len.min(BINARY_SNIFF_BYTES);
+
+    // Small files (`<= MAX_NESTING_DEPTH = 500`): cannot exceed nesting depth or
+    // 100 KB line length, so only check ASCII + NUL in one vector pass.
+    if len <= MAX_NESTING_DEPTH {
+        let mut any_hi = zero;
+        let mut any_nul = zero;
+        let mut i = 0usize;
+        while i + 32 <= len {
+            let v = _mm256_loadu_si256(ptr.add(i) as *const __m256i);
+            any_hi = _mm256_or_si256(any_hi, v);
+            any_nul = _mm256_or_si256(any_nul, _mm256_cmpeq_epi8(v, zero));
+            i += 32;
+        }
+        let mut is_ascii = _mm256_movemask_epi8(any_hi) == 0;
+        let mut has_nul = _mm256_movemask_epi8(any_nul) != 0;
+        for &b in &bytes[i..] {
+            if b >= 0x80 {
+                is_ascii = false;
+            }
+            if b == 0 {
+                has_nul = true;
+            }
+        }
+        return FileBytesInspection {
+            is_ascii,
+            has_nul_in_prefix: has_nul,
+            tree_sitter_safe: true,
+        };
+    }
+
+    // Nibble LUT (`vpshufb`) classifies all 6 brackets in one lookup:
+    //   '(' = 0x28 -> lo=8 (1), hi=2 (5) -> 1 (open)
+    //   '[' = 0x5B -> lo=B (2), hi=5 (A) -> 2 (open)
+    //   '{' = 0x7B -> lo=B (2), hi=7 (A) -> 2 (open)
+    //   ')' = 0x29 -> lo=9 (4), hi=2 (5) -> 4 (close)
+    //   ']' = 0x5D -> lo=D (8), hi=5 (A) -> 8 (close)
+    //   '}' = 0x7D -> lo=D (8), hi=7 (A) -> 8 (close)
+    // Every other byte in 0..=255 maps to 0.
+    let lo_lut = _mm256_setr_epi8(
+        0, 0, 0, 0, 0, 0, 0, 0, 1, 4, 0, 2, 0, 8, 0, 0, //
+        0, 0, 0, 0, 0, 0, 0, 0, 1, 4, 0, 2, 0, 8, 0, 0,
+    );
+    let hi_lut = _mm256_setr_epi8(
+        0, 0, 5, 0, 0, 10, 0, 10, 0, 0, 0, 0, 0, 0, 0, 0, //
+        0, 0, 5, 0, 0, 10, 0, 10, 0, 0, 0, 0, 0, 0, 0, 0,
+    );
+    let v_0f = _mm256_set1_epi8(0x0Fi8);
+    let v_03 = _mm256_set1_epi8(0x03i8);
+
+    let mut any_hi = zero;
+    let mut any_nul = zero;
+    let mut ub = 0usize;
+    let mut exact_nesting_needed = false;
+    let mut i = 0usize;
+
+    // Phase 1: first `min(len, 8192)` bytes — check ASCII + NUL + bracket nesting.
+    let prefix_vec_end = prefix_end & !31usize;
+    while i < prefix_vec_end {
+        let v = _mm256_loadu_si256(ptr.add(i) as *const __m256i);
+        any_hi = _mm256_or_si256(any_hi, v);
+        any_nul = _mm256_or_si256(any_nul, _mm256_cmpeq_epi8(v, zero));
+        if !exact_nesting_needed {
+            let lo = _mm256_and_si256(v, v_0f);
+            let hi = _mm256_and_si256(_mm256_srli_epi16(v, 4), v_0f);
+            let cls = _mm256_and_si256(
+                _mm256_shuffle_epi8(lo_lut, lo),
+                _mm256_shuffle_epi8(hi_lut, hi),
+            );
+            let no_brk = _mm256_movemask_epi8(_mm256_cmpeq_epi8(cls, zero)) as u32;
+            if no_brk != u32::MAX {
+                let open = _mm256_cmpgt_epi8(_mm256_and_si256(cls, v_03), zero);
+                let close = _mm256_cmpgt_epi8(cls, v_03);
+                let o = (_mm256_movemask_epi8(open) as u32).count_ones() as usize;
+                let c = (_mm256_movemask_epi8(close) as u32).count_ones() as usize;
+                if ub + o > MAX_NESTING_DEPTH {
+                    exact_nesting_needed = true;
+                } else {
+                    ub = if ub >= c { ub + o - c } else { o };
+                }
+            }
+        }
+        i += 32;
+    }
+
+    // Phase 2: remainder past 8 KiB — check ASCII + bracket nesting (no NUL check needed).
+    while i + 32 <= len {
+        let v = _mm256_loadu_si256(ptr.add(i) as *const __m256i);
+        any_hi = _mm256_or_si256(any_hi, v);
+        if !exact_nesting_needed {
+            let lo = _mm256_and_si256(v, v_0f);
+            let hi = _mm256_and_si256(_mm256_srli_epi16(v, 4), v_0f);
+            let cls = _mm256_and_si256(
+                _mm256_shuffle_epi8(lo_lut, lo),
+                _mm256_shuffle_epi8(hi_lut, hi),
+            );
+            let no_brk = _mm256_movemask_epi8(_mm256_cmpeq_epi8(cls, zero)) as u32;
+            if no_brk != u32::MAX {
+                let open = _mm256_cmpgt_epi8(_mm256_and_si256(cls, v_03), zero);
+                let close = _mm256_cmpgt_epi8(cls, v_03);
+                let o = (_mm256_movemask_epi8(open) as u32).count_ones() as usize;
+                let c = (_mm256_movemask_epi8(close) as u32).count_ones() as usize;
+                if ub + o > MAX_NESTING_DEPTH {
+                    exact_nesting_needed = true;
+                } else {
+                    ub = if ub >= c { ub + o - c } else { o };
+                }
+            }
+        }
+        i += 32;
+    }
+
+    let mut is_ascii = _mm256_movemask_epi8(any_hi) == 0;
+    let mut has_nul = _mm256_movemask_epi8(any_nul) != 0;
+    // Handle any remaining tail bytes (including tail inside the 8 KiB prefix when `len < 8192`).
+    for (off, &b) in bytes[i..].iter().enumerate() {
+        if b >= 0x80 {
+            is_ascii = false;
+        }
+        if i + off < prefix_end && b == 0 {
+            has_nul = true;
+        }
+        if !exact_nesting_needed {
+            match b {
+                b'{' | b'(' | b'[' => {
+                    ub += 1;
+                    if ub > MAX_NESTING_DEPTH {
+                        exact_nesting_needed = true;
+                    }
+                }
+                b'}' | b')' | b']' => {
+                    ub = ub.saturating_sub(1);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let tree_sitter_safe = if len > MAX_SAFE_LINE_LENGTH && line_exceeds_max(bytes) {
+        false
+    } else if exact_nesting_needed {
+        !nesting_depth_exceeds_max_scalar(bytes)
+    } else {
+        true
+    };
+
+    FileBytesInspection {
+        is_ascii,
+        has_nul_in_prefix: has_nul,
+        tree_sitter_safe,
+    }
+}
+
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2", enable = "popcnt")]
 unsafe fn nesting_depth_exceeds_max_avx2(bytes: &[u8]) -> bool {
@@ -192,12 +406,17 @@ unsafe fn nesting_depth_exceeds_max_avx2(bytes: &[u8]) -> bool {
         return false;
     }
     let ptr = bytes.as_ptr();
-    let v_lbrace = _mm256_set1_epi8(b'{' as i8);
-    let v_lparen = _mm256_set1_epi8(b'(' as i8);
-    let v_lbrack = _mm256_set1_epi8(b'[' as i8);
-    let v_rbrace = _mm256_set1_epi8(b'}' as i8);
-    let v_rparen = _mm256_set1_epi8(b')' as i8);
-    let v_rbrack = _mm256_set1_epi8(b']' as i8);
+    let zero = _mm256_setzero_si256();
+    let lo_lut = _mm256_setr_epi8(
+        0, 0, 0, 0, 0, 0, 0, 0, 1, 4, 0, 2, 0, 8, 0, 0, //
+        0, 0, 0, 0, 0, 0, 0, 0, 1, 4, 0, 2, 0, 8, 0, 0,
+    );
+    let hi_lut = _mm256_setr_epi8(
+        0, 0, 5, 0, 0, 10, 0, 10, 0, 0, 0, 0, 0, 0, 0, 0, //
+        0, 0, 5, 0, 0, 10, 0, 10, 0, 0, 0, 0, 0, 0, 0, 0,
+    );
+    let v_0f = _mm256_set1_epi8(0x0Fi8);
+    let v_03 = _mm256_set1_epi8(0x03i8);
 
     // Maintain a rigorous upper bound `ub >= true_depth` per 32-byte chunk:
     // if `ub >= closes`, clamping cannot occur so `ub' = ub + opens - closes`;
@@ -209,25 +428,18 @@ unsafe fn nesting_depth_exceeds_max_avx2(bytes: &[u8]) -> bool {
     let mut i = 0usize;
     while i + 32 <= len {
         let v = _mm256_loadu_si256(ptr.add(i) as *const __m256i);
-        let open = _mm256_or_si256(
-            _mm256_or_si256(
-                _mm256_cmpeq_epi8(v, v_lbrace),
-                _mm256_cmpeq_epi8(v, v_lparen),
-            ),
-            _mm256_cmpeq_epi8(v, v_lbrack),
+        let lo = _mm256_and_si256(v, v_0f);
+        let hi = _mm256_and_si256(_mm256_srli_epi16(v, 4), v_0f);
+        let cls = _mm256_and_si256(
+            _mm256_shuffle_epi8(lo_lut, lo),
+            _mm256_shuffle_epi8(hi_lut, hi),
         );
-        let close = _mm256_or_si256(
-            _mm256_or_si256(
-                _mm256_cmpeq_epi8(v, v_rbrace),
-                _mm256_cmpeq_epi8(v, v_rparen),
-            ),
-            _mm256_cmpeq_epi8(v, v_rbrack),
-        );
-        let om = _mm256_movemask_epi8(open) as u32;
-        let cm = _mm256_movemask_epi8(close) as u32;
-        if (om | cm) != 0 {
-            let o = om.count_ones() as usize;
-            let c = cm.count_ones() as usize;
+        let no_brk = _mm256_movemask_epi8(_mm256_cmpeq_epi8(cls, zero)) as u32;
+        if no_brk != u32::MAX {
+            let open = _mm256_cmpgt_epi8(_mm256_and_si256(cls, v_03), zero);
+            let close = _mm256_cmpgt_epi8(cls, v_03);
+            let o = (_mm256_movemask_epi8(open) as u32).count_ones() as usize;
+            let c = (_mm256_movemask_epi8(close) as u32).count_ones() as usize;
             if ub + o > MAX_NESTING_DEPTH {
                 return nesting_depth_exceeds_max_scalar(bytes);
             }
@@ -1378,6 +1590,109 @@ mod fast_path_tests {
                     path_starts_with_fast(p, b),
                     p.starts_with(b),
                     "starts_with mismatch for {p:?} vs {b:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn inspect_file_bytes_fast_matches_reference() {
+        let mut cases: Vec<(&str, Vec<u8>)> = vec![
+            ("empty", Vec::new()),
+            ("short_ascii", b"fn main() {}\n".to_vec()),
+            (
+                "non_ascii_prefix",
+                format!("{}café\n{}", "a".repeat(40), "b".repeat(40)).into_bytes(),
+            ),
+            (
+                "non_ascii_after_8k",
+                format!("{}\n日本語\n", "x".repeat(9000)).into_bytes(),
+            ),
+            (
+                "nul_in_prefix",
+                [b"abc".as_slice(), &[0u8], b"def".repeat(20).as_slice()].concat(),
+            ),
+            (
+                "nul_at_8191",
+                [
+                    vec![b'a'; BINARY_SNIFF_BYTES - 1],
+                    vec![0u8],
+                    vec![b'b'; 64],
+                ]
+                .concat(),
+            ),
+            (
+                "nul_at_8192_not_binary",
+                [vec![b'a'; BINARY_SNIFF_BYTES], vec![0u8], vec![b'b'; 64]].concat(),
+            ),
+            (
+                "line_exactly_100kb",
+                [
+                    vec![b'a'; MAX_SAFE_LINE_LENGTH],
+                    vec![b'\n'],
+                    vec![b'b'; 64],
+                ]
+                .concat(),
+            ),
+            (
+                "line_over_100kb",
+                [
+                    vec![b'a'; MAX_SAFE_LINE_LENGTH + 1],
+                    vec![b'\n'],
+                    vec![b'b'; 64],
+                ]
+                .concat(),
+            ),
+            (
+                "line_over_100kb_no_trailing_nl",
+                [
+                    vec![b'a'; 64],
+                    vec![b'\n'],
+                    vec![b'b'; MAX_SAFE_LINE_LENGTH + 1],
+                ]
+                .concat(),
+            ),
+        ];
+
+        // Bracket nesting boundaries across 32-byte SIMD chunks
+        let mut depth_500 = b"x".repeat(31);
+        depth_500.extend(std::iter::repeat_n(b'(', 500));
+        depth_500.extend(std::iter::repeat_n(b')', 500));
+        depth_500.extend(b"y".repeat(40));
+        cases.push(("nesting_500_ok", depth_500));
+
+        let mut depth_501 = b"x".repeat(31);
+        depth_501.extend(std::iter::repeat_n(b'{', 501));
+        depth_501.extend(std::iter::repeat_n(b'}', 501));
+        cases.push(("nesting_501_bad", depth_501));
+
+        let mut unmatched_closes_then_500 = b"))))".repeat(12);
+        unmatched_closes_then_500.extend(std::iter::repeat_n(b'[', 500));
+        unmatched_closes_then_500.extend(std::iter::repeat_n(b']', 500));
+        cases.push(("unmatched_closes_then_500_ok", unmatched_closes_then_500));
+
+        let mut unmatched_closes_then_501 = b"))))".repeat(12);
+        unmatched_closes_then_501.extend(std::iter::repeat_n(b'[', 501));
+        unmatched_closes_then_501.extend(std::iter::repeat_n(b']', 501));
+        cases.push(("unmatched_closes_then_501_bad", unmatched_closes_then_501));
+
+        for (label, data) in cases {
+            let got = inspect_file_bytes_fast(&data);
+            assert_eq!(
+                got.is_ascii,
+                crate::index::lazy_file_store::is_ascii_fast(&data),
+                "is_ascii mismatch for {label}"
+            );
+            assert_eq!(
+                got.has_nul_in_prefix,
+                is_binary_bytes(&data),
+                "has_nul_in_prefix mismatch for {label}"
+            );
+            if let Ok(text) = std::str::from_utf8(&data) {
+                assert_eq!(
+                    got.tree_sitter_safe,
+                    tree_sitter_safety_check(text).is_none(),
+                    "tree_sitter_safe mismatch for {label}"
                 );
             }
         }

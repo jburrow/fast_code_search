@@ -607,6 +607,200 @@ fn shard_of(trigram: &Trigram) -> usize {
     (trigram.as_u32().wrapping_mul(0x9E37_79B9) >> 26) as usize
 }
 
+/// Build a `RoaringBitmap` from an optional strictly-ascending `prefix` of `u32`
+/// doc IDs followed by a strictly-ascending slice of packed `(trigram << 32) | doc_id`
+/// entries where every doc ID in `run` is strictly greater than `prefix`'s last ID.
+///
+/// Constructs the standard Roaring binary representation (`COOKIE_NO_RUN`) in a
+/// reusable thread-local byte buffer and invokes `deserialize_unchecked_from`,
+/// bypassing per-element `Container::push_unchecked` / `ensure_correct_store`
+/// and repeated `Vec<u16>` over-allocations.
+fn bitmap_from_strict_sorted_run_with_prefix(prefix: &[u32], run: &[u64]) -> RoaringBitmap {
+    const COOKIE_NO_RUN: u32 = 12346;
+    thread_local! {
+        static ROARING_BUILD_BUF: std::cell::RefCell<Vec<u8>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let total_n = prefix.len() + run.len();
+    debug_assert!(total_n >= 4);
+    let first_id = if !prefix.is_empty() {
+        prefix[0]
+    } else {
+        run[0] as u32
+    };
+    let last_id = if !run.is_empty() {
+        run[run.len() - 1] as u32
+    } else {
+        prefix[prefix.len() - 1]
+    };
+    let first_hi = (first_id >> 16) as u16;
+    let last_hi = (last_id >> 16) as u16;
+
+    ROARING_BUILD_BUF.with(|cell| {
+        let mut buf = cell.borrow_mut();
+        buf.clear();
+
+        if first_hi == last_hi {
+            // Single-container fast path (covers all repos < 65,536 docs).
+            let card = total_n;
+            if card <= 4096 {
+                let total = 16 + 2 * card;
+                buf.reserve(total);
+                let ptr = buf.as_mut_ptr();
+                // SAFETY: `buf` has capacity >= `total`, all bytes written before `set_len`.
+                unsafe {
+                    (ptr as *mut u32).write_unaligned(COOKIE_NO_RUN.to_le());
+                    (ptr.add(4) as *mut u32).write_unaligned(1u32.to_le());
+                    (ptr.add(8) as *mut u16).write_unaligned(first_hi.to_le());
+                    (ptr.add(10) as *mut u16).write_unaligned(((card - 1) as u16).to_le());
+                    (ptr.add(12) as *mut u32).write_unaligned(16u32.to_le());
+                    let mut dst = ptr.add(16) as *mut u16;
+                    for &id in prefix {
+                        dst.write_unaligned((id as u16).to_le());
+                        dst = dst.add(1);
+                    }
+                    for &p in run {
+                        dst.write_unaligned((p as u16).to_le());
+                        dst = dst.add(1);
+                    }
+                    buf.set_len(total);
+                }
+            } else {
+                let total = 16 + 8192;
+                buf.reserve(total);
+                let mut words = [0u64; 1024];
+                for &id in prefix {
+                    let lo = (id as u16) as usize;
+                    words[lo >> 6] |= 1u64 << (lo & 63);
+                }
+                for &p in run {
+                    let lo = (p as u16) as usize;
+                    words[lo >> 6] |= 1u64 << (lo & 63);
+                }
+                let ptr = buf.as_mut_ptr();
+                // SAFETY: `buf` has capacity >= `total`.
+                unsafe {
+                    (ptr as *mut u32).write_unaligned(COOKIE_NO_RUN.to_le());
+                    (ptr.add(4) as *mut u32).write_unaligned(1u32.to_le());
+                    (ptr.add(8) as *mut u16).write_unaligned(first_hi.to_le());
+                    (ptr.add(10) as *mut u16).write_unaligned(((card - 1) as u16).to_le());
+                    (ptr.add(12) as *mut u32).write_unaligned(16u32.to_le());
+                    #[cfg(target_endian = "little")]
+                    std::ptr::copy_nonoverlapping(words.as_ptr().cast::<u8>(), ptr.add(16), 8192);
+                    #[cfg(not(target_endian = "little"))]
+                    {
+                        let mut dst = ptr.add(16) as *mut u64;
+                        for w in words {
+                            dst.write_unaligned(w.to_le());
+                            dst = dst.add(1);
+                        }
+                    }
+                    buf.set_len(total);
+                }
+            }
+            let bm = RoaringBitmap::deserialize_unchecked_from(&buf[..])
+                .expect("valid single-container roaring buffer");
+            if buf.capacity() > 65_536 {
+                buf.clear();
+                buf.shrink_to(65_536);
+            }
+            return bm;
+        }
+
+        // Multi-container path (> 65,536 docs): collect all IDs by container key.
+        let id_at = |idx: usize| -> u32 {
+            if idx < prefix.len() {
+                prefix[idx]
+            } else {
+                run[idx - prefix.len()] as u32
+            }
+        };
+        let mut ranges: Vec<(u16, usize, usize)> = Vec::new();
+        let mut i = 0usize;
+        while i < total_n {
+            let hi = (id_at(i) >> 16) as u16;
+            let start = i;
+            i += 1;
+            while i < total_n && ((id_at(i) >> 16) as u16) == hi {
+                i += 1;
+            }
+            ranges.push((hi, start, i));
+        }
+        let c = ranges.len();
+        let header_len = 8 + 8 * c;
+        let body_len: usize = ranges
+            .iter()
+            .map(|&(_, s, e)| {
+                let card = e - s;
+                if card > 4096 {
+                    8192
+                } else {
+                    2 * card
+                }
+            })
+            .sum();
+        buf.reserve(header_len + body_len);
+        buf.extend_from_slice(&COOKIE_NO_RUN.to_le_bytes());
+        buf.extend_from_slice(&(c as u32).to_le_bytes());
+        for &(hi, s, e) in &ranges {
+            buf.extend_from_slice(&hi.to_le_bytes());
+            buf.extend_from_slice(&((e - s - 1) as u16).to_le_bytes());
+        }
+        let mut off = header_len as u32;
+        for &(_, s, e) in &ranges {
+            buf.extend_from_slice(&off.to_le_bytes());
+            let card = e - s;
+            off += if card > 4096 { 8192 } else { (2 * card) as u32 };
+        }
+        for &(_, s, e) in &ranges {
+            let card = e - s;
+            if card <= 4096 {
+                let cur = buf.len();
+                let ptr = unsafe { buf.as_mut_ptr().add(cur) as *mut u16 };
+                for j in 0..card {
+                    unsafe {
+                        ptr.add(j).write_unaligned((id_at(s + j) as u16).to_le());
+                    }
+                }
+                unsafe {
+                    buf.set_len(cur + 2 * card);
+                }
+            } else {
+                let mut words = [0u64; 1024];
+                for j in s..e {
+                    let lo = (id_at(j) as u16) as usize;
+                    words[lo >> 6] |= 1u64 << (lo & 63);
+                }
+                let cur = buf.len();
+                unsafe {
+                    #[cfg(target_endian = "little")]
+                    std::ptr::copy_nonoverlapping(
+                        words.as_ptr().cast::<u8>(),
+                        buf.as_mut_ptr().add(cur),
+                        8192,
+                    );
+                    #[cfg(not(target_endian = "little"))]
+                    {
+                        let mut dst = buf.as_mut_ptr().add(cur) as *mut u64;
+                        for w in words {
+                            dst.write_unaligned(w.to_le());
+                            dst = dst.add(1);
+                        }
+                    }
+                    buf.set_len(cur + 8192);
+                }
+            }
+        }
+        let bm = RoaringBitmap::deserialize_unchecked_from(&buf[..])
+            .expect("valid multi-container roaring buffer");
+        if buf.capacity() > 65_536 {
+            buf.clear();
+            buf.shrink_to(65_536);
+        }
+        bm
+    })
+}
+
 /// Compact posting list stored in heap shards.
 ///
 /// Over half of all trigrams in a codebase (and virtually every trigram touched
@@ -660,7 +854,7 @@ impl PostingEntry {
     }
 
     #[inline]
-    fn from_sorted_run(run: &[u64]) -> Self {
+    fn from_sorted_run_ex(run: &[u64], strictly_ascending: bool) -> Self {
         match run.len() {
             0 => Self::default(),
             1 => Self::from_one(run[0] as u32),
@@ -699,15 +893,26 @@ impl PostingEntry {
                 }
             }
             _ => {
-                let bm = RoaringBitmap::from_sorted_iter(run.iter().map(|&p| p as u32))
-                    .unwrap_or_else(|_| {
-                        let mut bm = RoaringBitmap::new();
-                        bm.extend(run.iter().map(|&p| p as u32));
-                        bm
-                    });
-                Self::from_bitmap(bm)
+                let strict =
+                    strictly_ascending || run.windows(2).all(|w| (w[0] as u32) < (w[1] as u32));
+                if strict {
+                    Self::Bitmap(Box::new(bitmap_from_strict_sorted_run_with_prefix(
+                        &[],
+                        run,
+                    )))
+                } else {
+                    let mut bm = RoaringBitmap::new();
+                    bm.extend(run.iter().map(|&p| p as u32));
+                    Self::from_bitmap(bm)
+                }
             }
         }
+    }
+
+    #[cfg(test)]
+    #[inline]
+    fn from_sorted_run(run: &[u64]) -> Self {
+        Self::from_sorted_run_ex(run, false)
     }
 
     #[inline]
@@ -772,7 +977,7 @@ impl PostingEntry {
     }
 
     #[inline]
-    fn append_run(&mut self, run: &[u64]) {
+    fn append_run_ex(&mut self, run: &[u64], strictly_ascending: bool) {
         match self {
             Self::Inline { len, .. } if (*len as usize) + run.len() <= 3 => {
                 for &p in run {
@@ -781,6 +986,13 @@ impl PostingEntry {
             }
             Self::Inline { ids, len } => {
                 let n = *len as usize;
+                if strictly_ascending && !run.is_empty() && (n == 0 || ids[n - 1] < run[0] as u32) {
+                    *self = Self::Bitmap(Box::new(bitmap_from_strict_sorted_run_with_prefix(
+                        &ids[..n],
+                        run,
+                    )));
+                    return;
+                }
                 let mut bm = RoaringBitmap::new();
                 for &existing in &ids[..n] {
                     TrigramIndex::insert_id(&mut bm, existing);
@@ -1366,10 +1578,10 @@ impl TrigramIndex {
                         let run = &buf[start..i];
                         match map.entry(t) {
                             std::collections::hash_map::Entry::Vacant(e) => {
-                                e.insert(PostingEntry::from_sorted_run(run));
+                                e.insert(PostingEntry::from_sorted_run_ex(run, docs_ascending));
                             }
                             std::collections::hash_map::Entry::Occupied(mut e) => {
-                                e.get_mut().append_run(run);
+                                e.get_mut().append_run_ex(run, docs_ascending);
                             }
                         }
                     }
@@ -1834,10 +2046,23 @@ impl TrigramIndex {
         &self,
         save: impl FnOnce(Vec<(Trigram, Posting<'_>)>) -> R,
     ) -> R {
+        self.with_postings_to_save_with_region(|postings, _| save(postings))
+    }
+
+    /// Like [`Self::with_postings_to_save`], also passing the backing mapped
+    /// bitmaps region (when a mapped base exists) so the writer can coalesce
+    /// adjacent unchanged `Posting::Bytes` runs without copying.
+    pub fn with_postings_to_save_with_region<R>(
+        &self,
+        save: impl FnOnce(Vec<(Trigram, Posting<'_>)>, Option<&[u8]>) -> R,
+    ) -> R {
         use rayon::prelude::*;
         let heap = self.shards.par_iter().flat_map(|m| m.par_iter());
         let Some(base) = self.base() else {
-            return save(heap.map(|(t, docs)| (*t, docs.to_posting())).collect());
+            return save(
+                heap.map(|(t, docs)| (*t, docs.to_posting())).collect(),
+                None,
+            );
         };
         // Pre-group small void sets by high 16-bit container key so unchanged
         // mapped lists can be verified disjoint directly in the mmap without
@@ -1857,20 +2082,54 @@ impl TrigramIndex {
             } else {
                 None
             };
+        let total_heap: usize = self.shards.iter().map(FxHashMap::len).sum();
+        // When only a small delta sits on the heap (the normal incremental save
+        // case: hundreds of heap trigrams vs 350k+ mapped entries), a 4 KB
+        // L1-resident bitset filters out >98% of mapped entries in 2
+        // instructions instead of probing `FxHashMap` 350k times.
+        let heap_bloom: Option<Box<[u64; 512]>> = if total_heap > 0 && total_heap <= 8192 {
+            let mut bloom = Box::new([0u64; 512]);
+            for m in self.shards.iter() {
+                for t in m.keys() {
+                    let h = t.as_u32().wrapping_mul(0x9E37_79B9);
+                    let bit = (h >> 17) as usize; // 15 bits -> 0..32768
+                    bloom[bit >> 6] |= 1u64 << (bit & 63);
+                }
+            }
+            Some(bloom)
+        } else {
+            None
+        };
+        let bloom_ref = heap_bloom.as_deref();
+        let region = base.postings.region_bytes();
         let mapped = base.postings.entries().par_iter().map(|e| {
-            let heap = self.shards[shard_of(&e.trigram)].get(&e.trigram);
+            let heap = if total_heap == 0 {
+                None
+            } else if let Some(bloom) = bloom_ref {
+                let h = e.trigram.as_u32().wrapping_mul(0x9E37_79B9);
+                let bit = (h >> 17) as usize;
+                if (bloom[bit >> 6] & (1u64 << (bit & 63))) == 0 {
+                    None
+                } else {
+                    self.shards[shard_of(&e.trigram)].get(&e.trigram)
+                }
+            } else {
+                self.shards[shard_of(&e.trigram)].get(&e.trigram)
+            };
+            let entry_bytes = &region[e.offset as usize..e.offset as usize + e.len as usize];
             let unchanged = match heap {
                 None => {
                     base.void.is_empty()
                         || void_groups.as_deref().is_some_and(|g| {
-                            base.postings.list_is_disjoint_grouped(e, g) == Some(true)
+                            super::persistence::serialized_is_disjoint_grouped(entry_bytes, g)
+                                == Some(true)
                         })
                 }
                 Some(PostingEntry::Inline { ids, len }) => {
                     let vg = void_groups.as_deref().unwrap_or(&[]);
                     (base.void.is_empty() || void_groups.is_some())
-                        && base.postings.list_unchanged_after_update_ids(
-                            e,
+                        && super::persistence::serialized_unchanged_after_update_ids(
+                            entry_bytes,
                             vg,
                             &ids[..*len as usize],
                         ) == Some(true)
@@ -1878,11 +2137,12 @@ impl TrigramIndex {
                 Some(PostingEntry::Bitmap(h)) => {
                     let vg = void_groups.as_deref().unwrap_or(&[]);
                     (base.void.is_empty() || void_groups.is_some())
-                        && base.postings.list_unchanged_after_update(e, vg, h) == Some(true)
+                        && super::persistence::serialized_unchanged_after_update(entry_bytes, vg, h)
+                            == Some(true)
                 }
             };
             let posting = if unchanged {
-                Posting::Bytes(base.postings.bitmap_bytes(e))
+                Posting::Bytes(entry_bytes)
             } else {
                 // One `is_disjoint` against the void costs less than looking
                 // each void id up in the list, even for a handful of ids: a
@@ -1890,7 +2150,7 @@ impl TrigramIndex {
                 // updates on tokio + Django (callgrind, 2026-12-09).
                 let mut raw = base.postings.decode(e);
                 if heap.is_none() && raw.is_disjoint(&base.void) {
-                    Posting::Bytes(base.postings.bitmap_bytes(e))
+                    Posting::Bytes(entry_bytes)
                 } else {
                     raw -= &base.void;
                     if let Some(heap) = heap {
@@ -1901,13 +2161,17 @@ impl TrigramIndex {
             };
             (e.trigram, posting)
         });
-        let postings = mapped
-            .chain(
-                heap.filter(|(t, _)| base.postings.find(**t).is_none())
-                    .map(|(t, docs)| (*t, docs.to_posting())),
-            )
-            .collect();
-        save(postings)
+        let postings = if total_heap == 0 {
+            mapped.collect()
+        } else {
+            mapped
+                .chain(
+                    heap.filter(|(t, _)| base.postings.find(**t).is_none())
+                        .map(|(t, docs)| (*t, docs.to_posting())),
+                )
+                .collect()
+        };
+        save(postings, Some(region))
     }
 
     /// Whether `trigram`'s posting list names `doc_id`.
@@ -2321,6 +2585,128 @@ mod tests {
             fast.sort_unstable_by_key(|t| t.0);
             slow.sort_unstable_by_key(|t| t.0);
             assert_eq!(fast, slow, "trigram parity mismatch at len={len}");
+        }
+    }
+
+    #[test]
+    fn test_bitmap_from_strict_sorted_run_parity() {
+        let trig = Trigram(*b"abc").as_u32() as u64;
+        let pack =
+            |ids: &[u32]| -> Vec<u64> { ids.iter().map(|&id| (trig << 32) | id as u64).collect() };
+
+        // Array containers (4, 100, exact 4096 boundary)
+        let small: Vec<u32> = vec![0, 5, 19, 42];
+        let medium: Vec<u32> = (0..100u32).map(|i| i * 3 + 1).collect();
+        let exact_4096: Vec<u32> = (0..4096u32).map(|i| i * 2).collect();
+        // Bitmap container (> 4096 in one container)
+        let dense_4097: Vec<u32> = (0..4097u32).map(|i| i * 2).collect();
+        let dense_10k: Vec<u32> = (0..10_000u32).map(|i| i * 3).collect();
+        // Multi-container mix: array + bitmap + array across high keys 0, 1, 2
+        let mut multi: Vec<u32> = vec![1, 7, 13, 29];
+        multi.extend((0..5000u32).map(|i| 65_536 + i * 2));
+        multi.extend([131_072 + 4, 131_072 + 99, 131_072 + 500, 131_072 + 999]);
+
+        for (name, ids) in [
+            ("small_4", small),
+            ("medium_100", medium),
+            ("exact_4096", exact_4096),
+            ("dense_4097", dense_4097),
+            ("dense_10k", dense_10k),
+            ("multi_container", multi),
+        ] {
+            let run = pack(&ids);
+            let got = bitmap_from_strict_sorted_run_with_prefix(&[], &run);
+            let expected: RoaringBitmap = ids.iter().copied().collect();
+            assert_eq!(got, expected, "bitmap mismatch for {name}");
+
+            // Also test Inline->Bitmap promotion with 2-element prefix.
+            let prefix = &ids[..2];
+            let tail = pack(&ids[2..]);
+            let got_prefixed = bitmap_from_strict_sorted_run_with_prefix(prefix, &tail);
+            assert_eq!(
+                got_prefixed, expected,
+                "prefixed bitmap mismatch for {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_with_postings_to_save_bloom_and_mapped_parity() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path1 = dir.path().join("idx1.bin");
+        let path2 = dir.path().join("idx2.bin");
+
+        let mut live = TrigramIndex::new();
+        let mut reference = TrigramIndex::new();
+        let batch: Vec<(u32, Vec<Trigram>)> = (0..64u32)
+            .map(|id| {
+                let s = format!(
+                    "pub fn alpha_{id}() {{ shared_token_xyz; group_{}; }}",
+                    id % 8
+                );
+                reference.add_document(id, &s.to_lowercase());
+                (id, extract_unique_trigrams_lowercase_pair("", &s, true))
+            })
+            .collect();
+        live.add_documents(&batch);
+        live.finalize();
+
+        let meta = crate::index::PersistedIndex::new(
+            "fp".to_string(),
+            vec![],
+            vec![],
+            crate::symbols::PersistedSymbols::default(),
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        )
+        .unwrap();
+
+        let mapped = live
+            .with_postings_to_save_with_region(|postings, region| {
+                meta.save_and_map_postings(&path1, postings, region)
+            })
+            .unwrap();
+        if let Some(mapped) = mapped {
+            live.rebase(mapped, 64);
+        }
+
+        // Incremental mutation on top of mapped base: remove 1 doc, update 1 doc, add 1 new doc.
+        live.remove_document(5);
+        reference.remove_document(5);
+        live.remove_document(10);
+        reference.remove_document(10);
+        live.add_document(
+            10,
+            "pub fn alpha_10() { shared_token_xyz; brand_new_delta; }",
+        );
+        reference.add_document(
+            10,
+            "pub fn alpha_10() { shared_token_xyz; brand_new_delta; }",
+        );
+        live.add_document(64, "fn added_after_rebase() { brand_new_delta; }");
+        reference.add_document(64, "fn added_after_rebase() { brand_new_delta; }");
+
+        // Save again (exercises Bloom filter + coalesced mapped bytes + new heap tail).
+        let mapped2 = live
+            .with_postings_to_save_with_region(|postings, region| {
+                meta.save_and_map_postings(&path2, postings, region)
+            })
+            .unwrap();
+        if let Some(mapped2) = mapped2 {
+            live.rebase(mapped2, 65);
+        }
+
+        for q in [
+            "shared_token_xyz",
+            "alpha_5",
+            "alpha_10",
+            "brand_new_delta",
+            "added_after_rebase",
+            "group_2",
+        ] {
+            assert_eq!(live.search(q), reference.search(q), "mismatch for {q:?}");
         }
     }
 }

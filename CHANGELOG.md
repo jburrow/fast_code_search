@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Performance
+
+- **Faster index build, save, load, and broad search queries (100% v16 on-disk compatible):**
+  - **Indexing:** Direct Roaring `COOKIE_NO_RUN` bitmap construction (`bitmap_from_strict_sorted_run_with_prefix` via `deserialize_unchecked_from`) for strictly-ascending batch runs and inline-to-bitmap promotions in `TrigramIndex`, fused single-pass AVX2+POPCNT raw file byte inspection (`inspect_file_bytes_fast`), zero-allocation `FileMetadata::compute_resolved`, and per-directory Python resolution caching (`PyResolveWorkerCache`).
+  - **Persistence (`index_save` / `index_load`):** Coalesced zero-copy writes of adjacent mapped `Posting::Bytes` runs straight to `CrcWriter`, `save_and_map_postings` (eliminating duplicate postings vector collection), 4 KB L1 Bloom filter + O(N) unsorted-tail merge on incremental saves, single-container `COOKIE_RUN` fast paths for disjoint/unchanged checks, zero-renumber identity fast path in `SymbolStore::to_persisted`, stack-buffered v16 metadata reads/writes, Unix byte-buffer ignore-stamp probing (`IgnorePathBuf`), and per-directory `UnchangedIgnoreDirs` caching during index load.
+  - **Search:** `Copy` `RawMatch` with per-file contiguous `DocHits` text arena and deferred character-column calculation, O(N) `select_nth_unstable_by` partial sort with lazy display-path tie-breaking in `sort_and_page`, early `top.floor()` upper-bound pruning in regex search, and anchor-only 128-byte AVX2 suffix-chain scanning with cheap 3-position scalar pre-filtering.
+
 ## [0.26.1] - 2026-12-16
 
 The first published release with the 0.26.0 changes below. 0.26.0 was

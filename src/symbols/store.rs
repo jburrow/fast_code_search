@@ -479,10 +479,38 @@ impl SymbolStore {
     /// The symbols of the files in `slots` (a file id, or `None` for an
     /// empty position), for saving. Only names those files use are kept.
     pub fn to_persisted(&self, slots: &[Option<u32>]) -> PersistedSymbols {
+        let total_syms: usize = slots
+            .iter()
+            .map(|slot| slot.map_or(0, |id| self.of(id).symbols.len()))
+            .sum();
+
+        // Fast path: every file is saved at its own slot in order and no
+        // interned names are dead, so every name id is live and already
+        // dense — skip the per-symbol renumbering table and name copying.
+        if self.names.dead == 0
+            && slots.len() == self.files.len()
+            && slots.iter().enumerate().all(|(i, s)| *s == Some(i as u32))
+        {
+            let mut file_ranges = Vec::with_capacity(slots.len() + 1);
+            let mut symbols = Vec::with_capacity(total_syms);
+            file_ranges.push(0);
+            for syms in &self.files {
+                symbols.extend_from_slice(syms);
+                file_ranges.push(clamp(symbols.len()));
+            }
+            return PersistedSymbols {
+                names: self.names.text.clone(),
+                name_starts: self.names.starts.clone(),
+                file_ranges,
+                symbols,
+            };
+        }
+
         const UNSET: u32 = u32::MAX;
         let mut new_id = vec![UNSET; self.names.starts.len()];
         let mut out = PersistedSymbols::default();
         out.file_ranges.reserve(slots.len() + 1);
+        out.symbols.reserve(total_syms);
         out.file_ranges.push(0);
         for slot in slots {
             for s in slot.map_or(&[][..], |id| self.of(id).symbols) {
@@ -616,11 +644,37 @@ impl PersistedSymbols {
     /// Whether every offset and number is in range, so that reading the
     /// symbols cannot panic.
     pub fn validate(&self) -> bool {
-        let starts_ok = self.name_starts.first().is_none_or(|&s| s == 0)
-            && self.name_starts.windows(2).all(|w| w[0] <= w[1])
-            && self.name_starts.iter().all(|&s| {
-                (s as usize) <= self.names.len() && self.names.is_char_boundary(s as usize)
-            });
+        let names_len = self.names.len();
+        let names_is_ascii = crate::index::lazy_file_store::is_ascii_fast(self.names.as_bytes());
+        let starts_ok = if let Some((&first, rest)) = self.name_starts.split_first() {
+            let mut ok = first == 0 && (first as usize) <= names_len;
+            let mut prev = first;
+            if ok {
+                if names_is_ascii {
+                    for &s in rest {
+                        if s < prev || (s as usize) > names_len {
+                            ok = false;
+                            break;
+                        }
+                        prev = s;
+                    }
+                } else {
+                    for &s in rest {
+                        if s < prev
+                            || (s as usize) > names_len
+                            || !self.names.is_char_boundary(s as usize)
+                        {
+                            ok = false;
+                            break;
+                        }
+                        prev = s;
+                    }
+                }
+            }
+            ok
+        } else {
+            true
+        };
         let ranges_ok = self.file_ranges.first().is_none_or(|&r| r == 0)
             && self.file_ranges.windows(2).all(|w| w[0] <= w[1])
             && self

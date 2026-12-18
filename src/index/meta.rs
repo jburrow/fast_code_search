@@ -110,10 +110,24 @@ impl<W: Write> Out<W> {
     fn pod<T: Pod>(&mut self, v: &[T]) -> io::Result<()> {
         self.blob(&to_le_bytes(v))
     }
-    /// A column of `u64`s as one block of `8 * n` bytes.
+    /// A column of `u64`s as one block of `8 * n` bytes, batched through a
+    /// stack buffer to avoid a `write_all` call per element.
     fn u64s(&mut self, v: impl ExactSizeIterator<Item = u64>) -> io::Result<()> {
         self.len(v.len() * 8)?;
-        v.into_iter().try_for_each(|x| self.u64(x))
+        let mut buf = [0u8; 2048];
+        let mut used = 0usize;
+        for x in v {
+            buf[used..used + 8].copy_from_slice(&x.to_le_bytes());
+            used += 8;
+            if used == buf.len() {
+                self.bytes(&buf)?;
+                used = 0;
+            }
+        }
+        if used > 0 {
+            self.bytes(&buf[..used])?;
+        }
+        Ok(())
     }
     fn section(
         &mut self,
@@ -147,8 +161,22 @@ pub(crate) fn write<W: Write>(idx: &PersistedIndex, w: W) -> io::Result<u64> {
         o.pod(&s.symbols)
     })?;
     out.section(&mut toc, EDGES, |o| {
-        let flat: Vec<[u32; 2]> = idx.dependency_edges.iter().map(|&(a, b)| [a, b]).collect();
-        o.pod(&flat)
+        o.len(idx.dependency_edges.len() * 8)?;
+        let mut buf = [0u8; 2048];
+        let mut used = 0usize;
+        for &(a, b) in &idx.dependency_edges {
+            buf[used..used + 4].copy_from_slice(&a.to_le_bytes());
+            buf[used + 4..used + 8].copy_from_slice(&b.to_le_bytes());
+            used += 8;
+            if used == buf.len() {
+                o.bytes(&buf)?;
+                used = 0;
+            }
+        }
+        if used > 0 {
+            o.bytes(&buf[..used])?;
+        }
+        Ok(())
     })?;
     out.section(&mut toc, PENDING_IMPORTS, |o| {
         o.len(idx.pending_imports.len())?;
@@ -363,12 +391,26 @@ impl<'a> In<'a> {
     fn string(&mut self) -> Result<String> {
         let at = self.pos;
         let b = self.blob()?;
-        String::from_utf8(b.to_vec())
-            .map_err(|_| self.err(format!("text at offset {at} is not UTF-8")))
+        let ascii = if b.len() < 32 {
+            b.is_ascii()
+        } else {
+            crate::index::lazy_file_store::is_ascii_fast(b)
+        };
+        if ascii {
+            // SAFETY: checked every byte is `< 0x80`.
+            return Ok(unsafe { String::from_utf8_unchecked(b.to_vec()) });
+        }
+        let s = std::str::from_utf8(b)
+            .map_err(|_| self.err(format!("text at offset {at} is not UTF-8")))?;
+        Ok(s.to_owned())
     }
     fn strings(&mut self) -> Result<Vec<String>> {
         let n = self.count(8)?;
-        (0..n).map(|_| self.string()).collect()
+        let mut out = Vec::with_capacity(n);
+        for _ in 0..n {
+            out.push(self.string()?);
+        }
+        Ok(out)
     }
     fn path(&mut self) -> Result<PathBuf> {
         self.blob().map(path_from_bytes)
@@ -384,8 +426,20 @@ impl<'a> In<'a> {
             ))
         })
     }
-    /// A column of exactly `n` `u64`s.
-    fn u64s(&mut self, n: usize) -> Result<Vec<u64>> {
+    /// A column of exactly `n` little-endian `u32`s, borrowed directly from the buffer.
+    fn u32_chunks(&mut self, n: usize, label: &str) -> Result<&'a [[u8; 4]]> {
+        let at = self.pos;
+        let b = self.blob()?;
+        if b.len() != n.saturating_mul(4) {
+            return Err(self.err(format!(
+                "{label} at offset {at} is {} bytes, expected {n} values",
+                b.len()
+            )));
+        }
+        Ok(b.as_chunks::<4>().0)
+    }
+    /// A column of exactly `n` little-endian `u64`s, borrowed directly from the buffer.
+    fn u64_chunks(&mut self, n: usize) -> Result<&'a [[u8; 8]]> {
         let at = self.pos;
         let b = self.blob()?;
         if b.len() != n.saturating_mul(8) {
@@ -394,11 +448,7 @@ impl<'a> In<'a> {
                 b.len()
             )));
         }
-        Ok(b.as_chunks::<8>()
-            .0
-            .iter()
-            .map(|c| u64::from_le_bytes(*c))
-            .collect())
+        Ok(b.as_chunks::<8>().0)
     }
     fn finish(self) -> Result<()> {
         if self.left() != 0 {
@@ -575,26 +625,26 @@ fn read_files(r: &mut In<'_>) -> Result<Vec<PersistedFileMetadata>> {
     // Each file costs at least 4 (length) + 8 (mtime) + 8 (size) + 4
     // (root) bytes.
     let n = r.count(24)?;
-    let lens: Vec<u32> = r.pod()?;
-    if lens.len() != n {
-        return Err(r.err(format!("{} path lengths for {n} files", lens.len())));
-    }
+    let lens = r.u32_chunks(n, "path lengths")?;
     let paths = r.blob()?;
-    if lens.iter().map(|&l| l as u64).sum::<u64>() != paths.len() as u64 {
+    if lens
+        .iter()
+        .map(|c| u32::from_le_bytes(*c) as u64)
+        .sum::<u64>()
+        != paths.len() as u64
+    {
         return Err(r.err("path lengths do not add up to the path bytes"));
     }
-    let mtimes = r.u64s(n)?;
-    let sizes = r.u64s(n)?;
+    let mtimes = r.u64_chunks(n)?;
+    let sizes = r.u64_chunks(n)?;
     let roots = r.strings()?;
-    let root_of: Vec<u32> = r.pod()?;
-    if root_of.len() != n {
-        return Err(r.err(format!("{} roots for {n} files", root_of.len())));
-    }
+    let root_of = r.u32_chunks(n, "roots")?;
     let mut files = Vec::with_capacity(n);
     let mut at = 0usize;
     for i in 0..n {
-        let end = at + lens[i] as usize;
-        let source_base_path = match root_of[i] {
+        let len = u32::from_le_bytes(lens[i]) as usize;
+        let end = at + len;
+        let source_base_path = match u32::from_le_bytes(root_of[i]) {
             NO_ROOT => None,
             k => Some(
                 roots
@@ -605,8 +655,8 @@ fn read_files(r: &mut In<'_>) -> Result<Vec<PersistedFileMetadata>> {
         };
         files.push(PersistedFileMetadata {
             path: path_from_bytes(&paths[at..end]),
-            mtime: mtimes[i],
-            size: sizes[i],
+            mtime: u64::from_le_bytes(mtimes[i]),
+            size: u64::from_le_bytes(sizes[i]),
             source_base_path,
         });
         at = end;

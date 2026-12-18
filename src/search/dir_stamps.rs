@@ -66,15 +66,104 @@ fn mtime_ns(meta: &std::fs::Metadata) -> u64 {
 /// Fingerprint of `dir`'s ignore files (which exist, their times and
 /// sizes), and the newest of their times.
 fn ignore_stamp(dir: &Path) -> (u64, u64) {
+    let mut buf = IgnorePathBuf::new();
+    ignore_stamp_with_buf(dir, &mut buf)
+}
+
+#[cfg(unix)]
+type IgnorePathBuf = Vec<u8>;
+#[cfg(not(unix))]
+type IgnorePathBuf = PathBuf;
+
+/// Same as [`ignore_stamp`], reusing a caller-owned buffer across calls.
+/// On Unix this manipulates raw bytes + `truncate(base_len)` instead of
+/// `PathBuf::pop()` (which walks `Path::components()` on every call).
+#[cfg(unix)]
+fn ignore_stamp_with_buf(dir: &Path, buf: &mut Vec<u8>) -> (u64, u64) {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
     let mut hasher = rustc_hash::FxHasher::default();
-    let mut newest = 0;
-    for (k, name) in STAMPED.iter().enumerate() {
-        if let Ok(meta) = std::fs::metadata(dir.join(name)) {
+    let mut newest = 0u64;
+    let dir_bytes = dir.as_os_str().as_bytes();
+    buf.clear();
+    buf.reserve(dir_bytes.len() + 20);
+    buf.extend_from_slice(dir_bytes);
+    if !buf.is_empty() && !buf.ends_with(b"/") {
+        buf.push(b'/');
+    }
+    let base_len = buf.len();
+
+    // Check the three directory-local ignore files (indices 0, 1, 2).
+    for (k, name) in STAMPED[..3].iter().enumerate() {
+        buf.extend_from_slice(name.as_bytes());
+        if let Ok(meta) = std::fs::metadata(Path::new(OsStr::from_bytes(buf))) {
             let t = mtime_ns(&meta);
             newest = newest.max(t);
             (k, t, meta.len()).hash(&mut hasher);
         }
+        buf.truncate(base_len);
     }
+
+    // Check `.git` (index 4) before `.git/info/exclude` (index 3): if `.git`
+    // does not exist (true for >99% of subdirectories), `.git/info/exclude`
+    // cannot exist either, saving one `stat` syscall per directory while
+    // hashing indices 3 and 4 in their original order so stamps stay identical.
+    buf.extend_from_slice(STAMPED[4].as_bytes());
+    let git_meta = std::fs::metadata(Path::new(OsStr::from_bytes(buf))).ok();
+    buf.truncate(base_len);
+    if let Some(git_meta) = git_meta {
+        buf.extend_from_slice(STAMPED[3].as_bytes());
+        if let Ok(excl_meta) = std::fs::metadata(Path::new(OsStr::from_bytes(buf))) {
+            let t = mtime_ns(&excl_meta);
+            newest = newest.max(t);
+            (3usize, t, excl_meta.len()).hash(&mut hasher);
+        }
+        buf.truncate(base_len);
+
+        let t = mtime_ns(&git_meta);
+        newest = newest.max(t);
+        (4usize, t, git_meta.len()).hash(&mut hasher);
+    }
+
+    (hasher.finish(), newest)
+}
+
+#[cfg(not(unix))]
+fn ignore_stamp_with_buf(dir: &Path, buf: &mut PathBuf) -> (u64, u64) {
+    let mut hasher = rustc_hash::FxHasher::default();
+    let mut newest = 0u64;
+    buf.clear();
+    buf.push(dir);
+
+    for (k, name) in STAMPED[..3].iter().enumerate() {
+        buf.push(name);
+        if let Ok(meta) = std::fs::metadata(&buf) {
+            let t = mtime_ns(&meta);
+            newest = newest.max(t);
+            (k, t, meta.len()).hash(&mut hasher);
+        }
+        buf.pop();
+    }
+
+    buf.push(STAMPED[4]);
+    let git_meta = std::fs::metadata(&buf).ok();
+    buf.pop();
+    if let Some(git_meta) = git_meta {
+        buf.push(STAMPED[3]);
+        if let Ok(excl_meta) = std::fs::metadata(&buf) {
+            let t = mtime_ns(&excl_meta);
+            newest = newest.max(t);
+            (3usize, t, excl_meta.len()).hash(&mut hasher);
+        }
+        buf.pop();
+        buf.pop();
+        buf.pop();
+
+        let t = mtime_ns(&git_meta);
+        newest = newest.max(t);
+        (4usize, t, git_meta.len()).hash(&mut hasher);
+    }
+
     (hasher.finish(), newest)
 }
 
@@ -222,21 +311,24 @@ pub(crate) fn plan_restart(
     let states: Vec<State> = saved
         .dirs
         .par_iter()
-        .map(|d| match std::fs::symlink_metadata(&d.path) {
-            Ok(meta) if meta.is_dir() => {
-                if ignore_stamp(&d.path).0 != d.ignores {
-                    State::Ignores
-                } else if d.mtime_ns == 0
-                    || mtime_ns(&meta) != d.mtime_ns
-                    || indexed.get(&d.path).copied().unwrap_or(0) != d.files
-                {
-                    State::Changed
-                } else {
-                    State::Same
+        .map_init(
+            IgnorePathBuf::new,
+            |buf, d| match std::fs::symlink_metadata(&d.path) {
+                Ok(meta) if meta.is_dir() => {
+                    if ignore_stamp_with_buf(&d.path, buf).0 != d.ignores {
+                        State::Ignores
+                    } else if d.mtime_ns == 0
+                        || mtime_ns(&meta) != d.mtime_ns
+                        || indexed.get(&d.path).copied().unwrap_or(0) != d.files
+                    {
+                        State::Changed
+                    } else {
+                        State::Same
+                    }
                 }
-            }
-            _ => State::Gone,
-        })
+                _ => State::Gone,
+            },
+        )
         .collect();
 
     let mut subtrees: Vec<PathBuf> = saved
@@ -280,6 +372,55 @@ pub(crate) fn plan_restart(
     Some(plan)
 }
 
+/// Set of folders whose ignore rules are unchanged since the last complete
+/// walk, keyed by [`crate::utils::FastPathBuf`] so lookups hash raw path
+/// bytes on clean Unix paths instead of walking `Path::components()`.
+pub(crate) struct UnchangedIgnoreDirs {
+    dirs: FxHashSet<crate::utils::FastPathBuf>,
+}
+
+impl UnchangedIgnoreDirs {
+    #[inline]
+    pub(crate) fn contains(&self, dir: &Path) -> bool {
+        self.dirs.contains(crate::utils::FastPath::new(dir))
+    }
+}
+
+/// Faster [`unchanged_ignore_dirs`] returning a [`FastPathBuf`]-keyed set so
+/// neither set construction nor per-file membership tests walk
+/// `Path::components()`.
+pub(crate) fn unchanged_ignore_dirs_fast(
+    saved: &DirStamps,
+    roots: &[PathBuf],
+) -> Option<UnchangedIgnoreDirs> {
+    if saved.global != global_stamp() {
+        return None;
+    }
+    let same: Vec<bool> = saved
+        .dirs
+        .par_iter()
+        .map_init(IgnorePathBuf::new, |buf, d| {
+            ignore_stamp_with_buf(&d.path, buf).0 == d.ignores
+        })
+        .collect();
+    // Stamps are sorted by path, so a folder comes before those below it.
+    let mut clean: FxHashSet<crate::utils::FastPathBuf> =
+        FxHashSet::with_capacity_and_hasher(saved.dirs.len(), Default::default());
+    for (d, same) in saved.dirs.iter().zip(same) {
+        if !same {
+            continue;
+        }
+        let is_root = roots.iter().any(|r| r == &d.path);
+        if is_root
+            || crate::utils::parent_fast(&d.path)
+                .is_some_and(|p| clean.contains(crate::utils::FastPath::new(p)))
+        {
+            clean.insert(crate::utils::FastPathBuf(d.path.clone()));
+        }
+    }
+    Some(UnchangedIgnoreDirs { dirs: clean })
+}
+
 /// Folders whose ignore rules are what they were at the last complete
 /// walk: the folder's own ignore files and those of every folder above it,
 /// up to its root, are unchanged, and so is the global excludes file.
@@ -288,30 +429,12 @@ pub(crate) fn plan_restart(
 /// also requires the same configuration). `None` when the global excludes
 /// file changed. A folder without a stamp (never walked, or not trusted)
 /// is never in the set, nor is anything below it.
+#[cfg(test)]
 pub(crate) fn unchanged_ignore_dirs(
     saved: &DirStamps,
     roots: &[PathBuf],
 ) -> Option<FxHashSet<PathBuf>> {
-    if saved.global != global_stamp() {
-        return None;
-    }
-    let same: Vec<bool> = saved
-        .dirs
-        .par_iter()
-        .map(|d| ignore_stamp(&d.path).0 == d.ignores)
-        .collect();
-    // Stamps are sorted by path, so a folder comes before those below it.
-    let mut clean: FxHashSet<PathBuf> = FxHashSet::default();
-    for (d, same) in saved.dirs.iter().zip(same) {
-        if !same {
-            continue;
-        }
-        let is_root = roots.iter().any(|r| r == &d.path);
-        if is_root || d.path.parent().is_some_and(|p| clean.contains(p)) {
-            clean.insert(d.path.clone());
-        }
-    }
-    Some(clean)
+    unchanged_ignore_dirs_fast(saved, roots).map(|u| u.dirs.into_iter().map(|p| p.0).collect())
 }
 
 /// Benchmarks only: plan and run a restart walk, returning how many files

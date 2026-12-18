@@ -148,12 +148,13 @@ pub(super) fn contains_case_insensitive(haystack: &str, needle_lower: &str) -> b
 }
 
 /// Maximum length of content to return per match (in bytes)
-const MAX_CONTENT_LENGTH: usize = 500;
+pub(super) const MAX_CONTENT_LENGTH: usize = 500;
 
 /// Context to show on each side of the match
 const MATCH_CONTEXT_CHARS: usize = 200;
 
 /// Result of truncating content around a match
+#[cfg(test)]
 pub(super) struct TruncatedContent {
     pub(super) content: String,
     pub(super) match_start: usize,
@@ -163,6 +164,7 @@ pub(super) struct TruncatedContent {
 
 /// Truncates a line around the match position, preserving context on both sides.
 /// Returns the truncated content with ellipsis indicators if truncated.
+#[cfg(test)]
 #[inline]
 pub(super) fn truncate_around_match(
     line: &str,
@@ -231,6 +233,53 @@ pub(super) fn truncate_around_match(
         match_end: new_match_end,
         was_truncated: true,
     }
+}
+
+/// Append a (possibly truncated) line around `match_start..match_end` directly
+/// into `dst`, returning `(text_start, text_len, adj_match_start, adj_match_end, was_truncated)`.
+/// Lets [`super::TopHits::finish`] store all kept hits for a file in a single
+/// contiguous `String` allocation instead of one `String` per hit.
+#[inline]
+pub(super) fn truncate_around_match_into(
+    dst: &mut String,
+    line: &str,
+    match_start: usize,
+    match_end: usize,
+) -> (u32, u32, usize, usize, bool) {
+    let text_start = dst.len() as u32;
+    if line.len() <= MAX_CONTENT_LENGTH {
+        dst.push_str(line);
+        return (text_start, line.len() as u32, match_start, match_end, false);
+    }
+
+    let window_start = match_start.saturating_sub(MATCH_CONTEXT_CHARS);
+    let window_end = (match_end + MATCH_CONTEXT_CHARS).min(line.len());
+    let safe_start = find_char_boundary_floor(line, window_start);
+    let safe_end = find_char_boundary_ceil(line, window_end);
+
+    const ELLIPSIS_BYTE_LEN: usize = '…'.len_utf8(); // 3
+    let prefix_truncated = safe_start > 0;
+    let suffix_truncated = safe_end < line.len();
+
+    if prefix_truncated {
+        dst.push('…');
+    }
+    dst.push_str(&line[safe_start..safe_end]);
+    if suffix_truncated {
+        dst.push('…');
+    }
+    let text_len = (dst.len() - text_start as usize) as u32;
+    let new_match_start = if prefix_truncated {
+        match_start - safe_start + ELLIPSIS_BYTE_LEN
+    } else {
+        match_start - safe_start
+    };
+    let new_match_end = if prefix_truncated {
+        match_end - safe_start + ELLIPSIS_BYTE_LEN
+    } else {
+        match_end - safe_start
+    };
+    (text_start, text_len, new_match_start, new_match_end, true)
 }
 
 /// Find the largest valid char boundary <= pos
@@ -1459,6 +1508,9 @@ pub(super) unsafe fn for_each_suffix_chain_range_avx2<'a>(
             && *sp2 == span
             && sep0 == sep1
             && sep0.wrapping_sub(lo) > span
+            && *min0 >= 1
+            && *min1 >= 1
+            && *min2 >= 1
         {
             let sep = *sep0;
             let min0 = *min0;
@@ -1566,28 +1618,51 @@ pub(super) unsafe fn for_each_suffix_chain_range_avx2<'a>(
                 }};
             }
 
+            // Cheap 3-position scalar filter on an anchor hit (`raw[p] == anchor`):
+            // `raw[p - 1]` must be in `lo..=lo+span`, and every byte in
+            // `p - min_other .. p` must be in `lo..=lo+span` or `sep`. Eliminates
+            // non-identifier parens and short calls (`get(`, `len(`, `foo(`)
+            // before loading 32B in `match_3seg!`.
+            macro_rules! check_3seg_cand {
+                ($p:expr) => {{
+                    let p = $p;
+                    if (*ptr.add(p - 1)).wrapping_sub(lo) <= span {
+                        let bm = *ptr.add(p - min_other);
+                        if bm == sep || bm.wrapping_sub(lo) <= span {
+                            let b3 = *ptr.add(p - 3);
+                            if b3 == sep || b3.wrapping_sub(lo) <= span {
+                                match_3seg!(p)
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                }};
+            }
+
             'outer3: while from + min_other < raw_len {
                 let mut i = from + min_other;
                 let mut found: Option<(usize, usize)> = None;
 
                 while i + 128 <= raw_len {
                     let pc = ptr.add(i);
-                    let pp = ptr.add(i - 1);
-                    macro_rules! pair_ap {
-                        ($off:expr) => {{
-                            let ea = _mm256_cmpeq_epi8(
-                                _mm256_loadu_si256(pc.add($off) as *const __m256i),
-                                v_anchor,
-                            );
-                            let vp = _mm256_loadu_si256(pp.add($off) as *const __m256i);
-                            let in_r = _mm256_cmpgt_epi8(v_thresh, _mm256_sub_epi8(vp, v_bias));
-                            _mm256_and_si256(ea, in_r)
-                        }};
-                    }
-                    let e0 = pair_ap!(0);
-                    let e1 = pair_ap!(32);
-                    let e2 = pair_ap!(64);
-                    let e3 = pair_ap!(96);
+                    let e0 = _mm256_cmpeq_epi8(_mm256_loadu_si256(pc as *const __m256i), v_anchor);
+                    let e1 = _mm256_cmpeq_epi8(
+                        _mm256_loadu_si256(pc.add(32) as *const __m256i),
+                        v_anchor,
+                    );
+                    let e2 = _mm256_cmpeq_epi8(
+                        _mm256_loadu_si256(pc.add(64) as *const __m256i),
+                        v_anchor,
+                    );
+                    let e3 = _mm256_cmpeq_epi8(
+                        _mm256_loadu_si256(pc.add(96) as *const __m256i),
+                        v_anchor,
+                    );
                     let any = _mm256_or_si256(_mm256_or_si256(e0, e1), _mm256_or_si256(e2, e3));
                     if _mm256_movemask_epi8(any) != 0 {
                         for (chunk_idx, ev) in [e0, e1, e2, e3].into_iter().enumerate() {
@@ -1598,7 +1673,7 @@ pub(super) unsafe fn for_each_suffix_chain_range_avx2<'a>(
                             let base = i + chunk_idx * 32;
                             while mask != 0 {
                                 let p = base + mask.trailing_zeros() as usize;
-                                if let Some(hit) = match_3seg!(p) {
+                                if let Some(hit) = check_3seg_cand!(p) {
                                     found = Some(hit);
                                     break;
                                 }
@@ -1621,12 +1696,10 @@ pub(super) unsafe fn for_each_suffix_chain_range_avx2<'a>(
                             _mm256_loadu_si256(ptr.add(i) as *const __m256i),
                             v_anchor,
                         );
-                        let vp = _mm256_loadu_si256(ptr.add(i - 1) as *const __m256i);
-                        let in_r = _mm256_cmpgt_epi8(v_thresh, _mm256_sub_epi8(vp, v_bias));
-                        let mut mask = _mm256_movemask_epi8(_mm256_and_si256(ea, in_r)) as u32;
+                        let mut mask = _mm256_movemask_epi8(ea) as u32;
                         while mask != 0 {
                             let p = i + mask.trailing_zeros() as usize;
-                            if let Some(hit) = match_3seg!(p) {
+                            if let Some(hit) = check_3seg_cand!(p) {
                                 found = Some(hit);
                                 break;
                             }
@@ -1641,8 +1714,8 @@ pub(super) unsafe fn for_each_suffix_chain_range_avx2<'a>(
 
                 if found.is_none() {
                     while i < raw_len {
-                        if *ptr.add(i) == anchor && (*ptr.add(i - 1)).wrapping_sub(lo) <= span {
-                            if let Some(hit) = match_3seg!(i) {
+                        if *ptr.add(i) == anchor {
+                            if let Some(hit) = check_3seg_cand!(i) {
                                 found = Some(hit);
                                 break;
                             }
