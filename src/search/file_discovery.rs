@@ -230,10 +230,10 @@ impl EligibilityProbe {
     /// Would discovery index `path`? `known_size` avoids a stat when the
     /// caller already has it.
     pub fn is_eligible_path(&self, path: &Path, known_size: Option<u64>) -> bool {
-        if self.compiled.respect_gitignore && self.is_gitignored_cached(path) {
+        if !self.accepts_with_size(path, known_size) {
             return false;
         }
-        self.accepts_with_size(path, known_size)
+        !(self.compiled.respect_gitignore && self.is_gitignored_cached(path))
     }
 
     /// Is folder `dir` ignored by the ignore files above it (`sub/` in a

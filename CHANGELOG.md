@@ -23,6 +23,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reach the returned page, skipping lines that cannot beat a file's
   current best hits, one pass over each file's bytes when indexing, and
   writing unchanged parts of the index straight from the old file on save.
+- **Symbol, regex and text searches do a little less work, with the same
+  results.** Counted in CPU instructions on tokio + Django, symbol prefix
+  search does 19% less work, regex searches with no literal text 13%
+  less, other text, regex and symbol searches 2-9% less, and an index
+  build 3% less. On one machine the wall-clock change was within
+  measurement noise (under 10% on every metric), and memory is unchanged.
+  Results, scores and the saved index file are byte-for-byte the same.
+  The savings come from checking short names several bytes at a time,
+  skipping Unicode case-folding when every symbol name is plain ASCII,
+  checking a symbol's recorded column before scanning its whole line, and
+  smaller tokens in the Python and Rust symbol parsers.
 
 ### Fixed
 
