@@ -106,20 +106,85 @@ fn is_skipped(skip: &[PathBuf], path: &Path) -> bool {
     skip.iter().any(|s| path.starts_with(s))
 }
 
-/// The paths named by queued events, with how many events name each.
-/// Editors and build tools raise several events per file (a write, a
-/// truncate, a rename into place), so the queue can hold far more events
-/// than files; searches report the files.
-type QueuedPaths = HashMap<PathBuf, u32>;
+/// The paths named by queued events: how many events name each, and the
+/// kind of the latest one. Editors and build tools raise several events per
+/// file (a truncate and a write for every save on Linux, a rename into
+/// place), and searches report the files, not the events.
+type QueuedPaths = HashMap<PathBuf, Queued>;
+
+/// What is queued for one path; see [`QueuedPaths`].
+#[derive(Debug, Clone, Copy)]
+struct Queued {
+    events: u32,
+    /// The kind of the latest event queued for the path, when it was a
+    /// one-path change (`Modified` or `Deleted`).
+    last: Option<HintKind>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HintKind {
+    Modified,
+    Deleted,
+}
+
+impl FileChange {
+    /// The path and kind of a one-path change; `None` for a rename.
+    fn single(&self) -> Option<(&PathBuf, HintKind)> {
+        match self {
+            Self::Modified(p) => Some((p, HintKind::Modified)),
+            Self::Deleted(p) => Some((p, HintKind::Deleted)),
+            Self::Renamed { .. } => None,
+        }
+    }
+}
+
+/// Does `change` repeat the latest change still queued for its path? The
+/// consumer reads the disk only after it takes the queued change, so the
+/// repeat would tell it nothing new; it is left out of the queue. A
+/// branch switch that rewrites 40,000 files raises about 80,000 events, more
+/// than [`EVENT_QUEUE_CAPACITY`]: when the switch outlasted one burst, the
+/// rest filled the queue while the first part was applied, and the server
+/// rescanned every root (the nightly deep-tree scoreboard, December 2026).
+fn repeats_queued(in_queue: &QueuedPaths, change: &FileChange) -> bool {
+    change.single().is_some_and(|(path, kind)| {
+        in_queue
+            .get(path)
+            .is_some_and(|q| q.events > 0 && q.last == Some(kind))
+    })
+}
 
 fn lock_queue(in_queue: &Mutex<QueuedPaths>) -> std::sync::MutexGuard<'_, QueuedPaths> {
     in_queue.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Is `event` a write to a file's content (not a create, remove, rename or
+/// metadata change)? inotify raises one for the truncate and one for each
+/// write of a save.
+fn is_content_write(event: &Event) -> bool {
+    use notify::event::ModifyKind;
+    matches!(
+        event.kind,
+        EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Any)
+    )
+}
+
+/// Are all of `paths` waiting with a `Modified` change queued? A content
+/// write to them then adds nothing; see [`repeats_queued`].
+fn repeats_queued_writes(in_queue: &QueuedPaths, paths: &[PathBuf]) -> bool {
+    !paths.is_empty()
+        && paths.iter().all(|p| {
+            in_queue
+                .get(p)
+                .is_some_and(|q| q.events > 0 && q.last == Some(HintKind::Modified))
+        })
 }
 
 /// Bound on queued change events. The consumer applies batches under the
 /// engine write lock, which can be held for a long time during the initial
 /// load; an unbounded queue would grow without limit meanwhile. When the
 /// queue is full the event is dropped and a rescan is requested instead.
+/// An event that repeats the one already queued for its path is not queued
+/// (see [`repeats_queued`]), so this bounds files waiting, not saves.
 const EVENT_QUEUE_CAPACITY: usize = 65_536;
 
 /// Is `dir` excluded as a directory? Patterns are written for files
@@ -195,7 +260,12 @@ const ERROR_RESCAN_GAP: Duration = Duration::from_secs(300);
 impl FileWatcher {
     /// Create and start a new file watcher
     pub fn new(config: WatcherConfig) -> Result<Self> {
-        let (tx, rx) = mpsc::sync_channel::<FileChange>(EVENT_QUEUE_CAPACITY);
+        Self::with_capacity(config, EVENT_QUEUE_CAPACITY)
+    }
+
+    /// [`Self::new`] with a queue of `capacity` events (tests use a small one).
+    fn with_capacity(config: WatcherConfig, capacity: usize) -> Result<Self> {
+        let (tx, rx) = mpsc::sync_channel::<FileChange>(capacity);
         let per_directory = cfg!(target_os = "linux");
         let rescan = Arc::new(AtomicBool::new(false));
 
@@ -241,22 +311,39 @@ impl FileWatcher {
                         warn!("File watcher lost events; the watched paths will be rescanned");
                         handler_rescan.store(true, Ordering::Release);
                     }
+                    // A save of a file whose change is still queued: skip
+                    // the disk checks and the exclude match as well (they
+                    // made this thread fall behind the OS queue during
+                    // bursts of saves).
+                    if is_content_write(&event)
+                        && repeats_queued_writes(&lock_queue(&handler_in_queue), &event.paths)
+                    {
+                        return;
+                    }
                     for change in hints_for(&event, &handler_exclude)
                         .into_iter()
                         .filter(|c| !c.paths().iter().all(|p| is_skipped(&handler_skip, p)))
                     {
                         let paths: Vec<PathBuf> = change.paths().into_iter().cloned().collect();
+                        let last = change.single().map(|(_, kind)| kind);
                         // Sent and counted under the lock, so the receiver
                         // never takes it off the count before it is on it.
                         let mut in_queue = lock_queue(&handler_in_queue);
+                        if repeats_queued(&in_queue, &change) {
+                            continue;
+                        }
                         let sent = tx.try_send(change);
                         if sent.is_ok() {
                             for path in paths {
-                                let events = in_queue.entry(path).or_insert(0);
-                                if *events == 0 {
+                                let queued = in_queue.entry(path).or_insert(Queued {
+                                    events: 0,
+                                    last: None,
+                                });
+                                if queued.events == 0 {
                                     handler_queued.fetch_add(1, Ordering::AcqRel);
                                 }
-                                *events += 1;
+                                queued.events += 1;
+                                queued.last = last;
                             }
                         }
                         drop(in_queue);
@@ -433,9 +520,9 @@ impl FileWatcher {
         if let Some(change) = &change {
             let mut in_queue = lock_queue(&self.in_queue);
             for path in change.paths() {
-                if let Some(events) = in_queue.get_mut(path) {
-                    *events -= 1;
-                    if *events == 0 {
+                if let Some(queued) = in_queue.get_mut(path) {
+                    queued.events -= 1;
+                    if queued.events == 0 {
                         in_queue.remove(path);
                         self.queued.fetch_sub(1, Ordering::AcqRel);
                     }
@@ -604,14 +691,91 @@ mod tests {
         // paths are counted rather than assumed to be the two files.
         assert!(paths.contains(&file) && paths.contains(&other), "{paths:?}");
         assert_eq!(pending, paths.len(), "one per path: {paths:?}");
-        // inotify raises an event per write; FSEvents may coalesce them.
+        // inotify raises several events per save; a repeat of the change
+        // already waiting for a file is not queued.
         if cfg!(target_os = "linux") {
-            assert!(
-                events > paths.len(),
-                "several events per file, got {events}"
-            );
+            assert_eq!(events, paths.len(), "one queued event per file");
         }
         assert_eq!(queued.load(Ordering::Acquire), 0, "all received");
+    }
+
+    /// Saving more files than the queue holds events, while nothing takes
+    /// them off, used to fill the queue (two events a save on Linux) and
+    /// rescan every root: the nightly deep-tree scoreboard's branch switch
+    /// (40,000 files) did that on slow runners. Repeats are not queued now,
+    /// so the queue holds one change per file and nothing is lost.
+    #[test]
+    fn saves_of_waiting_files_do_not_fill_the_queue() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let files: Vec<PathBuf> = (0..300).map(|i| root.join(format!("f{i}.py"))).collect();
+        for f in &files {
+            std::fs::write(f, "x = 0\n").unwrap();
+        }
+        let watcher = FileWatcher::with_capacity(
+            WatcherConfig {
+                paths: vec![root.clone()],
+                exclude_patterns: Vec::new(),
+                skip: Vec::new(),
+            },
+            400,
+        )
+        .unwrap();
+        let queued = watcher.queued_counter();
+        // Each file saved three times: at least 600 events on Linux, more
+        // than the 400 the queue holds, for 300 files.
+        for round in 1..=3 {
+            for f in &files {
+                std::fs::write(f, format!("x = {round}\n")).unwrap();
+            }
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while queued.load(Ordering::Acquire) < files.len() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(watcher.take_rescan().is_empty(), "the queue overflowed");
+        let mut seen = std::collections::HashSet::new();
+        while let Some(change) = watcher.recv_timeout(Duration::from_millis(500)) {
+            seen.extend(change.paths().into_iter().cloned());
+        }
+        for f in &files {
+            assert!(seen.contains(f), "{} never queued", f.display());
+        }
+        assert_eq!(queued.load(Ordering::Acquire), 0, "all received");
+    }
+
+    /// A change of a different kind from the one waiting is still queued,
+    /// and a save after the waiting change was taken is queued again.
+    #[test]
+    fn only_a_repeat_of_the_waiting_change_is_left_out() {
+        let mut in_queue = QueuedPaths::new();
+        let a = PathBuf::from("/r/a.py");
+        let modified = FileChange::Modified(a.clone());
+        let deleted = FileChange::Deleted(a.clone());
+        let renamed = FileChange::Renamed {
+            from: a.clone(),
+            to: PathBuf::from("/r/b.py"),
+        };
+        assert!(!repeats_queued(&in_queue, &modified), "nothing waiting");
+        in_queue.insert(
+            a.clone(),
+            Queued {
+                events: 1,
+                last: Some(HintKind::Modified),
+            },
+        );
+        assert!(repeats_queued(&in_queue, &modified));
+        assert!(!repeats_queued(&in_queue, &deleted));
+        assert!(!repeats_queued(&in_queue, &renamed), "renames always queue");
+        in_queue.insert(
+            a.clone(),
+            Queued {
+                events: 2,
+                last: None,
+            },
+        );
+        assert!(!repeats_queued(&in_queue, &modified), "after a rename");
     }
 }
 

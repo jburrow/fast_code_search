@@ -15,6 +15,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Incremental updates:** O(depth) ignore-chain freshness check (`is_dir_ignore_chain_unchanged`) with 1-stat empty-ignore shortcut to skip `.gitignore` DFA compilation on edits to already-indexed files, in-memory eligibility filtering before gitignore checks, and direct `exists()` fast path in `SearchEngine::vanished_in`.
   - **Search:** `Copy` `RawMatch` with per-file contiguous `DocHits` text arena and deferred character-column calculation, O(N) `select_nth_unstable_by` partial sort with lazy display-path tie-breaking in `sort_and_page`, early `top.floor()` upper-bound pruning and hoisted `AsciiCiNeedle` (inlined SSE2 + 8-byte SWAR + 3-instruction `u64` verification) across symbol, text, and regex search, `SymbolStore::names_all_ascii` fast path, O(1) recorded-column verification (`line_has_symbol_at_col`), `match_is_first_ci` scoring fast path, single-pass `validate_line_utf8`, and packed 64-bit anchor masks in the 128-byte AVX2 suffix-chain scanner.
 
+### Fixed
+
+- **Rewriting tens of thousands of files no longer makes the server
+  rescan the whole tree.** The file watcher's queue (65,536 places) held
+  every event, and Linux raises two or more for each saved file, so a
+  branch switch that rewrote 40,000 files could fill it while the first
+  part was being applied; the server then rescanned every file, which
+  took two to four times as long and up to 600 MB more memory (the
+  nightly deep-tree scoreboard, issue #326). A save of a file whose
+  change is still waiting is now left out of the queue, since the file is
+  read only after its change is taken off, so the queue holds about one
+  change per file. More than 65,536 files changed at once still rescans.
+  A batch of changes is now also applied once it names 32,768 files, so
+  a mass rewrite is read in parts: rewriting 100,000 of 200,000 files
+  peaks at about 2.0 GB instead of 2.15 GB and is searchable after 95 s
+  instead of about 126 s (same machine).
+
 ## [0.26.1] - 2026-12-16
 
 The first published release with the 0.26.0 changes below. 0.26.0 was
