@@ -644,18 +644,26 @@ impl QueryRun {
     }
 }
 
-/// Per-hit result before paging: omits `file_path` so collecting 32k hits
-/// does not clone `file_path: String` per match; `SearchMatch` is materialized
-/// only for the returned page.
+/// Sentinel value for [`RawMatch::match_column`] indicating that the character
+/// column has not been computed yet and should be computed lazily from the
+/// non-truncated line slice if the hit reaches the returned page.
+const DEFERRED_MATCH_COLUMN: u32 = u32::MAX;
+
+/// Per-hit result before paging: `Copy` POD indexing into its owning
+/// [`DocHits::text`] arena so collecting thousands of hits across candidate
+/// files needs one `String` allocation per file instead of one per hit, and
+/// dropping discarded files runs zero per-hit destructors.
+#[derive(Clone, Copy)]
 pub(super) struct RawMatch {
     pub(super) line_number: usize,
-    pub(super) content: String,
+    pub(super) text_start: u32,
+    pub(super) text_len: u32,
     pub(super) match_start: usize,
     pub(super) match_end: usize,
     pub(super) content_truncated: bool,
     pub(super) line_match_start: usize,
     pub(super) line_match_end: usize,
-    pub(super) match_column: usize,
+    pub(super) match_column: u32,
     pub(super) score: f64,
     pub(super) is_symbol: bool,
     pub(super) is_reference: bool,
@@ -667,22 +675,30 @@ impl RawMatch {
     #[inline]
     pub(super) fn into_search_match(
         self,
+        arena: &str,
         file_id: u32,
         file_path: String,
         file_hits: u32,
         file_hits_capped: bool,
     ) -> SearchMatch {
+        let start = self.text_start as usize;
+        let slice = &arena[start..start + self.text_len as usize];
+        let match_column = if self.match_column == DEFERRED_MATCH_COLUMN {
+            char_column(slice, self.match_start)
+        } else {
+            self.match_column as usize
+        };
         SearchMatch {
             file_id,
             file_path,
             line_number: self.line_number,
-            content: self.content,
+            content: slice.to_owned(),
             match_start: self.match_start,
             match_end: self.match_end,
             content_truncated: self.content_truncated,
             line_match_start: self.line_match_start,
             line_match_end: self.line_match_end,
-            match_column: self.match_column,
+            match_column,
             score: self.score,
             is_symbol: self.is_symbol,
             is_reference: self.is_reference,
@@ -691,6 +707,113 @@ impl RawMatch {
             file_hits,
             file_hits_capped,
         }
+    }
+}
+
+/// All retained matches for one document, sharing a single contiguous `text`
+/// buffer across every [`RawMatch`] in the file.
+#[derive(Default)]
+pub(super) struct DocHits {
+    pub(super) text: String,
+    pub(super) hits: Vec<RawMatch>,
+}
+
+impl DocHits {
+    #[inline]
+    pub(super) fn with_capacity(hits: usize, text_bytes: usize) -> Self {
+        Self {
+            text: String::with_capacity(text_bytes),
+            hits: Vec::with_capacity(hits),
+        }
+    }
+
+    #[inline]
+    pub(super) fn len(&self) -> usize {
+        self.hits.len()
+    }
+
+    #[inline]
+    pub(super) fn is_empty(&self) -> bool {
+        self.hits.is_empty()
+    }
+
+    #[inline]
+    pub(super) fn truncate(&mut self, len: usize) {
+        self.hits.truncate(len);
+    }
+
+    /// Append a line (truncating around `match_start..match_end` if over
+    /// `MAX_CONTENT_LENGTH`) and push a [`RawMatch`] referencing it.
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn push_truncated(
+        &mut self,
+        line_number: usize,
+        line: &str,
+        match_start: usize,
+        match_end: usize,
+        score: f64,
+        is_symbol: bool,
+        is_reference: bool,
+        reference_kind: Option<crate::symbols::extractor::RefKind>,
+        dependency_count: u32,
+    ) {
+        let (text_start, text_len, adj_start, adj_end, was_truncated) =
+            text::truncate_around_match_into(&mut self.text, line, match_start, match_end);
+        let match_column = if was_truncated {
+            char_column(line, match_start).min(u32::MAX as usize - 1) as u32
+        } else {
+            DEFERRED_MATCH_COLUMN
+        };
+        self.hits.push(RawMatch {
+            line_number,
+            text_start,
+            text_len,
+            match_start: adj_start,
+            match_end: adj_end,
+            content_truncated: was_truncated,
+            line_match_start: match_start,
+            line_match_end: match_end,
+            match_column,
+            score,
+            is_symbol,
+            is_reference,
+            reference_kind,
+            dependency_count,
+        });
+    }
+
+    /// Push a literal (untruncated) content string such as a filename hit.
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn push_untruncated(
+        &mut self,
+        line_number: usize,
+        content: &str,
+        match_start: usize,
+        match_end: usize,
+        score: f64,
+        is_symbol: bool,
+        dependency_count: u32,
+    ) {
+        let text_start = self.text.len() as u32;
+        self.text.push_str(content);
+        self.hits.push(RawMatch {
+            line_number,
+            text_start,
+            text_len: content.len() as u32,
+            match_start,
+            match_end,
+            content_truncated: false,
+            line_match_start: match_start,
+            line_match_end: match_end,
+            match_column: DEFERRED_MATCH_COLUMN,
+            score,
+            is_symbol,
+            is_reference: false,
+            reference_kind: None,
+            dependency_count,
+        });
     }
 }
 
@@ -768,33 +891,35 @@ impl<'a> TopHits<'a> {
     /// The kept hits; marks the run capped and truncates to `cap` when the
     /// document overflowed. Non-overflowing files skip sorting here because
     /// `sort_and_page` only sorts files that reach the returned page.
-    pub(super) fn finish(mut self, run: &QueryRun, dependency_count: u32) -> Vec<RawMatch> {
+    pub(super) fn finish(mut self, run: &QueryRun, dependency_count: u32) -> DocHits {
         let overflowed = self.floor.is_some() || self.items.len() > self.cap;
         if overflowed {
             run.mark_capped();
             self.compact();
         }
-        self.items
-            .into_iter()
-            .map(|h| {
-                let truncated = truncate_around_match(h.line, h.match_start, h.match_end);
-                RawMatch {
-                    line_number: h.line_number,
-                    content: truncated.content,
-                    match_start: truncated.match_start,
-                    match_end: truncated.match_end,
-                    content_truncated: truncated.was_truncated,
-                    line_match_start: h.match_start,
-                    line_match_end: h.match_end,
-                    match_column: char_column(h.line, h.match_start),
-                    score: h.score,
-                    is_symbol: h.is_symbol,
-                    is_reference: false,
-                    reference_kind: None,
-                    dependency_count,
-                }
-            })
-            .collect()
+        if self.items.is_empty() {
+            return DocHits::default();
+        }
+        let text_cap: usize = self
+            .items
+            .iter()
+            .map(|h| h.line.len().min(text::MAX_CONTENT_LENGTH + 6))
+            .sum();
+        let mut out = DocHits::with_capacity(self.items.len(), text_cap);
+        for h in self.items {
+            out.push_truncated(
+                h.line_number,
+                h.line,
+                h.match_start,
+                h.match_end,
+                h.score,
+                h.is_symbol,
+                false,
+                None,
+                dependency_count,
+            );
+        }
+        out
     }
 }
 
@@ -1057,14 +1182,52 @@ impl PartialIndexedFile {
         // later that clears the mark (`SearchEngine::racy_due`).
         let racy = racy.then(|| crate::index::persistence::crc32(&raw_bytes));
 
-        // Attempt zero-copy consume: pure ASCII is valid UTF-8 with no BOM.
-        let content_is_ascii = crate::index::lazy_file_store::is_ascii_fast(&raw_bytes);
-        let (content, transcoded) = if content_is_ascii {
-            // SAFETY: `is_ascii_fast` verified every byte is `< 0x80`.
-            (unsafe { String::from_utf8_unchecked(raw_bytes) }, false)
+        // Single fused AVX2/POPCNT pass over raw_bytes: ASCII check, NUL byte
+        // check in first 8 KiB, max-line-length, and bracket-nesting depth.
+        // For pure ASCII files (and valid UTF-8 without BOM), this replaces
+        // 3-4 separate scans over the file buffer with one.
+        let raw_inspect = crate::utils::inspect_file_bytes_fast(&raw_bytes);
+        let content_is_ascii = raw_inspect.is_ascii;
+        let (content, transcoded, inspected) = if content_is_ascii {
+            if raw_inspect.has_nul_in_prefix {
+                tracing::debug!(
+                    path = %path.display(),
+                    "Skipping binary-looking file during indexing"
+                );
+                return Err(Unindexed::Skipped);
+            }
+            // SAFETY: `inspect_file_bytes_fast` verified every byte is `< 0x80`.
+            (
+                unsafe { String::from_utf8_unchecked(raw_bytes) },
+                false,
+                Some(raw_inspect),
+            )
         } else {
+            // Fast-reject non-UTF-16 binary files with NUL in the first 8 KiB
+            // before running UTF-8 validation or encoding detection.
+            let is_utf16_bom =
+                raw_bytes.starts_with(b"\xFF\xFE") || raw_bytes.starts_with(b"\xFE\xFF");
+            if raw_inspect.has_nul_in_prefix && !is_utf16_bom {
+                tracing::debug!(
+                    path = %path.display(),
+                    "Skipping binary-looking file during indexing"
+                );
+                return Err(Unindexed::Skipped);
+            }
             match String::from_utf8(raw_bytes) {
-                Ok(s) => (crate::utils::strip_utf8_bom_owned(s), false), // UTF-8 fast path — zero-copy consume
+                Ok(s) => {
+                    let had_bom = s.starts_with('\u{FEFF}');
+                    let stripped = crate::utils::strip_utf8_bom_owned(s);
+                    // Stripping a 3-byte UTF-8 BOM cannot affect bracket nesting
+                    // or NUL bytes; only if raw bytes failed safety (e.g. first
+                    // line 100 KB + 1..3 bytes) could stripping change the result.
+                    let insp = if had_bom && !raw_inspect.tree_sitter_safe {
+                        None
+                    } else {
+                        Some(raw_inspect)
+                    };
+                    (stripped, false, insp)
+                }
                 Err(e) => {
                     if !transcode_non_utf8 {
                         return Err(Unindexed::Skipped); // Transcoding disabled
@@ -1077,7 +1240,7 @@ impl PartialIndexedFile {
                                 encoding = result.encoding_name,
                                 "Transcoded non-UTF-8 file for indexing"
                             );
-                            (result.content, true)
+                            (result.content, true, None)
                         }
                         _ => return Err(Unindexed::Skipped), // Binary or unrecognizable
                     }
@@ -1086,7 +1249,7 @@ impl PartialIndexedFile {
         };
 
         // Binary content masquerading as UTF-8 is not indexed at all.
-        if crate::utils::is_binary_content(&content) {
+        if inspected.is_none() && crate::utils::is_binary_content(&content) {
             tracing::debug!(
                 path = %path.display(),
                 "Skipping binary-looking file during indexing"
@@ -1097,15 +1260,30 @@ impl PartialIndexedFile {
         // Structural checks only gate tree-sitter: a file with a >100 KB line or
         // extreme nesting (large JSON fixtures, generated code) stays fully
         // text-searchable but gets no symbol / import extraction.
-        let tree_sitter_safe = match crate::utils::tree_sitter_safety_check(&content) {
-            None => true,
-            Some(reason) => {
+        let tree_sitter_safe = if let Some(insp) = inspected {
+            if insp.tree_sitter_safe {
+                true
+            } else {
+                let reason = crate::utils::tree_sitter_safety_check(&content)
+                    .unwrap_or("structural safety check failed");
                 tracing::debug!(
                     path = %path.display(),
                     reason = reason,
                     "Indexing file for text search only (skipping symbol extraction)"
                 );
                 false
+            }
+        } else {
+            match crate::utils::tree_sitter_safety_check(&content) {
+                None => true,
+                Some(reason) => {
+                    tracing::debug!(
+                        path = %path.display(),
+                        reason = reason,
+                        "Indexing file for text search only (skipping symbol extraction)"
+                    );
+                    false
+                }
             }
         };
 
@@ -1423,6 +1601,37 @@ impl FileMetadata {
         symbol_count: usize,
         dependency_count: u32,
     ) -> Self {
+        let text = path.to_str();
+        let (qualified_start, spelled_qualified) = match text {
+            Some(t) if t.ends_with(display_path.as_str()) && t.len() <= u32::MAX as usize => {
+                ((t.len() - display_path.len()) as u32, None)
+            }
+            _ => (0, Some(display_path.into_boxed_str())),
+        };
+        Self::compute_resolved(
+            path,
+            relative,
+            qualified_start,
+            display_start,
+            spelled_qualified,
+            symbol_count,
+            dependency_count,
+        )
+    }
+
+    /// Zero-allocation core of [`Self::compute`]: when the qualified path is
+    /// already a suffix of `path` (every clean Unix UTF-8 path under a root),
+    /// callers pass `(qualified_start, display_start, None)` and a borrowed
+    /// `relative` slice directly into `path` with no `String` allocations.
+    fn compute_resolved(
+        path: &std::sync::Arc<Path>,
+        relative: &str,
+        qualified_start: u32,
+        display_start: usize,
+        spelled_qualified: Option<Box<str>>,
+        symbol_count: usize,
+        dependency_count: u32,
+    ) -> Self {
         let w = &FileScoreWeights::DEFAULT;
         let mut base_score: f32 = w.base;
 
@@ -1486,18 +1695,9 @@ impl FileMetadata {
             base_score *= w.test_example_penalty;
         }
 
-        let text = path.to_str();
-        let mut spelled = SpelledNames::default();
-        // The qualified path is the end of the canonical path whenever the
-        // separators are `/` and the path is UTF-8.
-        let qualified_start = match text {
-            Some(t) if t.ends_with(display_path.as_str()) && t.len() <= u32::MAX as usize => {
-                (t.len() - display_path.len()) as u32
-            }
-            _ => {
-                spelled.qualified = Some(display_path.into_boxed_str());
-                0
-            }
+        let mut spelled = SpelledNames {
+            qualified: spelled_qualified,
+            lowercase_stem: None,
         };
         // Pre-compute lowercase stem for efficient filename matching during search
         let mut stem = [0u8; STEM_INLINE];
@@ -3882,19 +4082,109 @@ impl SearchEngine {
         }
     }
 
+    /// Pre-parsed UTF-8 Unix roots for zero-allocation `FileMetadata`
+    /// computation. Returns `None` if any root has backslashes, non-UTF-8
+    /// bytes, or ends in `/` (so callers fall back to `qualified_display_path`
+    /// + `root_relative_path`).
+    #[cfg(unix)]
+    fn fast_metadata_roots(&self) -> Option<Vec<(&str, &str, bool)>> {
+        let mut out = Vec::with_capacity(self.root_paths.len());
+        for (root, label) in self.roots_with_labels() {
+            let rs = root.to_str()?;
+            if rs.is_empty() || rs.ends_with('/') || rs.as_bytes().contains(&b'\\') {
+                return None;
+            }
+            let tail_matches = !label.is_empty()
+                && !label.as_bytes().contains(&b'\\')
+                && rs.ends_with(label)
+                && (rs.len() == label.len() || rs.as_bytes()[rs.len() - label.len() - 1] == b'/');
+            out.push((rs, label, tail_matches));
+        }
+        Some(out)
+    }
+
+    #[cfg(not(unix))]
+    fn fast_metadata_roots(&self) -> Option<Vec<(&str, &str, bool)>> {
+        None
+    }
+
+    /// Compute `FileMetadata` for a single file, avoiding temporary `String`
+    /// allocations for `display_path` and `relative` whenever `path` is a
+    /// clean UTF-8 Unix path under one of `fast_roots`.
+    fn compute_file_metadata_entry(
+        &self,
+        file_id: u32,
+        path: &std::sync::Arc<Path>,
+        fast_roots: Option<&[(&str, &str, bool)]>,
+        hides_root_name: bool,
+    ) -> FileMetadata {
+        let symbol_count = self.symbol_cache.count(file_id);
+        let dep_count = self.dependency_index.get_import_count(file_id);
+        let path_str = {
+            #[cfg(unix)]
+            {
+                use std::os::unix::ffi::OsStrExt;
+                let b = path.as_os_str().as_bytes();
+                if crate::index::lazy_file_store::is_ascii_fast(b) {
+                    // SAFETY: `is_ascii_fast` verified every byte is `< 0x80`.
+                    Some(unsafe { std::str::from_utf8_unchecked(b) })
+                } else {
+                    std::str::from_utf8(b).ok()
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                path.to_str()
+            }
+        };
+        if let (Some(roots), Some(path_str)) = (fast_roots, path_str) {
+            let pb = path_str.as_bytes();
+            if path_str.len() <= u32::MAX as usize && !pb.contains(&b'\\') {
+                for &(root_str, label, tail_matches) in roots {
+                    let rb = root_str.as_bytes();
+                    if pb.starts_with(rb)
+                        && pb.len() > rb.len() + 1
+                        && pb[rb.len()] == b'/'
+                        && pb[rb.len() + 1] != b'/'
+                    {
+                        if tail_matches {
+                            let relative = &path_str[rb.len() + 1..];
+                            let qualified_start = (rb.len() - label.len()) as u32;
+                            let display_start = if hides_root_name { label.len() + 1 } else { 0 };
+                            return FileMetadata::compute_resolved(
+                                path,
+                                relative,
+                                qualified_start,
+                                display_start,
+                                None,
+                                symbol_count,
+                                dep_count,
+                            );
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        let display = self.qualified_display_path(path);
+        let relative = self.root_relative_path(path);
+        FileMetadata::compute(path, &relative, display, symbol_count, dep_count)
+    }
+
     /// Recompute the fast-ranking metadata for one file (after an incremental
     /// add/update, or when its in-edge count changed). Cheap: one path walk
     /// plus two map lookups; no file I/O.
     pub fn refresh_file_metadata(&mut self, id: u32) {
         let idx = id as usize;
+        let fast_roots = self.fast_metadata_roots();
+        let hides_root_name = self.hides_root_name();
         let meta = match self.file_store.get(id) {
-            Some(file) => {
-                let symbol_count = self.symbol_cache.count(id);
-                let dep_count = self.dependency_index.get_import_count(id);
-                let display = self.qualified_display_path(&file.path);
-                let relative = self.root_relative_path(&file.path);
-                FileMetadata::compute(&file.path, &relative, display, symbol_count, dep_count)
-            }
+            Some(file) => self.compute_file_metadata_entry(
+                id,
+                &file.path,
+                fast_roots.as_deref(),
+                hides_root_name,
+            ),
             None => FileMetadata::default(),
         };
         if self.file_metadata.len() <= idx {
@@ -3913,17 +4203,20 @@ impl SearchEngine {
         // Each file's metadata reads only its own path and counts, so the
         // pass runs on every core (0.4 s on one at 302,000 files).
         let this = &*self;
+        let fast_roots = this.fast_metadata_roots();
+        let hides_root_name = this.hides_root_name();
         let metadata: Vec<FileMetadata> = (0..num_files as u32)
             .into_par_iter()
             .map(|file_id| {
                 let Some(file) = this.file_store.get(file_id) else {
                     return FileMetadata::default();
                 };
-                let symbol_count = this.symbol_cache.count(file_id);
-                let dep_count = this.dependency_index.get_import_count(file_id);
-                let display = this.qualified_display_path(&file.path);
-                let relative = this.root_relative_path(&file.path);
-                FileMetadata::compute(&file.path, &relative, display, symbol_count, dep_count)
+                this.compute_file_metadata_entry(
+                    file_id,
+                    &file.path,
+                    fast_roots.as_deref(),
+                    hides_root_name,
+                )
             })
             .collect();
         self.file_metadata = metadata;

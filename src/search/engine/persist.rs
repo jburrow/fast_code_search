@@ -300,11 +300,37 @@ impl SearchEngine {
         let total_pending: usize = pending_imports.iter().map(|(_, _, imps)| imps.len()).sum();
         self.waiting_imports.reserve(total_pending);
         self.waiting_by_file.reserve(pending_imports.len());
+        self.waiting_keys.reserve(total_pending / 2);
         for (orig_idx, path, imports) in pending_imports {
             if let Some(new_id) = place.get(orig_idx as usize).copied().flatten() {
+                if imports.is_empty() {
+                    continue;
+                }
                 let path = self.interned_path(new_id, &path);
+                let mut file_indices = Vec::with_capacity(imports.len());
                 for import in imports {
-                    self.park_import(new_id, path.clone(), import);
+                    let idx = self.waiting_imports.len();
+                    if crate::dependencies::is_local_spec(&import) {
+                        self.waiting_local.push(idx);
+                    }
+                    Self::for_each_import_key(&import, |key| {
+                        if let Some(list) = self.waiting_keys.get_mut(key) {
+                            list.push(idx);
+                        } else {
+                            self.waiting_keys.insert(key.to_string(), vec![idx]);
+                        }
+                    });
+                    self.waiting_imports
+                        .push(Some((new_id, path.clone(), import)));
+                    file_indices.push(idx);
+                }
+                match self.waiting_by_file.entry(new_id) {
+                    std::collections::hash_map::Entry::Vacant(e) => {
+                        e.insert(file_indices);
+                    }
+                    std::collections::hash_map::Entry::Occupied(mut e) => {
+                        e.get_mut().extend(file_indices);
+                    }
                 }
             }
         }
@@ -704,9 +730,11 @@ impl SearchEngine {
                 // The file has every list under the ids held in memory, so
                 // queries can read it in place from now on, and the file
                 // mapped before (if any) is released.
-                let mapped = self
-                    .trigram_index
-                    .with_postings_to_save(|postings| persisted.save_and_map(path, postings))?;
+                let mapped = self.trigram_index.with_postings_to_save_with_region(
+                    |postings, mapped_region| {
+                        persisted.save_and_map_postings(path, postings, mapped_region)
+                    },
+                )?;
                 if let Some(mapped) = mapped {
                     self.trigram_index.rebase(mapped, total_ids);
                 }
@@ -866,9 +894,17 @@ impl SearchEngine {
         // change never takes effect for files already in the index.
         if let Some(config) = config {
             use rayon::prelude::*;
-            let probe = crate::search::EligibilityProbe::new(
-                &config.discovery_config(config.paths.clone()),
-            );
+            // Lazily construct `EligibilityProbe` only if at least one file
+            // misses the unchanged-folder stamp set (clean reloads skip building
+            // it altogether).
+            let probe = std::sync::OnceLock::new();
+            let get_probe = || {
+                probe.get_or_init(|| {
+                    crate::search::EligibilityProbe::new(
+                        &config.discovery_config(config.paths.clone()),
+                    )
+                })
+            };
             // With the same configuration, a file in a folder whose ignore
             // files (and those above it) are unchanged since the last
             // complete walk is as eligible as that walk found it: skip the
@@ -877,30 +913,48 @@ impl SearchEngine {
                 self.dir_stamps.as_ref().and_then(|stamps| {
                     let roots: Vec<std::path::PathBuf> =
                         config.paths.iter().map(std::path::PathBuf::from).collect();
-                    crate::search::dir_stamps::unchanged_ignore_dirs(stamps, &roots)
+                    crate::search::dir_stamps::unchanged_ignore_dirs_fast(stamps, &roots)
                 })
             } else {
                 None
             };
+            let has_exclude_files = !config.exclude_files.is_empty();
             let ineligible = file_statuses
-                .par_iter_mut()
-                .filter(|(_, status)| matches!(status, FileStatus::Valid))
-                .map(|(idx, status)| {
-                    let meta = &persisted.files[*idx];
-                    if unchanged
-                        .as_ref()
-                        .is_some_and(|dirs| meta.path.parent().is_some_and(|d| dirs.contains(d)))
-                    {
-                        return 0;
+                .par_chunks_mut(64)
+                .map(|chunk| {
+                    let mut dropped = 0usize;
+                    let mut last_dir: Option<&std::path::Path> = None;
+                    let mut last_unchanged = false;
+                    for (idx, status) in chunk.iter_mut() {
+                        if !matches!(status, FileStatus::Valid) {
+                            continue;
+                        }
+                        let meta = &persisted.files[*idx];
+                        if let Some(dirs) = unchanged.as_ref() {
+                            if let Some(parent) = crate::utils::parent_fast(&meta.path) {
+                                let is_clean = if last_dir
+                                    .is_some_and(|d| d.as_os_str() == parent.as_os_str())
+                                {
+                                    last_unchanged
+                                } else {
+                                    let c = dirs.contains(parent);
+                                    last_dir = Some(parent);
+                                    last_unchanged = c;
+                                    c
+                                };
+                                if is_clean {
+                                    continue;
+                                }
+                            }
+                        }
+                        if (has_exclude_files && config.is_file_excluded(&meta.path))
+                            || !get_probe().is_eligible_path(&meta.path, Some(meta.size))
+                        {
+                            *status = FileStatus::Removed;
+                            dropped += 1;
+                        }
                     }
-                    if config.is_file_excluded(&meta.path)
-                        || !probe.is_eligible_path(&meta.path, Some(meta.size))
-                    {
-                        *status = FileStatus::Removed;
-                        1
-                    } else {
-                        0
-                    }
+                    dropped
                 })
                 .sum::<usize>();
             if ineligible > 0 {

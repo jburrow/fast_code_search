@@ -841,7 +841,7 @@ impl SearchEngine {
             if file_capped {
                 hit_limits.insert(SearchLimit::FileCap);
             }
-            let mut file_groups: Vec<(u32, Vec<RawMatch>, bool)> = Vec::new();
+            let mut file_groups: Vec<(u32, DocHits, bool)> = Vec::new();
             let mut best_scores: Vec<(f64, usize)> = Vec::new();
             let mut batch_size = (rayon::current_num_threads().max(1) * 4).clamp(8, 16);
             let mut idx = 0usize;
@@ -889,7 +889,7 @@ impl SearchEngine {
                         .map(|&(_, id)| self.symbol_cache.count(id))
                         .sum::<usize>();
                 }
-                let per: Vec<(u32, Option<Vec<RawMatch>>)> = upper_ranked[idx..end]
+                let per: Vec<(u32, Option<DocHits>)> = upper_ranked[idx..end]
                     .par_iter()
                     .map(|&(_, doc_id)| {
                         if doc_run.exhausted() {
@@ -919,35 +919,37 @@ impl SearchEngine {
                     hit_limits.insert(SearchLimit::MatchBudget);
                 }
                 for (doc_id, maybe_hits) in per {
-                    let Some(mut hits) = maybe_hits else {
+                    let Some(mut doc) = maybe_hits else {
                         continue;
                     };
                     let b = boost(doc_id);
                     if b != 1.0 {
-                        for m in &mut hits {
+                        for m in &mut doc.hits {
                             m.score *= b;
                         }
                     }
-                    let capped = hits.len() >= chunk_cap || hits.len() > budget;
-                    if hits.len() > budget {
-                        sort_doc_hits(&mut hits);
-                        hits.truncate(budget);
-                        let best = hits
+                    let capped = doc.len() >= chunk_cap || doc.len() > budget;
+                    if doc.len() > budget {
+                        sort_doc_hits(&mut doc.hits);
+                        doc.truncate(budget);
+                        let best = doc
+                            .hits
                             .iter()
                             .map(|m| m.score)
                             .fold(f64::NEG_INFINITY, f64::max);
-                        best_scores.push((best, hits.len()));
-                        file_groups.push((doc_id, hits, true));
+                        best_scores.push((best, doc.len()));
+                        file_groups.push((doc_id, doc, true));
                         budget_cut = true;
                         break 'prune;
                     }
-                    budget -= hits.len();
-                    let best = hits
+                    budget -= doc.len();
+                    let best = doc
+                        .hits
                         .iter()
                         .map(|m| m.score)
                         .fold(f64::NEG_INFINITY, f64::max);
-                    best_scores.push((best, hits.len()));
-                    file_groups.push((doc_id, hits, capped));
+                    best_scores.push((best, doc.len()));
+                    file_groups.push((doc_id, doc, capped));
                 }
                 idx = end;
                 if idx < upper_ranked.len() {
@@ -1069,7 +1071,7 @@ impl SearchEngine {
     ) -> (Vec<SearchMatch>, SearchRankingInfo)
     where
         S: Fn(u32, &FileMetadata) -> f32,
-        F: Fn(u32, &QueryRun) -> Option<Vec<RawMatch>> + Sync,
+        F: Fn(u32, &QueryRun) -> Option<DocHits> + Sync,
     {
         let scoped;
         let candidates = match &limits.scope {
@@ -1131,7 +1133,7 @@ impl SearchEngine {
             hit.insert(SearchLimit::FileCap);
         }
         // `(file_id, hits, capped)`
-        let mut file_groups: Vec<(u32, Vec<RawMatch>, bool)> = Vec::new();
+        let mut file_groups: Vec<(u32, DocHits, bool)> = Vec::new();
         let mut found = 0usize;
         let threads = rayon::current_num_threads().max(1);
         // Any prefix of `budget / base_cap` documents can emit at most `budget`
@@ -1156,7 +1158,7 @@ impl SearchEngine {
                 break;
             }
             let end = (i + chunk).min(doc_ids.len());
-            let per: Vec<(u32, Option<Vec<RawMatch>>)> = if end - i <= 1 {
+            let per: Vec<(u32, Option<DocHits>)> = if end - i <= 1 {
                 let doc_id = doc_ids.upto(end)[i].0;
                 vec![(doc_id, per_doc(doc_id, &doc_run))]
             } else {
@@ -1185,23 +1187,23 @@ impl SearchEngine {
             }
             docs_read += end - i;
             for (doc_id, maybe_hits) in per {
-                let Some(mut hits) = maybe_hits else {
+                let Some(mut doc) = maybe_hits else {
                     continue;
                 };
-                let capped = hits.len() >= chunk_cap || hits.len() > budget;
-                if hits.len() > budget {
+                let capped = doc.len() >= chunk_cap || doc.len() > budget;
+                if doc.len() > budget {
                     // The file's best hits, not its first ones.
-                    sort_doc_hits(&mut hits);
-                    hits.truncate(budget);
-                    found += hits.len();
-                    file_groups.push((doc_id, hits, true));
+                    sort_doc_hits(&mut doc.hits);
+                    doc.truncate(budget);
+                    found += doc.len();
+                    file_groups.push((doc_id, doc, true));
                     budget_cut = true;
                     break 'scan;
                 }
-                budget -= hits.len();
-                hits_seen += hits.len();
-                found += hits.len();
-                file_groups.push((doc_id, hits, capped));
+                budget -= doc.len();
+                hits_seen += doc.len();
+                found += doc.len();
+                file_groups.push((doc_id, doc, capped));
             }
             i = end;
             // Size the next step to what should fill the remaining budget at
@@ -1217,10 +1219,10 @@ impl SearchEngine {
             chunk = wanted.clamp(threads, Self::SCAN_CHUNK_MAX);
         }
         if limits.scope.is_some() {
-            for (doc_id, hits, _) in &mut file_groups {
+            for (doc_id, doc, _) in &mut file_groups {
                 let b = boost(*doc_id);
                 if b != 1.0 {
-                    for m in hits.iter_mut() {
+                    for m in doc.hits.iter_mut() {
                         m.score *= b;
                     }
                 }
@@ -1271,62 +1273,81 @@ impl SearchEngine {
     /// as a file with only the hits shown.
     pub(super) fn sort_and_page(
         &self,
-        file_groups: Vec<(u32, Vec<RawMatch>, bool)>,
+        file_groups: Vec<(u32, DocHits, bool)>,
         limits: &SearchLimits,
     ) -> Vec<SearchMatch> {
         // Each file's place is where its best hit ranks; its other hits
         // follow it, still in score order. Only the files that reach the
         // returned page have their hits sorted and `SearchMatch` materialized.
-        let mut ranked: Vec<_> = file_groups
+        let mut ranked: Vec<(f64, usize, u32, DocHits, bool)> = file_groups
             .into_iter()
-            .filter_map(|(file_id, hits, capped)| {
+            .filter_map(|(file_id, doc, capped)| {
                 let mut best_score = f64::NEG_INFINITY;
                 let mut best_line = usize::MAX;
-                for m in &hits {
+                for m in &doc.hits {
                     if m.score > best_score || (m.score == best_score && m.line_number < best_line)
                     {
                         best_score = m.score;
                         best_line = m.line_number;
                     }
                 }
-                if hits.is_empty() {
+                if doc.is_empty() {
                     return None;
                 }
-                let path = self.display_path_cow(file_id);
-                Some((best_score, best_line, file_id, path, hits, capped))
+                Some((best_score, best_line, file_id, doc, capped))
             })
             .collect();
 
-        // Ties break on the display path, then line, then file id.
-        ranked.sort_unstable_by(|a, b| {
-            b.0.partial_cmp(&a.0)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.3.as_ref().cmp(b.3.as_ref()))
-                .then_with(|| a.1.cmp(&b.1))
-                .then_with(|| a.2.cmp(&b.2))
-        });
-
         let start = limits.offset;
         let end = start.saturating_add(limits.max_results);
+        if end == 0 || ranked.is_empty() {
+            return Vec::new();
+        }
+
+        // Ties break on the display path, then line, then file id. Display
+        // paths are looked up lazily only when two files tie on best_score.
+        let cmp = |a: &(f64, usize, u32, DocHits, bool), b: &(f64, usize, u32, DocHits, bool)| {
+            b.0.partial_cmp(&a.0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| {
+                    self.display_path_cow(a.2)
+                        .as_ref()
+                        .cmp(self.display_path_cow(b.2).as_ref())
+                })
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.2.cmp(&b.2))
+        };
+
+        // Every entry in `ranked` has >= 1 hit, so at most the top `end` files
+        // can ever contribute a hit to `0..end`. Partition in O(N) and sort
+        // only those top `end` files instead of sorting thousands of files.
+        if ranked.len() > end {
+            ranked.select_nth_unstable_by(end - 1, cmp);
+            ranked.truncate(end);
+        }
+        ranked.sort_unstable_by(cmp);
+
         let mut page: Vec<SearchMatch> = Vec::with_capacity(limits.max_results.min(64));
         let mut pos = 0usize;
-        for (_, _, file_id, path, mut hits, capped) in ranked {
+        for (_, _, file_id, mut doc, capped) in ranked {
             if pos >= end {
                 break;
             }
-            let file_hits = hits.len();
+            let file_hits = doc.len();
             if pos + file_hits <= start {
                 pos += file_hits;
                 continue;
             }
-            sort_doc_hits(&mut hits);
+            sort_doc_hits(&mut doc.hits);
+            let path = self.display_path_cow(file_id);
             let path_str = path.as_ref();
-            for raw in hits {
+            for raw in doc.hits {
                 if pos >= end {
                     break;
                 }
                 if pos >= start {
                     page.push(raw.into_search_match(
+                        &doc.text,
                         file_id,
                         path_str.to_string(),
                         file_hits as u32,
@@ -1701,7 +1722,7 @@ impl SearchEngine {
         name: &str,
         kinds: Option<u8>,
         run: &QueryRun,
-    ) -> Option<Vec<RawMatch>> {
+    ) -> Option<DocHits> {
         // Consult the reference list before touching file content: most
         // candidates mention the text without referencing the symbol.
         let refs = self.references_of(doc_id);
@@ -1734,8 +1755,8 @@ impl SearchEngine {
         // order to file ids, which follow discovery order and differ
         // between machines.
         let score = f64::from(self.get_file_metadata(doc_id).base_score.max(f32::EPSILON));
-        let build_matches = |lines: &SymbolLines<'_>| -> Vec<RawMatch> {
-            let mut matches = Vec::with_capacity(wanted_lines.len());
+        let build_matches = |lines: &SymbolLines<'_>| -> DocHits {
+            let mut matches = DocHits::with_capacity(wanted_lines.len(), wanted_lines.len() * 64);
             let mut last_line = usize::MAX;
             for &(line_num, start, kind) in &matched_refs {
                 if line_num == last_line {
@@ -1753,22 +1774,17 @@ impl SearchEngine {
                     break;
                 }
                 last_line = line_num;
-                let truncated = truncate_around_match(line, start, end);
-                matches.push(RawMatch {
-                    line_number: line_num + 1,
-                    content: truncated.content,
-                    match_start: truncated.match_start,
-                    match_end: truncated.match_end,
-                    content_truncated: truncated.was_truncated,
-                    line_match_start: start,
-                    line_match_end: end,
-                    match_column: char_column(line, start),
+                matches.push_truncated(
+                    line_num + 1,
+                    line,
+                    start,
+                    end,
                     score,
-                    is_symbol: false,
-                    is_reference: true,
-                    reference_kind: Some(kind),
+                    false,
+                    true,
+                    Some(kind),
                     dependency_count,
-                });
+                );
             }
             matches
         };
@@ -1818,7 +1834,7 @@ impl SearchEngine {
         query_lower: &str,
         opts: SearchOptions,
         run: &QueryRun,
-    ) -> Option<Vec<RawMatch>> {
+    ) -> Option<DocHits> {
         self.search_symbols_in_document_with_filter(
             doc_id,
             original_query,
@@ -1841,7 +1857,7 @@ impl SearchEngine {
         opts: SearchOptions,
         name_bits: Option<&[u64]>,
         run: &QueryRun,
-    ) -> Option<Vec<RawMatch>> {
+    ) -> Option<DocHits> {
         // Consult the symbol cache BEFORE touching file content: most
         // candidates have no matching symbol and must cost no I/O.
         let symbols = self.symbol_cache.get(doc_id)?;
@@ -1916,8 +1932,9 @@ impl SearchEngine {
         let (is_src_lib, is_test_path) = self.path_signals_for(doc_id, &file.path);
         let query_ascii = query_lower.is_ascii();
 
-        let build_matches = |lines: &SymbolLines<'_>| -> Vec<RawMatch> {
-            let mut matches: Vec<RawMatch> = Vec::with_capacity(matching_symbols.len());
+        let build_matches = |lines: &SymbolLines<'_>| -> DocHits {
+            let mut matches =
+                DocHits::with_capacity(matching_symbols.len(), matching_symbols.len() * 64);
 
             for &(sym_name, sym_type, sym_line) in &matching_symbols {
                 if !run.take_match() {
@@ -1929,22 +1946,15 @@ impl SearchEngine {
                     let (match_start, match_end) =
                         find_match_position_case_insensitive(&display, query_lower)
                             .unwrap_or((0, 0));
-                    let match_column = char_column(&display, match_start);
-                    matches.push(RawMatch {
-                        line_number: 0,
-                        content: display,
+                    matches.push_untruncated(
+                        0,
+                        &display,
                         match_start,
                         match_end,
-                        content_truncated: false,
-                        line_match_start: match_start,
-                        line_match_end: match_end,
-                        match_column,
-                        score: RankingWeights::DEFAULT.filename_hit * dependency_boost,
-                        is_symbol: true,
-                        is_reference: false,
-                        reference_kind: None,
+                        RankingWeights::DEFAULT.filename_hit * dependency_boost,
+                        true,
                         dependency_count,
-                    });
+                    );
                     continue;
                 }
 
@@ -2029,6 +2039,7 @@ impl SearchEngine {
                 // One row per line: several symbols on one line (e.g. a struct and
                 // its impl, or a re-exported alias) keep the best-scoring one.
                 if let Some(existing) = matches
+                    .hits
                     .iter_mut()
                     .find(|m: &&mut RawMatch| m.line_number == sym_line + 1)
                 {
@@ -2039,23 +2050,17 @@ impl SearchEngine {
                 }
 
                 // Truncate long lines around the match
-                let truncated = truncate_around_match(line, match_start, match_end);
-
-                matches.push(RawMatch {
-                    line_number: sym_line + 1, // 1-based line numbers
-                    content: truncated.content,
-                    match_start: truncated.match_start,
-                    match_end: truncated.match_end,
-                    content_truncated: truncated.was_truncated,
-                    line_match_start: match_start,
-                    line_match_end: match_end,
-                    match_column: char_column(line, match_start),
+                matches.push_truncated(
+                    sym_line + 1, // 1-based line numbers
+                    line,
+                    match_start,
+                    match_end,
                     score,
-                    is_symbol: true,
-                    is_reference: false,
-                    reference_kind: None,
+                    true,
+                    false,
+                    None,
                     dependency_count,
-                });
+                );
             }
 
             matches
@@ -2117,7 +2122,7 @@ impl SearchEngine {
         doc_id: u32,
         analysis: &RegexAnalysis,
         run: &QueryRun,
-    ) -> Option<Vec<RawMatch>> {
+    ) -> Option<DocHits> {
         use crate::search::regex_search::FastRegexPath;
 
         let file = self.file_store.get(doc_id)?;
@@ -2162,7 +2167,7 @@ impl SearchEngine {
             }
         };
 
-        let filename_fallback = |matches: &mut Vec<RawMatch>| {
+        let filename_fallback = |matches: &mut DocHits| {
             if !matches.is_empty() {
                 return;
             }
@@ -2184,26 +2189,19 @@ impl SearchEngine {
                     .find(&display)
                     .map(|m| (m.start(), m.end()))
                     .unwrap_or((0, 0));
-                let match_column = char_column(&display, match_start);
-                matches.push(RawMatch {
-                    line_number: 0,
-                    content: display,
+                matches.push_untruncated(
+                    0,
+                    &display,
                     match_start,
                     match_end,
-                    content_truncated: false,
-                    line_match_start: match_start,
-                    line_match_end: match_end,
-                    match_column,
-                    score: RankingWeights::DEFAULT.filename_hit * dependency_boost,
-                    is_symbol: true,
-                    is_reference: false,
-                    reference_kind: None,
+                    RankingWeights::DEFAULT.filename_hit * dependency_boost,
+                    true,
                     dependency_count,
-                });
+                );
             }
         };
 
-        let run_str = |content: &str| -> Vec<RawMatch> {
+        let run_str = |content: &str| -> DocHits {
             // The file's best hits up to its cap (not its first ones).
             let mut top = TopHits::new(run.per_doc_cap());
             let mut seen = 0usize;
@@ -2387,8 +2385,33 @@ impl SearchEngine {
                                     *path_signals.get_or_insert_with(|| {
                                         self.path_signals_for(doc_id, &file.path)
                                     });
+                                let floor = top.floor();
+                                if floor > 0.0 {
+                                    let w = &RankingWeights::DEFAULT;
+                                    let mut max_base = dependency_boost;
+                                    if is_test_path {
+                                        max_base *= w.test_path;
+                                    }
+                                    if is_src_lib {
+                                        max_base *= w.src_lib_dir;
+                                    }
+                                    let line_len = str::len(line);
+                                    let len_factor = if line_len <= 512 {
+                                        RankingWeights::default_line_length_lut()[line_len]
+                                    } else {
+                                        w.line_length_factor(line_len)
+                                    };
+                                    max_base *= len_factor * w.line_start * (1.0 + 1e-12);
+                                    if max_base * w.symbol_definition <= floor {
+                                        return true;
+                                    }
+                                }
                                 let sym_slice = maps.line_slice(line_num);
-                                let is_symbol_def = maps.is_definition_in_slice(sym_slice, line);
+                                let is_symbol_def = if sym_slice.is_empty() {
+                                    false
+                                } else {
+                                    maps.is_definition_in_slice(sym_slice, line)
+                                };
                                 let score = calculate_score_regex_inline(
                                     line,
                                     m_start,
@@ -2398,7 +2421,7 @@ impl SearchEngine {
                                     is_src_lib,
                                     is_test_path,
                                     dependency_boost,
-                                    top.floor(),
+                                    floor,
                                 );
                                 if !top.admits(score) {
                                     return true;
@@ -2853,7 +2876,7 @@ impl SearchEngine {
                                 .iter()
                                 .any(|&b| memchr::memchr(b, raw).is_none())
                         {
-                            let mut matches = Vec::new();
+                            let mut matches = DocHits::default();
                             filename_fallback(&mut matches);
                             return Some(matches);
                         }
@@ -2882,7 +2905,7 @@ impl SearchEngine {
         doc_id: u32,
         terms: &TermSet,
         run: &QueryRun,
-    ) -> Option<Vec<RawMatch>> {
+    ) -> Option<DocHits> {
         let (original_query, query_lower) = (terms.term.0.as_str(), terms.term.1.as_str());
         let opts = terms.opts;
         let file = self.file_store.get(doc_id)?;
@@ -2900,7 +2923,7 @@ impl SearchEngine {
         let dependency_boost = RankingWeights::DEFAULT.dependency_boost(dependency_count);
         let expected_size = self.expected_size_hint(doc_id);
 
-        let filename_fallback = |matches: &mut Vec<RawMatch>| {
+        let filename_fallback = |matches: &mut DocHits| {
             if !matches.is_empty() {
                 return;
             }
@@ -2913,22 +2936,15 @@ impl SearchEngine {
                 let display = self.display_path_for(doc_id, &file.path);
                 let (match_start, match_end) =
                     find_match_position_case_insensitive(&display, query_lower).unwrap_or((0, 0));
-                let match_column = char_column(&display, match_start);
-                matches.push(RawMatch {
-                    line_number: 0, // Convention: 0 means "filename match, not a content line"
-                    content: display,
+                matches.push_untruncated(
+                    0, // Convention: 0 means "filename match, not a content line"
+                    &display,
                     match_start,
                     match_end,
-                    content_truncated: false,
-                    line_match_start: match_start,
-                    line_match_end: match_end,
-                    match_column,
-                    score: RankingWeights::DEFAULT.filename_hit * dependency_boost, // Symbol def boost (3×) for filename matches
-                    is_symbol: true,
-                    is_reference: false,
-                    reference_kind: None,
+                    RankingWeights::DEFAULT.filename_hit * dependency_boost, // Symbol def boost (3×) for filename matches
+                    true,
                     dependency_count,
-                });
+                );
             }
         };
 
@@ -2953,7 +2969,7 @@ impl SearchEngine {
             }
         };
 
-        let run_str = |content: &str| -> Vec<RawMatch> {
+        let run_str = |content: &str| -> DocHits {
             // The file's best hits up to its cap (not its first ones).
             let mut top = TopHits::new(run.per_doc_cap());
 

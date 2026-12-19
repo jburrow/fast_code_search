@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Performance
+
+- **Searches, index saves and index loads are faster, with the same
+  results.** Measured on one machine against 0.26.1's code (median of
+  interleaved rounds): on tokio + Django (6,300 files), text and regex
+  searches take 10-34% less time, references 17-28% less, saving the index
+  15% less and building it 5% less. On 302,000 files (Linux, LLVM, Rust,
+  Kubernetes), text searches take 13-40% less, regex 9-29% less,
+  references 12% less, saving 15% less, loading 8% less and building 2%
+  less; symbol search and memory are unchanged. Every result (order,
+  scores, columns, snippets) and the saved index file are byte-for-byte
+  the same as before, so existing indexes keep working. The speed-ups
+  come from fewer memory allocations per hit, sorting only the files that
+  reach the returned page, skipping lines that cannot beat a file's
+  current best hits, one pass over each file's bytes when indexing, and
+  writing unchanged parts of the index straight from the old file on save.
+
 ### Fixed
 
 - **Rewriting tens of thousands of files no longer makes the server

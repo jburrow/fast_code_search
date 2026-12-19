@@ -342,42 +342,6 @@ impl PersistedTrigramIndex {
             .unwrap_or_else(|| self.decode(e).contains(doc_id))
     }
 
-    /// Whether the posting list of `e` is disjoint from the `(high, sorted lows)`
-    /// groups, checked directly on the mapped bytes without allocating or
-    /// decoding a `RoaringBitmap`. Returns `None` if the bytes are malformed.
-    pub(crate) fn list_is_disjoint_grouped(
-        &self,
-        e: &DirEntry,
-        groups: &[(u16, Vec<u16>)],
-    ) -> Option<bool> {
-        serialized_is_disjoint_grouped(self.bitmap_bytes(e), groups)
-    }
-
-    /// Whether `(base - void) | heap == base` directly on the mapped bytes,
-    /// avoiding decode, subtract, union, and re-serialization when every id in
-    /// `heap` is already present in `base` and `void \ heap` is disjoint from
-    /// `base`. Returns `None` if `heap` is too large for the stack path or the
-    /// mapped bytes are malformed.
-    pub(crate) fn list_unchanged_after_update(
-        &self,
-        e: &DirEntry,
-        void_groups: &[(u16, Vec<u16>)],
-        heap: &RoaringBitmap,
-    ) -> Option<bool> {
-        serialized_unchanged_after_update(self.bitmap_bytes(e), void_groups, heap)
-    }
-
-    /// Same as [`Self::list_unchanged_after_update`] for sorted unique doc IDs
-    /// stored inline without a `RoaringBitmap`.
-    pub(crate) fn list_unchanged_after_update_ids(
-        &self,
-        e: &DirEntry,
-        void_groups: &[(u16, Vec<u16>)],
-        heap_ids: &[u32],
-    ) -> Option<bool> {
-        serialized_unchanged_after_update_ids(self.bitmap_bytes(e), void_groups, heap_ids)
-    }
-
     /// Bytes of posting lists in the mapping (what the page cache may
     /// hold of them).
     pub fn mapped_bytes(&self) -> u64 {
@@ -389,12 +353,15 @@ impl PersistedTrigramIndex {
         crate::heap_size::vec(&self.dir)
     }
 
-    pub(crate) fn bitmap_bytes(&self, e: &DirEntry) -> &[u8] {
-        let region = self
-            .region
+    pub(crate) fn region_bytes(&self) -> &[u8] {
+        self.region
             .as_deref()
             .map(|m| &m[self.region_start..])
-            .unwrap_or(&[]);
+            .unwrap_or(&[])
+    }
+
+    pub(crate) fn bitmap_bytes(&self, e: &DirEntry) -> &[u8] {
+        let region = self.region_bytes();
         &region[e.offset as usize..e.offset as usize + e.len as usize]
     }
 }
@@ -665,6 +632,12 @@ pub(crate) fn serialized_is_disjoint_grouped(
                 let body = bytes.get(9..9 + need)?;
                 return Some(array_or_bitmap_is_disjoint(body, card, lows));
             }
+            if bytes.len() >= 11 {
+                let runs =
+                    u16::from_le(unsafe { (ptr.add(9) as *const u16).read_unaligned() }) as usize;
+                let body = bytes.get(9..9 + 2 + 4 * runs)?;
+                return Some(run_container_is_disjoint(body, runs, lows));
+            }
         }
     }
 
@@ -841,6 +814,234 @@ pub(crate) fn serialized_unchanged_after_update(
     serialized_unchanged_after_update_ids(bytes, void_groups, &ids[..n])
 }
 
+/// Test whether a serialized Roaring run container `body` (`2 + 4 * runs` bytes)
+/// is disjoint from sorted unique `lows`.
+#[inline]
+fn run_container_is_disjoint(body: &[u8], runs: usize, lows: &[u16]) -> bool {
+    if runs == 0 || lows.is_empty() {
+        return true;
+    }
+    let bptr = body.as_ptr();
+    let word = |k: usize| -> u16 {
+        // SAFETY: `body.len() == 2 + 4 * runs` and `k < 1 + 2 * runs`.
+        u16::from_le(unsafe { (bptr.add(2 * k) as *const u16).read_unaligned() })
+    };
+    let min_val = word(1);
+    let max_val = word(2 * runs - 1) as u32 + word(2 * runs) as u32;
+    if (lows[lows.len() - 1] as u32) < min_val as u32 || (lows[0] as u32) > max_val {
+        return true;
+    }
+    let mut r_lo = 0usize;
+    for &low in lows {
+        let low32 = low as u32;
+        if low32 > max_val {
+            break;
+        }
+        if runs - r_lo <= 8 {
+            while r_lo < runs {
+                let first = word(1 + 2 * r_lo) as u32;
+                let end = first + word(2 + 2 * r_lo) as u32;
+                if end < low32 {
+                    r_lo += 1;
+                } else {
+                    if first <= low32 {
+                        return false;
+                    }
+                    break;
+                }
+            }
+            if r_lo == runs {
+                break;
+            }
+        } else {
+            let (mut l, mut r) = (r_lo, runs);
+            while l < r {
+                let mid = (l + r) / 2;
+                let end = word(1 + 2 * mid) as u32 + word(2 + 2 * mid) as u32;
+                if end < low32 {
+                    l = mid + 1;
+                } else {
+                    r = mid;
+                }
+            }
+            r_lo = l;
+            if l == runs {
+                break;
+            }
+            if (word(1 + 2 * l) as u32) <= low32 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Check whether a single serialized Roaring container `body` satisfies
+/// `H ⊆ B` and `B ∩ (V \ H) == ∅` for sorted unique `h_lows` and `v_lows`.
+#[inline]
+fn container_unchanged_after_update(
+    body: &[u8],
+    is_run: bool,
+    card: usize,
+    v_lows: &[u16],
+    h_lows: &[u16],
+) -> bool {
+    let bptr = body.as_ptr();
+    let word = |k: usize| -> u16 {
+        // SAFETY: callers validate `body` length before calling.
+        u16::from_le(unsafe { (bptr.add(2 * k) as *const u16).read_unaligned() })
+    };
+
+    if is_run {
+        let runs = word(0) as usize;
+        if runs == 0 {
+            return h_lows.is_empty();
+        }
+        let max_val = word(2 * runs - 1) as u32 + word(2 * runs) as u32;
+        // 1. Check H ⊆ B
+        let mut r_lo = 0usize;
+        for &low in h_lows {
+            let low32 = low as u32;
+            if low32 > max_val {
+                return false;
+            }
+            let (mut l, mut r) = (r_lo, runs);
+            while l < r {
+                let mid = (l + r) / 2;
+                let end = word(1 + 2 * mid) as u32 + word(2 + 2 * mid) as u32;
+                if end < low32 {
+                    l = mid + 1;
+                } else {
+                    r = mid;
+                }
+            }
+            if l == runs || low32 < word(1 + 2 * l) as u32 {
+                return false;
+            }
+            r_lo = l;
+        }
+        // 2. Check B ∩ (V \ H) == ∅
+        let mut r_lo = 0usize;
+        let mut hi_p = 0usize;
+        for &vlow in v_lows {
+            while hi_p < h_lows.len() && h_lows[hi_p] < vlow {
+                hi_p += 1;
+            }
+            if hi_p < h_lows.len() && h_lows[hi_p] == vlow {
+                continue;
+            }
+            let low32 = vlow as u32;
+            if low32 > max_val {
+                break;
+            }
+            let (mut l, mut r) = (r_lo, runs);
+            while l < r {
+                let mid = (l + r) / 2;
+                let end = word(1 + 2 * mid) as u32 + word(2 + 2 * mid) as u32;
+                if end < low32 {
+                    l = mid + 1;
+                } else {
+                    r = mid;
+                }
+            }
+            r_lo = l;
+            if l == runs {
+                break;
+            }
+            if (word(1 + 2 * l) as u32) <= low32 {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    if card > 4096 {
+        // Bitmap container: O(1) bit probe per element.
+        for &low in h_lows {
+            // SAFETY: `card > 4096` guarantees `body.len() == 8192`.
+            let byte = unsafe { *bptr.add((low >> 3) as usize) };
+            if byte & (1u8 << (low & 7)) == 0 {
+                return false;
+            }
+        }
+        let mut hi_p = 0usize;
+        for &vlow in v_lows {
+            while hi_p < h_lows.len() && h_lows[hi_p] < vlow {
+                hi_p += 1;
+            }
+            if hi_p < h_lows.len() && h_lows[hi_p] == vlow {
+                continue;
+            }
+            // SAFETY: `card > 4096` guarantees `body.len() == 8192`.
+            let byte = unsafe { *bptr.add((vlow >> 3) as usize) };
+            if byte & (1u8 << (vlow & 7)) != 0 {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Array container: sorted u16 slice of length `n`.
+    let n = card;
+    if n == 0 {
+        return h_lows.is_empty();
+    }
+    let first = word(0);
+    let last = word(n - 1);
+    // 1. Check H ⊆ B
+    if !h_lows.is_empty() {
+        if h_lows[0] < first || h_lows[h_lows.len() - 1] > last {
+            return false;
+        }
+        let mut alo = 0usize;
+        for &low in h_lows {
+            let (mut l, mut r) = (alo, n);
+            while l < r {
+                let mid = (l + r) / 2;
+                if word(mid) < low {
+                    l = mid + 1;
+                } else {
+                    r = mid;
+                }
+            }
+            if l >= n || word(l) != low {
+                return false;
+            }
+            alo = l + 1;
+        }
+    }
+    // 2. Check B ∩ (V \ H) == ∅
+    if !v_lows.is_empty() && !(v_lows[v_lows.len() - 1] < first || v_lows[0] > last) {
+        let mut alo = 0usize;
+        let mut hi_p = 0usize;
+        for &vlow in v_lows {
+            if vlow > last {
+                break;
+            }
+            while hi_p < h_lows.len() && h_lows[hi_p] < vlow {
+                hi_p += 1;
+            }
+            if hi_p < h_lows.len() && h_lows[hi_p] == vlow {
+                continue;
+            }
+            let (mut l, mut r) = (alo, n);
+            while l < r {
+                let mid = (l + r) / 2;
+                if word(mid) < vlow {
+                    l = mid + 1;
+                } else {
+                    r = mid;
+                }
+            }
+            if l < n && word(l) == vlow {
+                return false;
+            }
+            alo = l;
+        }
+    }
+    true
+}
+
 /// Check whether `(B \ V) ∪ H == B` directly on serialized Roaring bitmap bytes `B`,
 /// where `V` is sorted `(high, sorted lows)` groups and `H` is a sorted unique
 /// slice of `<= 64` document IDs.
@@ -858,13 +1059,85 @@ pub(crate) fn serialized_unchanged_after_update_ids(
 
     const COOKIE_NO_RUN: u32 = 12346;
     const COOKIE_RUN: u32 = 12347;
+    if bytes.len() < 8 {
+        return None;
+    }
+    let ptr = bytes.as_ptr();
+    // SAFETY: `bytes.len() >= 8`, unaligned LE read.
+    let cookie = u32::from_le(unsafe { (ptr as *const u32).read_unaligned() });
+
+    // Single-container fast path: covers all corpora < 65,536 docs where both
+    // `heap_ids` and `void_groups` sit in a single high-16-bit container.
+    let first_h_hi = (heap_ids[0] >> 16) as u16;
+    let last_h_hi = (heap_ids[heap_ids.len() - 1] >> 16) as u16;
+    if first_h_hi == last_h_hi
+        && (void_groups.is_empty() || (void_groups.len() == 1 && void_groups[0].0 == first_h_hi))
+    {
+        let single = if cookie == COOKIE_NO_RUN && bytes.len() >= 16 {
+            let size = u32::from_le(unsafe { (ptr.add(4) as *const u32).read_unaligned() });
+            if size == 1 {
+                let key = u16::from_le(unsafe { (ptr.add(8) as *const u16).read_unaligned() });
+                let card = u16::from_le(unsafe { (ptr.add(10) as *const u16).read_unaligned() })
+                    as usize
+                    + 1;
+                let start =
+                    u32::from_le(unsafe { (ptr.add(12) as *const u32).read_unaligned() }) as usize;
+                let need = if card > 4096 { 8 * 1024 } else { 2 * card };
+                Some((
+                    key,
+                    false,
+                    card,
+                    bytes.get(start..start.checked_add(need)?)?,
+                ))
+            } else {
+                None
+            }
+        } else if cookie == COOKIE_RUN && bytes.len() >= 9 {
+            let is_run = (bytes[4] & 1) != 0;
+            let key = u16::from_le(unsafe { (ptr.add(5) as *const u16).read_unaligned() });
+            if !is_run {
+                let card = u16::from_le(unsafe { (ptr.add(7) as *const u16).read_unaligned() })
+                    as usize
+                    + 1;
+                let need = if card > 4096 { 8 * 1024 } else { 2 * card };
+                Some((key, false, card, bytes.get(9..9 + need)?))
+            } else if bytes.len() >= 11 {
+                let runs =
+                    u16::from_le(unsafe { (ptr.add(9) as *const u16).read_unaligned() }) as usize;
+                Some((key, true, 0, bytes.get(9..9 + 2 + 4 * runs)?))
+            } else {
+                return None;
+            }
+        } else {
+            None
+        };
+
+        if let Some((key, is_run, card, body)) = single {
+            if key != first_h_hi {
+                // `heap_ids` is non-empty so `H ⊄ B`.
+                return Some(false);
+            }
+            let mut h_buf = [0u16; 64];
+            for (dst, &id) in h_buf.iter_mut().zip(heap_ids.iter()) {
+                *dst = id as u16;
+            }
+            let v_lows: &[u16] = void_groups.first().map_or(&[], |(_, lows)| lows.as_slice());
+            return Some(container_unchanged_after_update(
+                body,
+                is_run,
+                card,
+                v_lows,
+                &h_buf[..heap_ids.len()],
+            ));
+        }
+    }
+
     let u16_at = |at: usize| -> Option<u16> {
         Some(u16::from_le_bytes(bytes.get(at..at + 2)?.try_into().ok()?))
     };
     let u32_at = |at: usize| -> Option<u32> {
         Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
     };
-    let cookie = u32_at(0)?;
     let (size, run_flags, header_end, has_offsets) = if cookie == COOKIE_NO_RUN {
         (u32_at(4)? as usize, None, 8, true)
     } else if cookie & 0xFFFF == COOKIE_RUN {
@@ -971,138 +1244,8 @@ pub(crate) fn serialized_unchanged_after_update_ids(
         };
         let len = container_len(i, start)?;
         let body = bytes.get(start..start + len)?;
-        let word = |k: usize| u16::from_le_bytes([body[2 * k], body[2 * k + 1]]);
-
-        if is_run(i) {
-            let runs = word(0) as usize;
-            // 1. Check H ⊆ B
-            let mut r = 0usize;
-            for &low in h_lows {
-                let low32 = low as u32;
-                while r < runs {
-                    let first = word(1 + 2 * r) as u32;
-                    let end = first + word(2 + 2 * r) as u32;
-                    if end < low32 {
-                        r += 1;
-                    } else {
-                        if low32 < first {
-                            return Some(false);
-                        }
-                        break;
-                    }
-                }
-                if r == runs {
-                    return Some(false);
-                }
-            }
-            // 2. Check B ∩ (V \ H) == ∅
-            let mut r = 0usize;
-            let mut hi_p = 0usize;
-            for &vlow in v_lows {
-                while hi_p < h_lows.len() && h_lows[hi_p] < vlow {
-                    hi_p += 1;
-                }
-                if hi_p < h_lows.len() && h_lows[hi_p] == vlow {
-                    continue;
-                }
-                let low32 = vlow as u32;
-                while r < runs {
-                    let first = word(1 + 2 * r) as u32;
-                    let end = first + word(2 + 2 * r) as u32;
-                    if end < low32 {
-                        r += 1;
-                    } else {
-                        if first <= low32 {
-                            return Some(false);
-                        }
-                        break;
-                    }
-                }
-                if r == runs {
-                    break;
-                }
-            }
-        } else if card_of(i)? > 4096 {
-            // Bitmap container: O(1) bit probe per element.
-            for &low in h_lows {
-                if body[(low >> 3) as usize] & (1u8 << (low & 7)) == 0 {
-                    return Some(false);
-                }
-            }
-            let mut hi_p = 0usize;
-            for &vlow in v_lows {
-                while hi_p < h_lows.len() && h_lows[hi_p] < vlow {
-                    hi_p += 1;
-                }
-                if hi_p < h_lows.len() && h_lows[hi_p] == vlow {
-                    continue;
-                }
-                if body[(vlow >> 3) as usize] & (1u8 << (vlow & 7)) != 0 {
-                    return Some(false);
-                }
-            }
-        } else {
-            // Array container: sorted u16 slice of length `n`.
-            let n = body.len() / 2;
-            if n == 0 {
-                if !h_lows.is_empty() {
-                    return Some(false);
-                }
-                continue;
-            }
-            let first = word(0);
-            let last = word(n - 1);
-            // 1. Check H ⊆ B
-            if !h_lows.is_empty() {
-                if h_lows[0] < first || h_lows[h_lows.len() - 1] > last {
-                    return Some(false);
-                }
-                let mut alo = 0usize;
-                for &low in h_lows {
-                    let (mut l, mut r) = (alo, n);
-                    while l < r {
-                        let mid = (l + r) / 2;
-                        if word(mid) < low {
-                            l = mid + 1;
-                        } else {
-                            r = mid;
-                        }
-                    }
-                    if l >= n || word(l) != low {
-                        return Some(false);
-                    }
-                    alo = l + 1;
-                }
-            }
-            // 2. Check B ∩ (V \ H) == ∅
-            if !v_lows.is_empty() && !(v_lows[v_lows.len() - 1] < first || v_lows[0] > last) {
-                let mut alo = 0usize;
-                let mut hi_p = 0usize;
-                for &vlow in v_lows {
-                    if vlow > last {
-                        break;
-                    }
-                    while hi_p < h_lows.len() && h_lows[hi_p] < vlow {
-                        hi_p += 1;
-                    }
-                    if hi_p < h_lows.len() && h_lows[hi_p] == vlow {
-                        continue;
-                    }
-                    let (mut l, mut r) = (alo, n);
-                    while l < r {
-                        let mid = (l + r) / 2;
-                        if word(mid) < vlow {
-                            l = mid + 1;
-                        } else {
-                            r = mid;
-                        }
-                    }
-                    if l < n && word(l) == vlow {
-                        return Some(false);
-                    }
-                    alo = l;
-                }
-            }
+        if !container_unchanged_after_update(body, is_run(i), card_of(i)?, v_lows, h_lows) {
+            return Some(false);
         }
     }
 
@@ -1135,6 +1278,20 @@ impl<W: std::io::Write> CrcWriter<W> {
     }
     fn crc(&self) -> u32 {
         self.crc.clone().finalize()
+    }
+    /// Hash and write `buf` in 256 KiB chunks, running CRC in userspace *before*
+    /// `write_all` so cold file-backed `mmap` pages are faulted in userspace and
+    /// hot in L2 cache before entering the kernel's `copy_from_user` loop.
+    /// Safe for `write_then_rename` because any `write_all` error aborts the save
+    /// and discards the CRC.
+    fn write_all_crc_first(&mut self, buf: &[u8]) -> std::io::Result<()> {
+        const CHUNK: usize = 256 * 1024;
+        for chunk in buf.chunks(CHUNK) {
+            self.crc.update(chunk);
+            self.inner.write_all(chunk)?;
+            self.written += chunk.len() as u64;
+        }
+        Ok(())
     }
 }
 
@@ -1355,6 +1512,20 @@ impl PersistedIndex {
         self.save_inner(path, trigrams, cfg!(not(windows)))
     }
 
+    /// Like [`Self::save_and_map`], taking an already-collected postings vector
+    /// directly without allocating a second copy of the directory entries.
+    /// When `mapped_region` is `Some(region)`, consecutive `Posting::Bytes`
+    /// slices that are adjacent inside `region` are coalesced into a single
+    /// zero-copy `write_all` straight to the checksummed file writer.
+    pub fn save_and_map_postings<'a>(
+        &self,
+        path: &Path,
+        entries: Vec<(Trigram, Posting<'a>)>,
+        mapped_region: Option<&'a [u8]>,
+    ) -> Result<Option<PersistedTrigramIndex>> {
+        self.save_inner_entries(path, entries, mapped_region, cfg!(not(windows)))
+    }
+
     fn save_inner<'a, T, P>(
         &self,
         path: &Path,
@@ -1365,6 +1536,20 @@ impl PersistedIndex {
         T: std::borrow::Borrow<Trigram>,
         P: Into<Posting<'a>>,
     {
+        let entries: Vec<(Trigram, Posting<'a>)> = trigrams
+            .into_iter()
+            .map(|(t, p)| (*t.borrow(), p.into()))
+            .collect();
+        self.save_inner_entries(path, entries, None, map)
+    }
+
+    fn save_inner_entries<'a>(
+        &self,
+        path: &Path,
+        entries: Vec<(Trigram, Posting<'a>)>,
+        mapped_region: Option<&'a [u8]>,
+        map: bool,
+    ) -> Result<Option<PersistedTrigramIndex>> {
         // Saves are serialized process-wide. The watcher's shutdown save, the
         // indexer's final save and periodic checkpoints can all fire at once;
         // letting them race meant two writers sharing a temp file, and the
@@ -1388,8 +1573,7 @@ impl PersistedIndex {
         ));
         let tmp_path = std::path::PathBuf::from(tmp_path);
 
-        let trigrams = trigrams.into_iter().map(|(t, p)| (*t.borrow(), p.into()));
-        let result = self.write_then_rename(path, &tmp_path, trigrams, map);
+        let result = self.write_then_rename(path, &tmp_path, entries, mapped_region, map);
         if result.is_err() {
             let _ = std::fs::remove_file(&tmp_path);
         }
@@ -1400,7 +1584,8 @@ impl PersistedIndex {
         &self,
         path: &Path,
         tmp_path: &Path,
-        trigrams: impl Iterator<Item = (Trigram, Posting<'a>)>,
+        mut entries: Vec<(Trigram, Posting<'a>)>,
+        mapped_region: Option<&'a [u8]>,
         map: bool,
     ) -> Result<Option<PersistedTrigramIndex>> {
         use std::io::{Seek, SeekFrom, Write};
@@ -1426,12 +1611,44 @@ impl PersistedIndex {
             })?;
 
             // Directory: sorted, with each bitmap's offset in the region.
+            // Checkpoints from a mapped base emit all mapped entries already in
+            // sorted order followed by only a handful of newly-added heap
+            // trigrams; merging that tiny unsorted tail avoids sorting 350k+
+            // entries from scratch.
             use rayon::slice::ParallelSliceMut;
-            let mut entries: Vec<(Trigram, Posting<'a>)> = trigrams.collect();
-            entries.par_sort_unstable_by_key(|(t, _)| {
+            let trigram_ord = |t: &Trigram| {
                 let b = t.as_bytes();
                 u32::from_be_bytes([0, b[0], b[1], b[2]])
-            });
+            };
+            let mut sorted_prefix = entries.len();
+            for i in 1..entries.len() {
+                if trigram_ord(&entries[i - 1].0) > trigram_ord(&entries[i].0) {
+                    sorted_prefix = i;
+                    break;
+                }
+            }
+            if sorted_prefix < entries.len() {
+                let tail_len = entries.len() - sorted_prefix;
+                if tail_len.saturating_mul(8) < entries.len() {
+                    let mut tail = entries.split_off(sorted_prefix);
+                    tail.sort_unstable_by_key(|(t, _)| trigram_ord(t));
+                    let mut merged = Vec::with_capacity(entries.len() + tail.len());
+                    let mut it_a = entries.into_iter().peekable();
+                    let mut it_b = tail.into_iter().peekable();
+                    while let (Some(a), Some(b)) = (it_a.peek(), it_b.peek()) {
+                        if trigram_ord(&a.0) <= trigram_ord(&b.0) {
+                            merged.push(it_a.next().unwrap());
+                        } else {
+                            merged.push(it_b.next().unwrap());
+                        }
+                    }
+                    merged.extend(it_a);
+                    merged.extend(it_b);
+                    entries = merged;
+                } else {
+                    entries.par_sort_unstable_by_key(|(t, _)| trigram_ord(t));
+                }
+            }
             let mut dir = Vec::with_capacity(entries.len());
             let mut offset = 0u64;
             for (t, bm) in &entries {
@@ -1459,31 +1676,135 @@ impl PersistedIndex {
             // (7% of a save's instructions, from B6's slicing-by-8 CRC).
             let mut body = std::io::BufWriter::with_capacity(256 * 1024, CrcWriter::new(&file));
             let meta_len = super::meta::write(self, &mut body).with_context(|| err("metadata"))?;
+            // Batch 256 × 16-byte directory entries per `write_all` call.
+            let mut dir_buf = [0u8; 256 * DIR_ENTRY_LEN];
+            let mut used = 0usize;
             for e in &dir {
                 let tb = e.trigram.as_bytes();
-                let ob = e.offset.to_le_bytes();
-                let lb = e.len.to_le_bytes();
-                let rec = [
-                    tb[0], tb[1], tb[2], 0, ob[0], ob[1], ob[2], ob[3], ob[4], ob[5], ob[6], ob[7],
-                    lb[0], lb[1], lb[2], lb[3],
-                ];
-                body.write_all(&rec).with_context(|| err("directory"))?;
+                dir_buf[used] = tb[0];
+                dir_buf[used + 1] = tb[1];
+                dir_buf[used + 2] = tb[2];
+                dir_buf[used + 3] = 0;
+                dir_buf[used + 4..used + 12].copy_from_slice(&e.offset.to_le_bytes());
+                dir_buf[used + 12..used + 16].copy_from_slice(&e.len.to_le_bytes());
+                used += DIR_ENTRY_LEN;
+                if used == dir_buf.len() {
+                    body.write_all(&dir_buf).with_context(|| err("directory"))?;
+                    used = 0;
+                }
             }
-            for (_, posting) in &entries {
-                posting
-                    .write_to(&mut body)
-                    .with_context(|| err("posting lists"))?;
+            if used > 0 {
+                body.write_all(&dir_buf[..used])
+                    .with_context(|| err("directory"))?;
             }
-            drop(entries);
 
-            // Flush explicitly so I/O errors (e.g. disk full) surface here
-            // instead of being silently swallowed when the writer is dropped.
-            crate::faults::io("save.write", path).with_context(|| err("body"))?;
-            let body = body
-                .into_inner()
-                .map_err(|e| e.into_error())
-                .with_context(|| err("body"))?;
-            let crc = body.crc();
+            let crc = if let Some(region) = mapped_region.filter(|r| !r.is_empty()) {
+                // Flush metadata + directory and coalesce consecutive
+                // `Posting::Bytes` slices that lie adjacently inside `region`
+                // into single zero-copy writes straight to `CrcWriter`.
+                let mut crc_writer = body
+                    .into_inner()
+                    .map_err(|e| e.into_error())
+                    .with_context(|| err("directory"))?;
+                const STAGE_FLUSH_BYTES: usize = 256 * 1024;
+                const DIRECT_RUN_MIN_BYTES: usize = 64 * 1024;
+                let r_start = region.as_ptr() as usize;
+                let r_end = r_start + region.len();
+                let mut stage: Vec<u8> = Vec::new();
+                let mut idx = 0usize;
+                while idx < entries.len() {
+                    let mapped_span = match &entries[idx].1 {
+                        Posting::Bytes(b) => {
+                            let b_start = b.as_ptr() as usize;
+                            let b_end = b_start.wrapping_add(b.len());
+                            if b_start >= r_start && b_end <= r_end && b_start <= b_end {
+                                Some((b_start - r_start, b_end - r_start))
+                            } else {
+                                None
+                            }
+                        }
+                        _ => None,
+                    };
+                    if let Some((run_start, mut run_end)) = mapped_span {
+                        idx += 1;
+                        while idx < entries.len() {
+                            if let Posting::Bytes(next) = &entries[idx].1 {
+                                let n_start = next.as_ptr() as usize;
+                                let n_end = n_start.wrapping_add(next.len());
+                                if n_start == r_start + run_end
+                                    && n_end <= r_end
+                                    && n_start <= n_end
+                                {
+                                    run_end += next.len();
+                                    idx += 1;
+                                    continue;
+                                }
+                            }
+                            break;
+                        }
+                        let slice = &region[run_start..run_end];
+                        if slice.len() >= DIRECT_RUN_MIN_BYTES {
+                            if !stage.is_empty() {
+                                crc_writer
+                                    .write_all_crc_first(&stage)
+                                    .with_context(|| err("posting lists"))?;
+                                stage.clear();
+                            }
+                            crc_writer
+                                .write_all_crc_first(slice)
+                                .with_context(|| err("posting lists"))?;
+                        } else {
+                            if stage.len() + slice.len() > STAGE_FLUSH_BYTES && !stage.is_empty() {
+                                crc_writer
+                                    .write_all_crc_first(&stage)
+                                    .with_context(|| err("posting lists"))?;
+                                stage.clear();
+                            }
+                            if stage.capacity() == 0 {
+                                stage.reserve(STAGE_FLUSH_BYTES + 64 * 1024);
+                            }
+                            stage.extend_from_slice(slice);
+                        }
+                    } else {
+                        if stage.len() >= STAGE_FLUSH_BYTES {
+                            crc_writer
+                                .write_all_crc_first(&stage)
+                                .with_context(|| err("posting lists"))?;
+                            stage.clear();
+                        }
+                        if stage.capacity() == 0 {
+                            stage.reserve(STAGE_FLUSH_BYTES + 64 * 1024);
+                        }
+                        entries[idx]
+                            .1
+                            .write_to(&mut stage)
+                            .with_context(|| err("posting lists"))?;
+                        idx += 1;
+                    }
+                }
+                if !stage.is_empty() {
+                    crc_writer
+                        .write_all_crc_first(&stage)
+                        .with_context(|| err("posting lists"))?;
+                }
+                drop(stage);
+                drop(entries);
+                crate::faults::io("save.write", path).with_context(|| err("body"))?;
+                crc_writer.crc()
+            } else {
+                for (_, posting) in &entries {
+                    posting
+                        .write_to(&mut body)
+                        .with_context(|| err("posting lists"))?;
+                }
+                drop(entries);
+                crate::faults::io("save.write", path).with_context(|| err("body"))?;
+                let body = body
+                    .into_inner()
+                    .map_err(|e| e.into_error())
+                    .with_context(|| err("body"))?;
+                body.crc()
+            };
 
             let mut header = Vec::with_capacity(HEADER_LEN);
             header.extend_from_slice(INDEX_MAGIC);
@@ -2760,5 +3081,119 @@ mod stat_error_tests {
             let decoded = RoaringBitmap::deserialize_from(&got[..]).unwrap();
             assert_eq!(decoded, bm);
         }
+    }
+
+    #[test]
+    fn test_save_and_map_postings_coalesced_and_unsorted_tail_bit_identical() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let base_path = dir.path().join("base.idx");
+        let fast_path = dir.path().join("fast.idx");
+        let ref_path = dir.path().join("ref.idx");
+
+        let meta = super::PersistedIndex::new(
+            "fp".to_string(),
+            vec![],
+            vec![],
+            crate::symbols::PersistedSymbols::default(),
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        )
+        .unwrap();
+
+        // Build ~600 sorted base trigrams whose combined bitmap payload exceeds
+        // DIRECT_RUN_MIN_BYTES (8 KiB) so both direct-write and staged paths run.
+        let mut base_entries: Vec<(Trigram, RoaringBitmap)> = Vec::new();
+        for i in 0u32..600 {
+            let b0 = b'a' + ((i / 25) % 25) as u8;
+            let b1 = b'a' + (i % 25) as u8;
+            let t = Trigram::new([b0, b1, b'0']);
+            let mut bm = RoaringBitmap::new();
+            for j in 0..20u32 {
+                bm.insert(i * 3 + j);
+            }
+            base_entries.push((t, bm));
+        }
+
+        let Some(mapped) = meta
+            .save_and_map(&base_path, base_entries.iter().map(|(t, bm)| (*t, bm)))
+            .unwrap()
+        else {
+            return;
+        };
+
+        // Construct a mixed save:
+        // - long contiguous run of mapped `Posting::Bytes`
+        // - modified `Posting::List` in the middle
+        // - short contiguous run of mapped `Posting::Bytes`
+        // - non-mapped `Posting::Bytes` slice (different buffer)
+        // - `Posting::Inline` entry
+        // - small unsorted tail of brand-new trigrams
+        let region = mapped.region_bytes();
+        let mut owned_copy_410 = Vec::new();
+        mapped
+            .decode(&mapped.entries()[410])
+            .serialize_into(&mut owned_copy_410)
+            .unwrap();
+        let mut fast_postings: Vec<(Trigram, super::Posting<'_>)> = Vec::new();
+        let mut ref_postings: Vec<(Trigram, RoaringBitmap)> = Vec::new();
+
+        for (idx, e) in mapped.entries().iter().enumerate() {
+            if idx == 400 {
+                let mut bm = mapped.decode(e);
+                bm.insert(99_999);
+                ref_postings.push((e.trigram, bm.clone()));
+                fast_postings.push((e.trigram, super::Posting::from(bm)));
+            } else if idx == 410 {
+                ref_postings.push((e.trigram, mapped.decode(e)));
+                fast_postings.push((e.trigram, super::Posting::Bytes(&owned_copy_410)));
+            } else if idx == 415 {
+                let mut bm = RoaringBitmap::new();
+                bm.insert(7);
+                bm.insert(70_000);
+                ref_postings.push((e.trigram, bm));
+                fast_postings.push((
+                    e.trigram,
+                    super::Posting::Inline {
+                        ids: [7, 70_000, 0],
+                        len: 2,
+                    },
+                ));
+            } else {
+                let bytes = &region[e.offset as usize..e.offset as usize + e.len as usize];
+                ref_postings.push((e.trigram, mapped.decode(e)));
+                fast_postings.push((e.trigram, super::Posting::Bytes(bytes)));
+            }
+        }
+        // Small unsorted tail (exercises the O(N) tail-merge path in write_then_rename)
+        for &(t, id) in &[
+            (Trigram::new(*b"zz9"), 500u32),
+            (Trigram::new(*b"aa1"), 501u32),
+            (Trigram::new(*b"mm5"), 502u32),
+        ] {
+            let mut bm = RoaringBitmap::new();
+            bm.insert(id);
+            ref_postings.push((t, bm));
+            fast_postings.push((
+                t,
+                super::Posting::Inline {
+                    ids: [id, 0, 0],
+                    len: 1,
+                },
+            ));
+        }
+
+        meta.save_and_map_postings(&fast_path, fast_postings, Some(region))
+            .unwrap();
+        meta.save(&ref_path, ref_postings.iter().map(|(t, bm)| (*t, bm)))
+            .unwrap();
+
+        let fast_bytes = std::fs::read(&fast_path).unwrap();
+        let ref_bytes = std::fs::read(&ref_path).unwrap();
+        assert_eq!(
+            fast_bytes, ref_bytes,
+            "coalesced mapped save must be bit-identical to standard save"
+        );
     }
 }
