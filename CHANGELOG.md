@@ -27,8 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   results.** Counted in CPU instructions on tokio + Django, symbol prefix
   search does 19% less work, regex searches with no literal text 13%
   less, other text, regex and symbol searches 2-9% less, and an index
-  build 3% less. On one machine the wall-clock change was within
-  measurement noise (under 10% on every metric), and memory is unchanged.
+  build 3% less. Measured on one machine against the previous code, symbol
+  searches on 302,000 files (Linux, LLVM, Rust, Kubernetes) took 7-16%
+  less time; every other timing, there and on tokio + Django, moved by
+  less than this machine's noise, and memory is unchanged.
   Results, scores and the saved index file are byte-for-byte the same.
   The savings come from checking short names several bytes at a time,
   skipping Unicode case-folding when every symbol name is plain ASCII,
