@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-062ac019.js";
+            window.path_to_searchindex_js = "../searchindex-0f47f7d4.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-a766537b.js"></script>
@@ -228,6 +228,18 @@ metadata sections across CPU cores, removing duplicate path copies and
 hash-map rebuilds during index load, splitting large symbol-name and
 path-filter scans across cores, caching Rust crate roots per worker,
 and resetting cleared waiting-import tables before final resolution.</li>
+<li><strong><code>fcs</code> searches answer about 2.5 ms sooner.</strong> Searches, symbol and
+reference lookups against a plain <code>http://</code> server now skip the HTTP
+library’s start-up work (an async runtime and the system’s certificate
+bundle) and send the request directly: on tokio + Django a rare-word search
+went from 6.0 to 3.5 ms and a common word from 12.2 to 9.9 ms, with the
+same output. <code>https://</code> servers, proxies set in <code>HTTP_PROXY</code>/<code>ALL_PROXY</code>,
+redirects and compressed answers still go through the full client.</li>
+<li><strong>Re-indexing one edited file, and loading very small indexes, skip the
+parallel set-up</strong> they didn’t need (the edit benchmark is about 15% faster;
+larger builds and loads are unchanged, and the index files are identical).</li>
+<li>The benchmark trends page now draws the per-structure memory charts in
+bytes instead of under “Other measurements” in milliseconds.</li>
 </ul>
 <h3 id="fixed"><a class="header" href="#fixed">Fixed</a></h3>
 <ul>
