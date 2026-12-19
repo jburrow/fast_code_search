@@ -775,7 +775,7 @@ impl Session {
 
     fn client(&self, timeout_ms: u64) -> Result<reqwest::blocking::Client> {
         let total = Duration::from_millis(timeout_ms.max(1)).max(Duration::from_secs(35));
-        http_client_for(&self.server, total)
+        http_client(total)
     }
 
     fn search_server(
@@ -1158,19 +1158,6 @@ pub const TOKEN_ENV: &str = "FCS_TOKEN";
 /// set (for a server behind an authenticating proxy; the server itself
 /// checks no token).
 pub fn http_client(total: Duration) -> Result<reqwest::blocking::Client> {
-    http_client_inner(total, false)
-}
-
-/// Like [`http_client`], skipping OS CA certificate loading when `server` is
-/// plain `http://`.
-pub(crate) fn http_client_for(server: &str, total: Duration) -> Result<reqwest::blocking::Client> {
-    http_client_inner(total, plain_http::is_plain_http(server))
-}
-
-fn http_client_inner(
-    total: Duration,
-    skip_system_certs: bool,
-) -> Result<reqwest::blocking::Client> {
     let mut headers = reqwest::header::HeaderMap::new();
     if let Some(token) = std::env::var(TOKEN_ENV)
         .ok()
@@ -1188,12 +1175,6 @@ fn http_client_inner(
             .timeout(total)
             .default_headers(headers.clone())
     };
-    if skip_system_certs {
-        return builder()
-            .tls_certs_only(Vec::new())
-            .build()
-            .context("building HTTP client");
-    }
     match builder().build() {
         Ok(client) => Ok(client),
         // The TLS setup reads the operating system's CA certificates and
@@ -1253,7 +1234,7 @@ fn check_live(session: &Session, args: &CheckArgs) -> Result<i32> {
         session.server
     ));
     // Reading every file of a large index takes a while.
-    let client = http_client_for(&session.server, Duration::from_secs(3600))?;
+    let client = http_client(Duration::from_secs(3600))?;
     let mut url = format!(
         "{}/api/check?content={}&discovery={}&examples={}",
         session.server,

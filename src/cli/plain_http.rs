@@ -7,7 +7,9 @@
 //! `http://` GET requests directly over `std::net::TcpStream` with zero async
 //! runtime or TLS setup, returning [`PlainGetOutcome::Fallback`] so callers
 //! transparently fall back to `reqwest` for `https://`, proxies, redirects,
-//! compressed bodies, or unusual URLs.
+//! compressed bodies, or unusual URLs. The fallback client loads the CA
+//! certificates as before: a plain `http://` server may redirect to
+//! `https://` (an authenticating proxy in front of it, for example).
 
 use anyhow::{anyhow, Result};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -85,7 +87,9 @@ fn parse_http_server(server: &str) -> Option<ParsedHttpServer<'_>> {
     } else {
         (authority, 80)
     };
-    if host.is_empty() {
+    // An international name needs IDNA (punycode) encoding: leave it to
+    // reqwest.
+    if host.is_empty() || !host.is_ascii() {
         return None;
     }
     Some(ParsedHttpServer {
@@ -377,6 +381,7 @@ mod tests {
 
         assert!(parse_http_server("https://127.0.0.1:8080").is_none());
         assert!(parse_http_server("http://user:pass@127.0.0.1:8080").is_none());
+        assert!(parse_http_server("http://bücher.example:8080").is_none());
     }
 
     #[test]
