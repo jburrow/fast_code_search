@@ -80,19 +80,36 @@ enum TokKind {
 
 #[derive(Debug, Clone, Copy)]
 struct Tok {
-    kind: TokKind,
     start: u32,
     end: u32,
     line: u32,
-    col: u32,
-    end_line: u32,
-    end_col: u32,
+    col: u16,
+    kind: TokKind,
 }
+
+const _: () = assert!(std::mem::size_of::<Tok>() == 16);
 
 impl Tok {
     #[inline]
     fn text<'a>(&self, src: &'a str) -> &'a str {
         &src[self.start as usize..self.end as usize]
+    }
+
+    /// End `(line, col)` of this token, computed on demand (only called when
+    /// closing a definition span rather than stored on every token).
+    #[inline]
+    fn end_pos(&self, src: &str) -> (usize, usize) {
+        if self.kind == TokKind::Str {
+            let slice = &src.as_bytes()[self.start as usize..self.end as usize];
+            if let Some(last_nl) = memchr::memrchr(b'\n', slice) {
+                let nls = crate::search::engine::count_newlines_fast(&slice[..=last_nl]);
+                return (self.line as usize + nls, slice.len() - last_nl - 1);
+            }
+        }
+        (
+            self.line as usize,
+            self.col as usize + (self.end - self.start) as usize,
+        )
     }
 }
 
@@ -188,8 +205,17 @@ fn is_ident_start(b: u8) -> bool {
 }
 
 #[inline(always)]
-fn is_ident_cont(b: u8) -> bool {
-    IDENT_CONT[b as usize]
+fn scan_ident_cont_end(bytes: &[u8], start: usize) -> usize {
+    let ptr = bytes.as_ptr();
+    let len = bytes.len();
+    let mut i = start;
+    // SAFETY: `i < len` guards every pointer dereference; `IDENT_CONT` has 256 entries.
+    unsafe {
+        while i < len && *IDENT_CONT.get_unchecked(*ptr.add(i) as usize) {
+            i += 1;
+        }
+    }
+    i
 }
 
 struct FStrState {
@@ -205,8 +231,12 @@ fn lex_python(source: &str, out: &mut Vec<Tok>) -> Option<()> {
     out.clear();
     let bytes = source.as_bytes();
     let len = bytes.len();
+    if len > u32::MAX as usize {
+        return None;
+    }
     out.reserve((len / 4).max(32));
 
+    let ptr = bytes.as_ptr();
     let mut i = 0usize;
     let mut line = 0u32;
     let mut line_start = 0usize;
@@ -217,25 +247,48 @@ fn lex_python(source: &str, out: &mut Vec<Tok>) -> Option<()> {
     let mut fstr_stack: Vec<FStrState> = Vec::new();
     let mut emitted_on_line = false;
 
+    macro_rules! col_u16 {
+        ($off:expr) => {{
+            let c = $off - line_start;
+            if c > u16::MAX as usize {
+                return None;
+            }
+            c as u16
+        }};
+    }
+
     macro_rules! push_tok {
-        ($kind:expr, $s:expr, $e:expr, $l:expr, $c:expr, $el:expr, $ec:expr) => {
+        ($kind:expr, $s:expr, $e:expr, $l:expr, $c:expr) => {
             out.push(Tok {
-                kind: $kind,
                 start: $s as u32,
                 end: $e as u32,
                 line: $l,
                 col: $c,
-                end_line: $el,
-                end_col: $ec,
+                kind: $kind,
             });
             emitted_on_line = true;
         };
     }
 
+    const SPACES_U64: u64 = 0x2020_2020_2020_2020;
+
     while i < len {
         // Measure leading indentation at the start of a logical line.
         if at_line_start && paren_depth == 0 && fstr_stack.is_empty() {
             let mut indent = 0u32;
+            while i + 8 <= len {
+                // SAFETY: `i + 8 <= len`.
+                let w = unsafe { (ptr.add(i) as *const u64).read_unaligned() };
+                let diff = w ^ SPACES_U64;
+                if diff != 0 {
+                    let adv = (diff.trailing_zeros() >> 3) as usize;
+                    i += adv;
+                    indent += adv as u32;
+                    break;
+                }
+                i += 8;
+                indent += 8;
+            }
             while i < len {
                 match bytes[i] {
                     b' ' => {
@@ -287,17 +340,15 @@ fn lex_python(source: &str, out: &mut Vec<Tok>) -> Option<()> {
             at_line_start = false;
             emitted_on_line = false;
             let top = *indent_stack.last().unwrap();
-            let col = (i - line_start) as u32;
+            let col = col_u16!(i);
             if indent > top {
                 indent_stack.push(indent);
                 out.push(Tok {
-                    kind: TokKind::Indent,
                     start: i as u32,
                     end: i as u32,
                     line,
                     col,
-                    end_line: line,
-                    end_col: col,
+                    kind: TokKind::Indent,
                 });
             } else if indent < top {
                 while let Some(&t) = indent_stack.last() {
@@ -310,13 +361,11 @@ fn lex_python(source: &str, out: &mut Vec<Tok>) -> Option<()> {
                     }
                     indent_stack.pop();
                     out.push(Tok {
-                        kind: TokKind::Dedent,
                         start: i as u32,
                         end: i as u32,
                         line,
                         col,
-                        end_line: line,
-                        end_col: col,
+                        kind: TokKind::Dedent,
                     });
                 }
             }
@@ -363,7 +412,7 @@ fn lex_python(source: &str, out: &mut Vec<Tok>) -> Option<()> {
         // Newlines.
         if b == b'\n' || b == b'\r' {
             let s = i;
-            let c = (i - line_start) as u32;
+            let c = col_u16!(i);
             if b == b'\r' && i + 1 < len && bytes[i + 1] == b'\n' {
                 i += 2;
             } else {
@@ -372,13 +421,11 @@ fn lex_python(source: &str, out: &mut Vec<Tok>) -> Option<()> {
             if paren_depth == 0 && fstr_stack.is_empty() {
                 if emitted_on_line {
                     out.push(Tok {
-                        kind: TokKind::Newline,
                         start: s as u32,
                         end: i as u32,
                         line,
                         col: c,
-                        end_line: line,
-                        end_col: c,
+                        kind: TokKind::Newline,
                     });
                 }
                 at_line_start = true;
@@ -390,7 +437,7 @@ fn lex_python(source: &str, out: &mut Vec<Tok>) -> Option<()> {
         }
 
         let start = i;
-        let col = (i - line_start) as u32;
+        let col = col_u16!(i);
 
         // Check if closing an f-string interpolation `{ ... }`.
         if let Some(fstate) = fstr_stack.last_mut() {
@@ -398,14 +445,14 @@ fn lex_python(source: &str, out: &mut Vec<Tok>) -> Option<()> {
                 fstate.brace_depth += 1;
                 i += 1;
                 paren_depth += 1;
-                push_tok!(TokKind::LBrace, start, i, line, col, line, col + 1);
+                push_tok!(TokKind::LBrace, start, i, line, col);
                 continue;
             } else if b == b'}' && fstate.brace_depth == 0 {
                 // Close interpolation and resume scanning the f-string literal!
                 let fstate = fstr_stack.pop().unwrap();
                 paren_depth = paren_depth.checked_sub(1)?;
                 i += 1;
-                push_tok!(TokKind::RBrace, start, i, line, col, line, col + 1);
+                push_tok!(TokKind::RBrace, start, i, line, col);
                 let opened_interp = scan_string_body(
                     bytes,
                     &mut i,
@@ -419,23 +466,15 @@ fn lex_python(source: &str, out: &mut Vec<Tok>) -> Option<()> {
                     &mut paren_depth,
                 )?;
                 if opened_interp {
-                    let ec = (i - line_start) as u32;
-                    push_tok!(
-                        TokKind::LBrace,
-                        i - 1,
-                        i,
-                        line,
-                        ec.saturating_sub(1),
-                        line,
-                        ec
-                    );
+                    let lc = col_u16!(i - 1);
+                    push_tok!(TokKind::LBrace, i - 1, i, line, lc);
                 }
                 continue;
             } else if b == b'}' {
                 fstate.brace_depth -= 1;
                 i += 1;
                 paren_depth = paren_depth.checked_sub(1)?;
-                push_tok!(TokKind::RBrace, start, i, line, col, line, col + 1);
+                push_tok!(TokKind::RBrace, start, i, line, col);
                 continue;
             } else if (b == b':' || b == b'!') && fstate.brace_depth == 0 {
                 // Format specifier or conversion (`!r`, `:.2f`) inside f-string:
@@ -461,8 +500,8 @@ fn lex_python(source: &str, out: &mut Vec<Tok>) -> Option<()> {
                         return None;
                     }
                     i = j + 1;
-                    let ec = (i - line_start) as u32;
-                    push_tok!(TokKind::RBrace, j, i, line, ec.saturating_sub(1), line, ec);
+                    let rc = col_u16!(j);
+                    push_tok!(TokKind::RBrace, j, i, line, rc);
                     let opened_interp = scan_string_body(
                         bytes,
                         &mut i,
@@ -476,16 +515,8 @@ fn lex_python(source: &str, out: &mut Vec<Tok>) -> Option<()> {
                         &mut paren_depth,
                     )?;
                     if opened_interp {
-                        let ec = (i - line_start) as u32;
-                        push_tok!(
-                            TokKind::LBrace,
-                            i - 1,
-                            i,
-                            line,
-                            ec.saturating_sub(1),
-                            line,
-                            ec
-                        );
+                        let lc = col_u16!(i - 1);
+                        push_tok!(TokKind::LBrace, i - 1, i, line, lc);
                     }
                     continue;
                 }
@@ -510,8 +541,7 @@ fn lex_python(source: &str, out: &mut Vec<Tok>) -> Option<()> {
                 &mut fstr_stack,
                 &mut paren_depth,
             )?;
-            let ec = (i - line_start) as u32;
-            push_tok!(TokKind::Str, start, i, s_line, s_col, line, ec);
+            push_tok!(TokKind::Str, start, i, s_line, s_col);
             continue;
         }
 
@@ -561,33 +591,21 @@ fn lex_python(source: &str, out: &mut Vec<Tok>) -> Option<()> {
                     &mut fstr_stack,
                     &mut paren_depth,
                 )?;
-                let ec = (i - line_start) as u32;
-                push_tok!(TokKind::Str, start, i, s_line, s_col, line, ec);
+                push_tok!(TokKind::Str, start, i, s_line, s_col);
                 if opened_interp {
-                    push_tok!(
-                        TokKind::LBrace,
-                        i - 1,
-                        i,
-                        line,
-                        ec.saturating_sub(1),
-                        line,
-                        ec
-                    );
+                    let lc = col_u16!(i - 1);
+                    push_tok!(TokKind::LBrace, i - 1, i, line, lc);
                 }
                 continue;
             }
 
-            i += 1;
-            while i < len && is_ident_cont(bytes[i]) {
-                i += 1;
-            }
+            i = scan_ident_cont_end(bytes, i + 1);
             let text = &source[start..i];
             let kind = match classify_kw(text) {
                 Some(kw) => TokKind::Kw(kw),
                 None => TokKind::Ident,
             };
-            let ec = (i - line_start) as u32;
-            push_tok!(kind, start, i, line, col, line, ec);
+            push_tok!(kind, start, i, line, col);
             continue;
         }
 
@@ -608,8 +626,7 @@ fn lex_python(source: &str, out: &mut Vec<Tok>) -> Option<()> {
                     break;
                 }
             }
-            let ec = (i - line_start) as u32;
-            push_tok!(TokKind::Num, start, i, line, col, line, ec);
+            push_tok!(TokKind::Num, start, i, line, col);
             continue;
         }
 
@@ -736,47 +753,39 @@ fn lex_python(source: &str, out: &mut Vec<Tok>) -> Option<()> {
             _ => return None,
         };
         i += advance;
-        let ec = col + advance as u32;
-        push_tok!(kind, start, i, line, col, line, ec);
+        push_tok!(kind, start, i, line, col);
     }
 
     if paren_depth != 0 || !fstr_stack.is_empty() {
         return None;
     }
 
+    let c = col_u16!(len);
     if emitted_on_line {
-        let c = (len - line_start) as u32;
         out.push(Tok {
-            kind: TokKind::Newline,
             start: len as u32,
             end: len as u32,
             line,
             col: c,
-            end_line: line,
-            end_col: c,
+            kind: TokKind::Newline,
         });
     }
-    let c = (len - line_start) as u32;
     while indent_stack.len() > 1 {
         indent_stack.pop();
         out.push(Tok {
-            kind: TokKind::Dedent,
             start: len as u32,
             end: len as u32,
             line,
             col: c,
-            end_line: line,
-            end_col: c,
+            kind: TokKind::Dedent,
         });
     }
     out.push(Tok {
-        kind: TokKind::Eof,
         start: len as u32,
         end: len as u32,
         line,
         col: c,
-        end_line: line,
-        end_col: c,
+        kind: TokKind::Eof,
     });
     Some(())
 }
@@ -914,44 +923,130 @@ fn scan_string_body(
     None
 }
 
-struct PyScope<'a> {
-    parent: Option<usize>,
-    bound: FxHashSet<&'a str>,
-    declared_outer: FxHashSet<&'a str>,
+/// Small inline string set for Python scope bindings: holds up to 8 `&str`
+/// entries inline (covering ~90% of Python functions with zero heap allocations)
+/// and spills to `FxHashSet` only for larger scopes.
+enum SmallStrSet<'a> {
+    Small { buf: [&'a str; 8], len: u8 },
+    Large(FxHashSet<&'a str>),
 }
 
+impl<'a> SmallStrSet<'a> {
+    #[inline]
+    fn new() -> Self {
+        Self::Small {
+            buf: [""; 8],
+            len: 0,
+        }
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::Small { len, .. } => *len == 0,
+            Self::Large(set) => set.is_empty(),
+        }
+    }
+
+    #[inline]
+    fn insert(&mut self, s: &'a str) {
+        match self {
+            Self::Small { buf, len } => {
+                let n = *len as usize;
+                for &existing in &buf[..n] {
+                    if existing.len() == s.len() && existing == s {
+                        return;
+                    }
+                }
+                if n < 8 {
+                    buf[n] = s;
+                    *len = (n + 1) as u8;
+                } else {
+                    let mut set = FxHashSet::with_capacity_and_hasher(16, Default::default());
+                    for &existing in &buf[..] {
+                        set.insert(existing);
+                    }
+                    set.insert(s);
+                    *self = Self::Large(set);
+                }
+            }
+            Self::Large(set) => {
+                set.insert(s);
+            }
+        }
+    }
+
+    #[inline]
+    fn contains(&self, s: &str) -> bool {
+        match self {
+            Self::Small { buf, len } => {
+                let slen = s.len();
+                for &existing in &buf[..*len as usize] {
+                    if existing.len() == slen && existing == s {
+                        return true;
+                    }
+                }
+                false
+            }
+            Self::Large(set) => set.contains(s),
+        }
+    }
+}
+
+struct PyScope<'a> {
+    parent: Option<usize>,
+    bound: SmallStrSet<'a>,
+    declared_outer: SmallStrSet<'a>,
+}
+
+/// Flat-storage stack of active binding-target scope lists, avoiding a heap
+/// `Vec<usize>` allocation per `def`/`class`/comprehension frame.
 struct BindingStack {
-    entries: Vec<Vec<usize>>,
+    data: Vec<usize>,
+    starts: Vec<usize>,
 }
 
 impl BindingStack {
     fn new() -> Self {
+        let mut starts = Vec::with_capacity(16);
+        starts.push(0);
         Self {
-            entries: vec![Vec::new()],
+            data: Vec::with_capacity(16),
+            starts,
         }
     }
 
     #[inline]
     fn current(&self) -> &[usize] {
-        self.entries.last().map_or(&[], Vec::as_slice)
+        let start = self.starts.last().copied().unwrap_or(0);
+        &self.data[start..]
     }
 
+    #[inline]
     fn push_isolated(&mut self, scope: usize) {
-        self.entries.push(vec![scope]);
+        self.starts.push(self.data.len());
+        self.data.push(scope);
     }
 
+    #[inline]
     fn push_blocked(&mut self) {
-        self.entries.push(Vec::new());
+        self.starts.push(self.data.len());
     }
 
+    #[inline]
     fn push_comprehension(&mut self, scope: usize) {
-        let mut next = self.current().to_vec();
-        next.push(scope);
-        self.entries.push(next);
+        let prev_start = self.starts.last().copied().unwrap_or(0);
+        let prev_end = self.data.len();
+        self.starts.push(prev_end);
+        self.data.extend_from_within(prev_start..prev_end);
+        self.data.push(scope);
     }
 
+    #[inline]
     fn pop(&mut self) {
-        self.entries.pop();
+        if let Some(start) = self.starts.pop() {
+            self.data.truncate(start);
+        }
     }
 }
 
@@ -971,12 +1066,24 @@ struct BlockFrame {
     opened_binding: bool,
 }
 
+/// Borrowed candidate reference collected during the single pass; converted to
+/// owned `SymbolRef` in `finish()` only after local-variable filtering drops
+/// shadowed locals (saving millions of `String` heap allocations).
+struct RawRef<'a> {
+    name: &'a str,
+    line: u32,
+    column: u32,
+    kind: RefKind,
+    /// Enclosing scope index, or `u32::MAX` for none / attribute access.
+    enclosing: u32,
+}
+
 struct PyExtractor<'a> {
     src: &'a str,
     toks: &'a [Tok],
     pos: usize,
     symbols: Vec<Symbol>,
-    raw_refs: Vec<(SymbolRef, Option<usize>)>,
+    raw_refs: Vec<RawRef<'a>>,
     imports: Vec<ImportStatement>,
     collect_imports: bool,
     scopes: Vec<PyScope<'a>>,
@@ -986,8 +1093,8 @@ struct PyExtractor<'a> {
     indent_level: usize,
     /// Start position of the first `@decorator` immediately preceding a `def`/`class`.
     pending_decorator_start: Option<(usize, usize)>,
-    /// Last non-trivia token end position seen (for closing block spans).
-    last_tok_end: (usize, usize),
+    /// Index of the last non-trivia token seen (for closing block spans on demand).
+    last_tok_idx: Option<usize>,
 }
 
 impl<'a> PyExtractor<'a> {
@@ -1004,17 +1111,24 @@ impl<'a> PyExtractor<'a> {
 
     #[inline]
     fn advance(&mut self) -> Tok {
-        let t = self.toks[self.pos];
-        if self.pos + 1 < self.toks.len() {
-            self.pos += 1;
+        let cur = self.pos;
+        let t = self.toks[cur];
+        if cur + 1 < self.toks.len() {
+            self.pos = cur + 1;
         }
         if !matches!(
             t.kind,
             TokKind::Newline | TokKind::Indent | TokKind::Dedent | TokKind::Eof
         ) {
-            self.last_tok_end = (t.end_line as usize, t.end_col as usize);
+            self.last_tok_idx = Some(cur);
         }
         t
+    }
+
+    #[inline]
+    fn last_tok_end_pos(&self) -> (usize, usize) {
+        self.last_tok_idx
+            .map_or((0, 0), |idx| self.toks[idx].end_pos(self.src))
     }
 
     #[inline]
@@ -1024,19 +1138,17 @@ impl<'a> PyExtractor<'a> {
             return;
         }
         let enclosing = if is_attr {
-            None
+            u32::MAX
         } else {
-            self.open_scopes.last().copied()
+            self.open_scopes.last().map_or(u32::MAX, |&s| s as u32)
         };
-        self.raw_refs.push((
-            SymbolRef {
-                name: name.to_string(),
-                line: tok.line,
-                column: tok.col,
-                kind,
-            },
+        self.raw_refs.push(RawRef {
+            name,
+            line: tok.line,
+            column: tok.col as u32,
+            kind,
             enclosing,
-        ));
+        });
     }
 
     #[inline]
@@ -1047,6 +1159,7 @@ impl<'a> PyExtractor<'a> {
     }
 
     fn close_blocks_to(&mut self, target_indent: usize) {
+        let mut cached_end: Option<(usize, usize)> = None;
         while self
             .blocks
             .last()
@@ -1054,9 +1167,13 @@ impl<'a> PyExtractor<'a> {
         {
             let frame = self.blocks.pop().unwrap();
             if let Some(sym_idx) = frame.symbol_idx {
-                if let Some(span) = &mut self.symbols[sym_idx].span {
-                    span.end_line = self.last_tok_end.0;
-                    span.end_column = self.last_tok_end.1;
+                if self.symbols[sym_idx].span.is_some() {
+                    let (end_line, end_col) =
+                        *cached_end.get_or_insert_with(|| self.last_tok_end_pos());
+                    if let Some(span) = &mut self.symbols[sym_idx].span {
+                        span.end_line = end_line;
+                        span.end_column = end_col;
+                    }
                 }
             }
             if frame.opened_scope {
@@ -1196,6 +1313,7 @@ impl<'a> PyExtractor<'a> {
             let name = name_tok.text(self.src);
             if !name.is_empty() {
                 let idx = self.symbols.len();
+                let (end_line, end_column) = name_tok.end_pos(self.src);
                 self.symbols.push(Symbol {
                     name: name.to_string(),
                     symbol_type: SymbolType::Function,
@@ -1206,8 +1324,8 @@ impl<'a> PyExtractor<'a> {
                     span: Some(Span {
                         start_line: span_start.0,
                         start_column: span_start.1,
-                        end_line: name_tok.end_line as usize,
-                        end_column: name_tok.end_col as usize,
+                        end_line,
+                        end_column,
                     }),
                 });
                 Some(idx)
@@ -1221,8 +1339,8 @@ impl<'a> PyExtractor<'a> {
         let scope_idx = self.scopes.len();
         self.scopes.push(PyScope {
             parent: self.open_scopes.last().copied(),
-            bound: FxHashSet::default(),
-            declared_outer: FxHashSet::default(),
+            bound: SmallStrSet::new(),
+            declared_outer: SmallStrSet::new(),
         });
 
         // Parse parameter list `( ... )`.
@@ -1254,9 +1372,10 @@ impl<'a> PyExtractor<'a> {
                 self.parse_stmt();
             }
             if let Some(idx) = sym_idx {
+                let (end_line, end_col) = self.last_tok_end_pos();
                 if let Some(span) = &mut self.symbols[idx].span {
-                    span.end_line = self.last_tok_end.0;
-                    span.end_column = self.last_tok_end.1;
+                    span.end_line = end_line;
+                    span.end_column = end_col;
                 }
             }
             self.open_scopes.pop();
@@ -1329,6 +1448,7 @@ impl<'a> PyExtractor<'a> {
             let name = name_tok.text(self.src);
             if !name.is_empty() {
                 let idx = self.symbols.len();
+                let (end_line, end_column) = name_tok.end_pos(self.src);
                 self.symbols.push(Symbol {
                     name: name.to_string(),
                     symbol_type: SymbolType::Class,
@@ -1339,8 +1459,8 @@ impl<'a> PyExtractor<'a> {
                     span: Some(Span {
                         start_line: span_start.0,
                         start_column: span_start.1,
-                        end_line: name_tok.end_line as usize,
-                        end_column: name_tok.end_col as usize,
+                        end_line,
+                        end_column,
                     }),
                 });
                 Some(idx)
@@ -1373,9 +1493,10 @@ impl<'a> PyExtractor<'a> {
                 self.parse_stmt();
             }
             if let Some(idx) = sym_idx {
+                let (end_line, end_col) = self.last_tok_end_pos();
                 if let Some(span) = &mut self.symbols[idx].span {
-                    span.end_line = self.last_tok_end.0;
-                    span.end_column = self.last_tok_end.1;
+                    span.end_line = end_line;
+                    span.end_column = end_col;
                 }
             }
             self.binding_stack.pop();
@@ -1702,6 +1823,7 @@ impl<'a> PyExtractor<'a> {
                 } else {
                     name_tok
                 };
+                let (end_line, end_column) = end_tok.end_pos(self.src);
                 self.symbols.push(Symbol {
                     name: name_tok.text(self.src).to_string(),
                     symbol_type: SymbolType::Constant,
@@ -1712,8 +1834,8 @@ impl<'a> PyExtractor<'a> {
                     span: Some(Span {
                         start_line: name_tok.line as usize,
                         start_column: name_tok.col as usize,
-                        end_line: end_tok.end_line as usize,
-                        end_column: end_tok.end_col as usize,
+                        end_line,
+                        end_column,
                     }),
                 });
             }
@@ -1899,8 +2021,8 @@ impl<'a> PyExtractor<'a> {
                 let scope_idx = self.scopes.len();
                 self.scopes.push(PyScope {
                     parent: self.open_scopes.last().copied(),
-                    bound: FxHashSet::default(),
-                    declared_outer: FxHashSet::default(),
+                    bound: SmallStrSet::new(),
+                    declared_outer: SmallStrSet::new(),
                 });
                 let mut expect_param = true;
                 while self.pos < limit && self.peek().kind != TokKind::Colon {
@@ -2253,8 +2375,8 @@ impl<'a> PyExtractor<'a> {
             let scope_idx = self.scopes.len();
             self.scopes.push(PyScope {
                 parent: self.open_scopes.last().copied(),
-                bound: FxHashSet::default(),
-                declared_outer: FxHashSet::default(),
+                bound: SmallStrSet::new(),
+                declared_outer: SmallStrSet::new(),
             });
             self.open_scopes.push(scope_idx);
             self.binding_stack.push_comprehension(scope_idx);
@@ -2351,15 +2473,20 @@ impl<'a> PyExtractor<'a> {
     }
 
     fn finish(mut self) -> (Vec<Symbol>, Vec<ImportStatement>, Vec<SymbolRef>) {
-        // Filter out references shadowed by local variables.
+        // Filter out references shadowed by local variables, allocating owned
+        // `SymbolRef::name` strings only for references that survive filtering.
         let mut refs = Vec::with_capacity(self.raw_refs.len());
-        for (r, enclosing) in self.raw_refs {
+        for r in self.raw_refs {
             let mut is_local = false;
-            let mut at = enclosing;
+            let mut at = if r.enclosing == u32::MAX {
+                None
+            } else {
+                Some(r.enclosing as usize)
+            };
             while let Some(i) = at {
                 let scope = &self.scopes[i];
-                if scope.bound.contains(r.name.as_str())
-                    && !scope.declared_outer.contains(r.name.as_str())
+                if scope.bound.contains(r.name)
+                    && (scope.declared_outer.is_empty() || !scope.declared_outer.contains(r.name))
                 {
                     is_local = true;
                     break;
@@ -2367,7 +2494,12 @@ impl<'a> PyExtractor<'a> {
                 at = scope.parent;
             }
             if !is_local {
-                refs.push(r);
+                refs.push(SymbolRef {
+                    name: r.name.to_string(),
+                    line: r.line,
+                    column: r.column,
+                    kind: r.kind,
+                });
             }
         }
         if !self.symbols.is_sorted_by_key(|s| s.line) {
@@ -2411,7 +2543,7 @@ pub(super) fn extract_python_source(
             blocks: Vec::new(),
             indent_level: 0,
             pending_decorator_start: None,
-            last_tok_end: (0, 0),
+            last_tok_idx: None,
         };
         ex.run();
         let res = ex.finish();
@@ -2504,6 +2636,45 @@ class Handler:
         let sym_keys = |v: &[Symbol]| -> Vec<_> {
             v.iter()
                 .map(|s| (s.name.clone(), s.symbol_type, s.line, s.container.clone()))
+                .collect()
+        };
+        assert_eq!(sym_keys(&fast_syms), sym_keys(&ts_syms));
+        assert_eq!(fast_imps.len(), ts_imps.len());
+        assert_eq!(fast_refs, ts_refs);
+    }
+
+    #[test]
+    fn test_py_fast_large_scope_and_multiline_spans_parity() {
+        let src = r#"
+DOC = """line one
+line two
+line three"""
+
+def many_locals(p1, p2, p3, p4, p5, p6, p7, p8, p9, p10):
+    global SHARED_STATE
+    l1 = p1 + p2
+    l2 = p3 + p4 + p5 + p6 + p7 + p8 + p9 + p10
+    SHARED_STATE = helper_fn(l1, l2)
+    return """multi
+line
+end"""
+"#;
+        let (fast_syms, fast_imps, fast_refs) =
+            extract_python_source(src, true).expect("valid Python should take fast path");
+        let extractor = crate::symbols::SymbolExtractor::new(std::path::Path::new("large.py"));
+        let (ts_syms, ts_imps, ts_refs) = extractor.extract_all_with_refs_tree_sitter(src).unwrap();
+
+        let sym_keys = |v: &[Symbol]| -> Vec<_> {
+            v.iter()
+                .map(|s| {
+                    (
+                        s.name.clone(),
+                        s.symbol_type,
+                        s.line,
+                        s.container.clone(),
+                        s.span,
+                    )
+                })
                 .collect()
         };
         assert_eq!(sym_keys(&fast_syms), sym_keys(&ts_syms));

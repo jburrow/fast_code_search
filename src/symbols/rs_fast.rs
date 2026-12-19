@@ -84,19 +84,36 @@ enum TokKind {
 
 #[derive(Debug, Clone, Copy)]
 struct Tok {
-    kind: TokKind,
     start: u32,
     end: u32,
     line: u32,
-    col: u32,
-    end_line: u32,
-    end_col: u32,
+    col: u16,
+    kind: TokKind,
 }
+
+const _: () = assert!(std::mem::size_of::<Tok>() == 16);
 
 impl Tok {
     #[inline]
     fn text<'a>(&self, src: &'a str) -> &'a str {
         &src[self.start as usize..self.end as usize]
+    }
+
+    /// End `(line, col)` of this token, computed on demand (only called when
+    /// closing a definition span rather than stored on every token).
+    #[inline]
+    fn end_pos(&self, src: &str) -> (usize, usize) {
+        if self.kind == TokKind::Str {
+            let slice = &src.as_bytes()[self.start as usize..self.end as usize];
+            if let Some(last_nl) = memchr::memrchr(b'\n', slice) {
+                let nls = crate::search::engine::count_newlines_fast(&slice[..=last_nl]);
+                return (self.line as usize + nls, slice.len() - last_nl - 1);
+            }
+        }
+        (
+            self.line as usize,
+            self.col as usize + (self.end - self.start) as usize,
+        )
     }
 }
 
@@ -195,14 +212,46 @@ fn is_primitive_type(s: &str) -> bool {
     )
 }
 
-#[inline]
+const IDENT_START: [bool; 256] = {
+    let mut t = [false; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        t[i] = (i >= b'a' as usize && i <= b'z' as usize)
+            || (i >= b'A' as usize && i <= b'Z' as usize)
+            || i == b'_' as usize
+            || i >= 0x80;
+        i += 1;
+    }
+    t
+};
+
+const IDENT_CONT: [bool; 256] = {
+    let mut t = [false; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        t[i] = IDENT_START[i] || (i >= b'0' as usize && i <= b'9' as usize);
+        i += 1;
+    }
+    t
+};
+
+#[inline(always)]
 fn is_ident_start(b: u8) -> bool {
-    b.is_ascii_alphabetic() || b == b'_' || b >= 0x80
+    IDENT_START[b as usize]
 }
 
-#[inline]
-fn is_ident_cont(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80
+#[inline(always)]
+fn scan_ident_cont_end(bytes: &[u8], start: usize) -> usize {
+    let ptr = bytes.as_ptr();
+    let len = bytes.len();
+    let mut i = start;
+    // SAFETY: `i < len` guards every pointer dereference; `IDENT_CONT` has 256 entries.
+    unsafe {
+        while i < len && *IDENT_CONT.get_unchecked(*ptr.add(i) as usize) {
+            i += 1;
+        }
+    }
+    i
 }
 
 /// Lex Rust source into a flat token stream. Returns `None` on unclosed
@@ -211,8 +260,12 @@ fn lex_rust(source: &str, out: &mut Vec<Tok>) -> Option<()> {
     out.clear();
     let bytes = source.as_bytes();
     let len = bytes.len();
+    if len > u32::MAX as usize {
+        return None;
+    }
     out.reserve((len / 4).max(32));
 
+    let ptr = bytes.as_ptr();
     let mut i = 0usize;
     let mut line = 0u32;
     let mut line_start = 0usize;
@@ -220,10 +273,39 @@ fn lex_rust(source: &str, out: &mut Vec<Tok>) -> Option<()> {
     let mut paren_depth = 0u32;
     let mut bracket_depth = 0u32;
 
+    macro_rules! col_u16 {
+        ($off:expr) => {{
+            let c = $off - line_start;
+            if c > u16::MAX as usize {
+                return None;
+            }
+            c as u16
+        }};
+    }
+
+    const SPACES_U64: u64 = 0x2020_2020_2020_2020;
+
     while i < len {
         let b = bytes[i];
         match b {
-            b' ' | b'\t' | b'\r' | b'\x0c' => {
+            b' ' => {
+                i += 1;
+                while i + 8 <= len {
+                    // SAFETY: `i + 8 <= len`.
+                    let w = unsafe { (ptr.add(i) as *const u64).read_unaligned() };
+                    let diff = w ^ SPACES_U64;
+                    if diff != 0 {
+                        i += (diff.trailing_zeros() >> 3) as usize;
+                        break;
+                    }
+                    i += 8;
+                }
+                while i < len && bytes[i] == b' ' {
+                    i += 1;
+                }
+                continue;
+            }
+            b'\t' | b'\r' | b'\x0c' => {
                 i += 1;
                 continue;
             }
@@ -271,22 +353,19 @@ fn lex_rust(source: &str, out: &mut Vec<Tok>) -> Option<()> {
         }
 
         let start = i;
-        let col = (i - line_start) as u32;
+        let col = col_u16!(i);
 
         // Normal string literal `"..."`.
         if b == b'"' {
             let s_line = line;
             i += 1;
             scan_quoted_string(bytes, &mut i, &mut line, &mut line_start)?;
-            let ec = (i - line_start) as u32;
             out.push(Tok {
-                kind: TokKind::Str,
                 start: start as u32,
                 end: i as u32,
                 line: s_line,
                 col,
-                end_line: line,
-                end_col: ec,
+                kind: TokKind::Str,
             });
             continue;
         }
@@ -295,19 +374,13 @@ fn lex_rust(source: &str, out: &mut Vec<Tok>) -> Option<()> {
         if b == b'r' || b == b'b' || b == b'c' {
             // Raw identifier `r#ident`
             if b == b'r' && i + 2 < len && bytes[i + 1] == b'#' && is_ident_start(bytes[i + 2]) {
-                i += 3;
-                while i < len && is_ident_cont(bytes[i]) {
-                    i += 1;
-                }
-                let ec = (i - line_start) as u32;
+                i = scan_ident_cont_end(bytes, i + 3);
                 out.push(Tok {
-                    kind: TokKind::Ident,
                     start: start as u32,
                     end: i as u32,
                     line,
                     col,
-                    end_line: line,
-                    end_col: ec,
+                    kind: TokKind::Ident,
                 });
                 continue;
             }
@@ -316,15 +389,12 @@ fn lex_rust(source: &str, out: &mut Vec<Tok>) -> Option<()> {
                 let s_line = line;
                 i += 2;
                 scan_quoted_string(bytes, &mut i, &mut line, &mut line_start)?;
-                let ec = (i - line_start) as u32;
                 out.push(Tok {
-                    kind: TokKind::Str,
                     start: start as u32,
                     end: i as u32,
                     line: s_line,
                     col,
-                    end_line: line,
-                    end_col: ec,
+                    kind: TokKind::Str,
                 });
                 continue;
             }
@@ -332,15 +402,12 @@ fn lex_rust(source: &str, out: &mut Vec<Tok>) -> Option<()> {
             if b == b'b' && i + 1 < len && bytes[i + 1] == b'\'' {
                 i += 2;
                 scan_char_literal_body(bytes, &mut i)?;
-                let ec = (i - line_start) as u32;
                 out.push(Tok {
-                    kind: TokKind::Num,
                     start: start as u32,
                     end: i as u32,
                     line,
                     col,
-                    end_line: line,
-                    end_col: ec,
+                    kind: TokKind::Num,
                 });
                 continue;
             }
@@ -362,15 +429,12 @@ fn lex_rust(source: &str, out: &mut Vec<Tok>) -> Option<()> {
                     let s_line = line;
                     i = j + 1;
                     scan_raw_string(bytes, &mut i, &mut line, &mut line_start, hashes)?;
-                    let ec = (i - line_start) as u32;
                     out.push(Tok {
-                        kind: TokKind::Str,
                         start: start as u32,
                         end: i as u32,
                         line: s_line,
                         col,
-                        end_line: line,
-                        end_col: ec,
+                        kind: TokKind::Str,
                     });
                     continue;
                 }
@@ -385,15 +449,12 @@ fn lex_rust(source: &str, out: &mut Vec<Tok>) -> Option<()> {
             if bytes[i + 1] == b'\\' {
                 i += 1;
                 scan_char_literal_body(bytes, &mut i)?;
-                let ec = (i - line_start) as u32;
                 out.push(Tok {
-                    kind: TokKind::Num,
                     start: start as u32,
                     end: i as u32,
                     line,
                     col,
-                    end_line: line,
-                    end_col: ec,
+                    kind: TokKind::Num,
                 });
                 continue;
             }
@@ -401,56 +462,41 @@ fn lex_rust(source: &str, out: &mut Vec<Tok>) -> Option<()> {
             let ch_len = source[i + 1..].chars().next().map_or(0, char::len_utf8);
             if ch_len > 0 && i + 1 + ch_len < len && bytes[i + 1 + ch_len] == b'\'' {
                 i = i + 1 + ch_len + 1;
-                let ec = (i - line_start) as u32;
                 out.push(Tok {
-                    kind: TokKind::Num,
                     start: start as u32,
                     end: i as u32,
                     line,
                     col,
-                    end_line: line,
-                    end_col: ec,
+                    kind: TokKind::Num,
                 });
                 continue;
             }
             // Otherwise lifetime `'ident` or `'_`.
-            i += 1;
-            while i < len && is_ident_cont(bytes[i]) {
-                i += 1;
-            }
-            let ec = (i - line_start) as u32;
+            i = scan_ident_cont_end(bytes, i + 1);
             out.push(Tok {
-                kind: TokKind::Lifetime,
                 start: start as u32,
                 end: i as u32,
                 line,
                 col,
-                end_line: line,
-                end_col: ec,
+                kind: TokKind::Lifetime,
             });
             continue;
         }
 
         // Identifiers and keywords.
         if is_ident_start(b) {
-            i += 1;
-            while i < len && is_ident_cont(bytes[i]) {
-                i += 1;
-            }
+            i = scan_ident_cont_end(bytes, i + 1);
             let text = &source[start..i];
             let kind = match classify_kw(text) {
                 Some(kw) => TokKind::Kw(kw),
                 None => TokKind::Ident,
             };
-            let ec = (i - line_start) as u32;
             out.push(Tok {
-                kind,
                 start: start as u32,
                 end: i as u32,
                 line,
                 col,
-                end_line: line,
-                end_col: ec,
+                kind,
             });
             continue;
         }
@@ -472,15 +518,12 @@ fn lex_rust(source: &str, out: &mut Vec<Tok>) -> Option<()> {
                     break;
                 }
             }
-            let ec = (i - line_start) as u32;
             out.push(Tok {
-                kind: TokKind::Num,
                 start: start as u32,
                 end: i as u32,
                 line,
                 col,
-                end_line: line,
-                end_col: ec,
+                kind: TokKind::Num,
             });
             continue;
         }
@@ -568,15 +611,12 @@ fn lex_rust(source: &str, out: &mut Vec<Tok>) -> Option<()> {
             _ => (TokKind::Other, 1),
         };
         i += adv;
-        let ec = col + adv as u32;
         out.push(Tok {
-            kind,
             start: start as u32,
             end: i as u32,
             line,
             col,
-            end_line: line,
-            end_col: ec,
+            kind,
         });
     }
 
@@ -586,15 +626,13 @@ fn lex_rust(source: &str, out: &mut Vec<Tok>) -> Option<()> {
 
     demote_contextual_keywords(out);
 
-    let c = (len - line_start) as u32;
+    let c = col_u16!(len);
     out.push(Tok {
-        kind: TokKind::Eof,
         start: len as u32,
         end: len as u32,
         line,
         col: c,
-        end_line: line,
-        end_col: c,
+        kind: TokKind::Eof,
     });
     Some(())
 }
@@ -783,7 +821,7 @@ impl<'a> RsExtractor<'a> {
             self.refs.push(SymbolRef {
                 name: name.to_string(),
                 line: tok.line,
-                column: tok.col,
+                column: tok.col as u32,
                 kind,
             });
         }
@@ -1100,8 +1138,9 @@ impl<'a> RsExtractor<'a> {
                     if let Some(frame) = self.braces.pop() {
                         if let Some(idx) = frame.symbol_idx {
                             if let Some(span) = &mut self.symbols[idx].span {
-                                span.end_line = rb.end_line as usize;
-                                span.end_column = rb.end_col as usize;
+                                let (el, ec) = rb.end_pos(self.src);
+                                span.end_line = el;
+                                span.end_column = ec;
                             }
                         }
                     }
@@ -1458,6 +1497,7 @@ impl<'a> RsExtractor<'a> {
             });
         }
         let sym_idx = self.symbols.len();
+        let (end_line, end_column) = name_tok.end_pos(self.src);
         self.symbols.push(Symbol {
             name: name.to_string(),
             symbol_type: SymbolType::Module,
@@ -1468,8 +1508,8 @@ impl<'a> RsExtractor<'a> {
             span: Some(Span {
                 start_line: span_start.0,
                 start_column: span_start.1,
-                end_line: name_tok.end_line as usize,
-                end_column: name_tok.end_col as usize,
+                end_line,
+                end_column,
             }),
         });
         if self.peek().kind == TokKind::LBrace {
@@ -1481,8 +1521,9 @@ impl<'a> RsExtractor<'a> {
         } else if self.peek().kind == TokKind::Semi {
             let semi = self.advance();
             if let Some(span) = &mut self.symbols[sym_idx].span {
-                span.end_line = semi.end_line as usize;
-                span.end_column = semi.end_col as usize;
+                let (el, ec) = semi.end_pos(self.src);
+                span.end_line = el;
+                span.end_column = ec;
             }
         }
     }
@@ -1498,6 +1539,7 @@ impl<'a> RsExtractor<'a> {
         let name_tok = self.advance();
         let is_method = self.in_decl_list();
         let sym_idx = self.symbols.len();
+        let (end_line, end_column) = name_tok.end_pos(self.src);
         self.symbols.push(Symbol {
             name: name_tok.text(self.src).to_string(),
             symbol_type: if is_method {
@@ -1512,8 +1554,8 @@ impl<'a> RsExtractor<'a> {
             span: Some(Span {
                 start_line: span_start.0,
                 start_column: span_start.1,
-                end_line: name_tok.end_line as usize,
-                end_column: name_tok.end_col as usize,
+                end_line,
+                end_column,
             }),
         });
 
@@ -1563,8 +1605,9 @@ impl<'a> RsExtractor<'a> {
             // Trait/extern signature item -> Method.
             self.symbols[sym_idx].symbol_type = SymbolType::Method;
             if let Some(span) = &mut self.symbols[sym_idx].span {
-                span.end_line = semi.end_line as usize;
-                span.end_column = semi.end_col as usize;
+                let (el, ec) = semi.end_pos(self.src);
+                span.end_line = el;
+                span.end_column = ec;
             }
         }
     }
@@ -1577,6 +1620,7 @@ impl<'a> RsExtractor<'a> {
         }
         let name_tok = self.advance();
         let sym_idx = self.symbols.len();
+        let (end_line, end_column) = name_tok.end_pos(self.src);
         self.symbols.push(Symbol {
             name: name_tok.text(self.src).to_string(),
             symbol_type: SymbolType::Struct,
@@ -1587,8 +1631,8 @@ impl<'a> RsExtractor<'a> {
             span: Some(Span {
                 start_line: span_start.0,
                 start_column: span_start.1,
-                end_line: name_tok.end_line as usize,
-                end_column: name_tok.end_col as usize,
+                end_line,
+                end_column,
             }),
         });
         self.scan_generics();
@@ -1610,8 +1654,9 @@ impl<'a> RsExtractor<'a> {
         } else if self.peek().kind == TokKind::Semi {
             let semi = self.advance();
             if let Some(span) = &mut self.symbols[sym_idx].span {
-                span.end_line = semi.end_line as usize;
-                span.end_column = semi.end_col as usize;
+                let (el, ec) = semi.end_pos(self.src);
+                span.end_line = el;
+                span.end_column = ec;
             }
         }
     }
@@ -1638,8 +1683,9 @@ impl<'a> RsExtractor<'a> {
         if self.peek().kind == TokKind::RBrace {
             let rb = self.advance();
             if let Some(span) = &mut self.symbols[sym_idx].span {
-                span.end_line = rb.end_line as usize;
-                span.end_column = rb.end_col as usize;
+                let (el, ec) = rb.end_pos(self.src);
+                span.end_line = el;
+                span.end_column = ec;
             }
         }
     }
@@ -1652,6 +1698,7 @@ impl<'a> RsExtractor<'a> {
         }
         let name_tok = self.advance();
         let sym_idx = self.symbols.len();
+        let (end_line, end_column) = name_tok.end_pos(self.src);
         self.symbols.push(Symbol {
             name: name_tok.text(self.src).to_string(),
             symbol_type: SymbolType::Enum,
@@ -1662,8 +1709,8 @@ impl<'a> RsExtractor<'a> {
             span: Some(Span {
                 start_line: span_start.0,
                 start_column: span_start.1,
-                end_line: name_tok.end_line as usize,
-                end_column: name_tok.end_col as usize,
+                end_line,
+                end_column,
             }),
         });
         self.scan_generics();
@@ -1712,8 +1759,9 @@ impl<'a> RsExtractor<'a> {
             if self.peek().kind == TokKind::RBrace {
                 let rb = self.advance();
                 if let Some(span) = &mut self.symbols[sym_idx].span {
-                    span.end_line = rb.end_line as usize;
-                    span.end_column = rb.end_col as usize;
+                    let (el, ec) = rb.end_pos(self.src);
+                    span.end_line = el;
+                    span.end_column = ec;
                 }
             }
         }
@@ -1727,6 +1775,7 @@ impl<'a> RsExtractor<'a> {
         }
         let name_tok = self.advance();
         let sym_idx = self.symbols.len();
+        let (end_line, end_column) = name_tok.end_pos(self.src);
         self.symbols.push(Symbol {
             name: name_tok.text(self.src).to_string(),
             symbol_type: SymbolType::Trait,
@@ -1737,8 +1786,8 @@ impl<'a> RsExtractor<'a> {
             span: Some(Span {
                 start_line: span_start.0,
                 start_column: span_start.1,
-                end_line: name_tok.end_line as usize,
-                end_column: name_tok.end_col as usize,
+                end_line,
+                end_column,
             }),
         });
         self.scan_generics();
@@ -1759,8 +1808,9 @@ impl<'a> RsExtractor<'a> {
         } else if self.peek().kind == TokKind::Semi {
             let semi = self.advance();
             if let Some(span) = &mut self.symbols[sym_idx].span {
-                span.end_line = semi.end_line as usize;
-                span.end_column = semi.end_col as usize;
+                let (el, ec) = semi.end_pos(self.src);
+                span.end_line = el;
+                span.end_column = ec;
             }
         }
     }
@@ -1827,12 +1877,13 @@ impl<'a> RsExtractor<'a> {
             let last = self.toks[header_end - 1];
             let name = self.src[first.start as usize..last.end as usize].trim();
             // Match `fast_walk.rs`: single-line target gets full impl span; multi-line gets None.
-            let span = if first.line == last.end_line {
+            let (last_end_line, last_end_col) = last.end_pos(self.src);
+            let span = if first.line as usize == last_end_line {
                 Some(Span {
                     start_line: span_start.0,
                     start_column: span_start.1,
-                    end_line: last.end_line as usize,
-                    end_column: last.end_col as usize,
+                    end_line: last_end_line,
+                    end_column: last_end_col,
                 })
             } else {
                 None
@@ -1875,6 +1926,7 @@ impl<'a> RsExtractor<'a> {
         }
         let name_tok = self.advance();
         let sym_idx = self.symbols.len();
+        let (end_line, end_column) = name_tok.end_pos(self.src);
         self.symbols.push(Symbol {
             name: name_tok.text(self.src).to_string(),
             symbol_type: SymbolType::Type,
@@ -1885,8 +1937,8 @@ impl<'a> RsExtractor<'a> {
             span: Some(Span {
                 start_line: span_start.0,
                 start_column: span_start.1,
-                end_line: name_tok.end_line as usize,
-                end_column: name_tok.end_col as usize,
+                end_line,
+                end_column,
             }),
         });
         self.scan_generics();
@@ -1894,8 +1946,9 @@ impl<'a> RsExtractor<'a> {
         if self.peek().kind == TokKind::Semi {
             let semi = self.advance();
             if let Some(span) = &mut self.symbols[sym_idx].span {
-                span.end_line = semi.end_line as usize;
-                span.end_column = semi.end_col as usize;
+                let (el, ec) = semi.end_pos(self.src);
+                span.end_line = el;
+                span.end_column = ec;
             }
         }
     }
@@ -1911,6 +1964,7 @@ impl<'a> RsExtractor<'a> {
         }
         let name_tok = self.advance();
         let sym_idx = self.symbols.len();
+        let (end_line, end_column) = name_tok.end_pos(self.src);
         self.symbols.push(Symbol {
             name: name_tok.text(self.src).to_string(),
             symbol_type: SymbolType::Constant,
@@ -1921,8 +1975,8 @@ impl<'a> RsExtractor<'a> {
             span: Some(Span {
                 start_line: span_start.0,
                 start_column: span_start.1,
-                end_line: name_tok.end_line as usize,
-                end_column: name_tok.end_col as usize,
+                end_line,
+                end_column,
             }),
         });
         if self.peek().kind == TokKind::Colon {
@@ -1936,8 +1990,9 @@ impl<'a> RsExtractor<'a> {
             if brace == 0 && k == TokKind::Semi {
                 let semi = self.advance();
                 if let Some(span) = &mut self.symbols[sym_idx].span {
-                    span.end_line = semi.end_line as usize;
-                    span.end_column = semi.end_col as usize;
+                    let (el, ec) = semi.end_pos(self.src);
+                    span.end_line = el;
+                    span.end_column = ec;
                 }
                 break;
             }
@@ -1978,6 +2033,7 @@ impl<'a> RsExtractor<'a> {
         }
         let name_tok = self.advance();
         let sym_idx = self.symbols.len();
+        let (end_line, end_column) = name_tok.end_pos(self.src);
         self.symbols.push(Symbol {
             name: name_tok.text(self.src).to_string(),
             symbol_type: SymbolType::Macro,
@@ -1988,8 +2044,8 @@ impl<'a> RsExtractor<'a> {
             span: Some(Span {
                 start_line: span_start.0,
                 start_column: span_start.1,
-                end_line: name_tok.end_line as usize,
-                end_column: name_tok.end_col as usize,
+                end_line,
+                end_column,
             }),
         });
         let end_tok = match self.peek().kind {
@@ -2018,8 +2074,9 @@ impl<'a> RsExtractor<'a> {
             _ => name_tok,
         };
         if let Some(span) = &mut self.symbols[sym_idx].span {
-            span.end_line = end_tok.end_line as usize;
-            span.end_column = end_tok.end_col as usize;
+            let (el, ec) = end_tok.end_pos(self.src);
+            span.end_line = el;
+            span.end_column = ec;
         }
     }
 

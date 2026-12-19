@@ -244,15 +244,7 @@ impl<'a> SymbolLines<'a> {
                     slice
                 }
             };
-            if memchr::memchr(0, raw).is_some() {
-                return None;
-            }
-            let line = if crate::index::lazy_file_store::is_ascii_fast(raw) {
-                // SAFETY: `is_ascii_fast` verified every byte is `< 0x80`.
-                unsafe { std::str::from_utf8_unchecked(raw) }
-            } else {
-                std::str::from_utf8(raw).ok()?
-            };
+            let line = validate_line_utf8(raw)?.0;
             lines.push((want, line));
         }
         Some(Self { lines })
@@ -489,12 +481,24 @@ impl SearchEngine {
         rank_mode: RankMode,
     ) -> (Vec<SearchMatch>, SearchRankingInfo) {
         let primary_lower = terms.term.1.as_str();
+        let sym_ci =
+            if !candidates.is_empty() && primary_lower.is_ascii() && !primary_lower.is_empty() {
+                let ql_bytes = primary_lower.as_bytes();
+                let all_ascii = self.symbol_cache.names_all_ascii();
+                Some((
+                    AsciiCiNeedle::new(ql_bytes),
+                    !all_ascii && (ql_bytes.contains(&b's') || ql_bytes.contains(&b'k')),
+                ))
+            } else {
+                None
+            };
+        let sym_ci_ref = sym_ci.as_ref().map(|(n, sk)| (n, *sk));
         self.run_candidates(
             candidates,
             rank_mode,
             limits,
             |_, meta| meta.query_score(primary_lower),
-            |doc_id, run| self.search_in_document_terms(doc_id, terms, run),
+            |doc_id, run| self.search_in_document_terms(doc_id, terms, sym_ci_ref, run),
         )
     }
 
@@ -857,6 +861,9 @@ impl SearchEngine {
             let mut name_bits: Option<Option<Vec<u64>>> = None;
             let name_count = self.symbol_cache.name_count();
             let mut scanned_syms = 0usize;
+            let hoisted_needle =
+                (!opts.case_sensitive && !opts.whole_word && query_lower.is_ascii())
+                    .then(|| AsciiCiNeedle::new(query_lower.as_bytes()));
 
             'prune: while idx < upper_ranked.len() {
                 if name_bits.is_none()
@@ -903,6 +910,7 @@ impl SearchEngine {
                                 &query_lower,
                                 opts,
                                 name_bits_ref,
+                                hoisted_needle.as_ref(),
                                 &doc_run,
                             ),
                         )
@@ -1005,6 +1013,11 @@ impl SearchEngine {
             None
         };
         let name_bits_ref = name_bits.as_deref();
+        let hoisted_needle = (name_bits_ref.is_none()
+            && !opts.case_sensitive
+            && !opts.whole_word
+            && query_lower.is_ascii())
+        .then(|| AsciiCiNeedle::new(query_lower.as_bytes()));
 
         let selected: roaring::RoaringBitmap =
             scored.iter().take(keep).map(|&(_, id, _, _)| id).collect();
@@ -1030,6 +1043,7 @@ impl SearchEngine {
                     &query_lower,
                     opts,
                     name_bits_ref,
+                    hoisted_needle.as_ref(),
                     run,
                 )
             },
@@ -1584,12 +1598,27 @@ impl SearchEngine {
             }
         };
         let candidates = self.apply_path_filter(candidate_docs, &path_filter);
+        let all_ascii = self.symbol_cache.names_all_ascii();
+        let exact_ci = match &analysis.fast_path {
+            Some(crate::search::regex_search::FastRegexPath::ExactAsciiCi { lower })
+                if !lower.is_empty() =>
+            {
+                let lb = lower.as_bytes();
+                Some((
+                    AsciiCiNeedle::new(lb),
+                    !all_ascii && (lb.contains(&b's') || lb.contains(&b'k')),
+                    lower.as_str(),
+                ))
+            }
+            _ => None,
+        };
+        let exact_ci_ref = exact_ci.as_ref().map(|(n, sk, lo)| (n, *sk, *lo));
         Ok(self.run_candidates(
             &candidates,
             rank_mode,
             limits,
             |_, meta| meta.base_score,
-            |doc_id, run| self.search_in_document_regex(doc_id, &analysis, run),
+            |doc_id, run| self.search_in_document_regex(doc_id, &analysis, exact_ci_ref, run),
         ))
     }
 
@@ -1841,6 +1870,7 @@ impl SearchEngine {
             query_lower,
             opts,
             None,
+            None,
             run,
         )
     }
@@ -1848,7 +1878,8 @@ impl SearchEngine {
     /// [`Self::search_symbols_in_document_opts`], optionally using a precomputed
     /// `name_bits` bitset (from [`crate::symbols::SymbolStore::matching_name_bits`])
     /// to test each [`crate::symbols::PackedSymbol::name`] in O(1) without
-    /// scanning symbol name text per file.
+    /// scanning symbol name text per file, or a hoisted [`AsciiCiNeedle`].
+    #[allow(clippy::too_many_arguments)]
     fn search_symbols_in_document_with_filter(
         &self,
         doc_id: u32,
@@ -1856,13 +1887,14 @@ impl SearchEngine {
         query_lower: &str,
         opts: SearchOptions,
         name_bits: Option<&[u64]>,
+        hoisted_needle: Option<&AsciiCiNeedle<'_>>,
         run: &QueryRun,
     ) -> Option<DocHits> {
         // Consult the symbol cache BEFORE touching file content: most
         // candidates have no matching symbol and must cost no I/O.
         let symbols = self.symbol_cache.get(doc_id)?;
         let packed = symbols.packed();
-        let mut matching_symbols: Vec<(&str, SymbolType, usize)> = Vec::new();
+        let mut matching_symbols: Vec<(&str, SymbolType, usize, usize)> = Vec::new();
         let mut wanted_lines: Vec<usize> = Vec::new();
         if let Some(bits) = name_bits {
             for s in packed {
@@ -1872,7 +1904,7 @@ impl SearchEngine {
                     let name = symbols.name(s.name);
                     let kind = SymbolType::from_index(s.kind());
                     let line = s.line as usize;
-                    matching_symbols.push((name, kind, line));
+                    matching_symbols.push((name, kind, line, s.column() as usize));
                     if kind != SymbolType::FileName && wanted_lines.last() != Some(&line) {
                         wanted_lines.push(line);
                     }
@@ -1882,15 +1914,25 @@ impl SearchEngine {
             let ql_bytes = query_lower.as_bytes();
             let oq_bytes = original_query.as_bytes();
             let query_is_ascii = query_lower.is_ascii() && !ql_bytes.is_empty();
-            let query_has_sk =
-                query_is_ascii && (ql_bytes.contains(&b's') || ql_bytes.contains(&b'k'));
-            let ascii_needle = AsciiCiNeedle::new(ql_bytes);
+            let all_ascii = self.symbol_cache.names_all_ascii();
+            let query_has_sk = !all_ascii
+                && query_is_ascii
+                && (ql_bytes.contains(&b's') || ql_bytes.contains(&b'k'));
+            let local_needle;
+            let ascii_needle = match hoisted_needle {
+                Some(n) => n,
+                None => {
+                    local_needle = AsciiCiNeedle::new(ql_bytes);
+                    &local_needle
+                }
+            };
             let name_matches = |name: &str| -> bool {
                 match (opts.case_sensitive, opts.whole_word) {
                     (true, true) => name == original_query,
                     (true, false) => contains_bytes_fast(name.as_bytes(), oq_bytes),
                     (false, true) => {
-                        name.eq_ignore_ascii_case(original_query) || *fold_str(name) == *query_lower
+                        name.eq_ignore_ascii_case(original_query)
+                            || (!all_ascii && *fold_str(name) == *query_lower)
                     }
                     (false, false) => {
                         if query_is_ascii && (!query_has_sk || name.is_ascii()) {
@@ -1906,7 +1948,7 @@ impl SearchEngine {
                 if name_matches(name) {
                     let kind = SymbolType::from_index(s.kind());
                     let line = s.line as usize;
-                    matching_symbols.push((name, kind, line));
+                    matching_symbols.push((name, kind, line, s.column() as usize));
                     if kind != SymbolType::FileName && wanted_lines.last() != Some(&line) {
                         wanted_lines.push(line);
                     }
@@ -1936,7 +1978,7 @@ impl SearchEngine {
             let mut matches =
                 DocHits::with_capacity(matching_symbols.len(), matching_symbols.len() * 64);
 
-            for &(sym_name, sym_type, sym_line) in &matching_symbols {
+            for &(sym_name, sym_type, sym_line, sym_col) in &matching_symbols {
                 if !run.take_match() {
                     break;
                 }
@@ -1967,7 +2009,7 @@ impl SearchEngine {
                 // disk since (watching off, or not caught up), the recorded line
                 // may now hold something else: report the definition only while
                 // its name is still on that line, never an unrelated line.
-                if !contains_bytes_fast(line.as_bytes(), sym_name.as_bytes()) {
+                if !line_has_symbol_at_col(line.as_bytes(), sym_name.as_bytes(), sym_col) {
                     continue;
                 }
 
@@ -2121,6 +2163,7 @@ impl SearchEngine {
         &self,
         doc_id: u32,
         analysis: &RegexAnalysis,
+        exact_ci_matcher: Option<(&AsciiCiNeedle<'_>, bool, &str)>,
         run: &QueryRun,
     ) -> Option<DocHits> {
         use crate::search::regex_search::FastRegexPath;
@@ -2143,21 +2186,9 @@ impl SearchEngine {
         let dependency_boost = RankingWeights::DEFAULT.dependency_boost(dependency_count);
         let expected_size = self.expected_size_hint(doc_id);
 
-        // Pre-compute hoisted ASCII case-insensitive matcher once per document for ExactAsciiCi.
-        let exact_ci_matcher = match &analysis.fast_path {
-            Some(FastRegexPath::ExactAsciiCi { lower }) if !lower.is_empty() => {
-                let lb = lower.as_bytes();
-                Some((
-                    AsciiCiNeedle::new(lb),
-                    lb.contains(&b's') || lb.contains(&b'k'),
-                    lower.as_str(),
-                ))
-            }
-            _ => None,
-        };
         let exact_ci_matches = |name: &str| -> bool {
-            if let Some((needle, has_sk, lower)) = &exact_ci_matcher {
-                if !*has_sk || name.is_ascii() {
+            if let Some((needle, has_sk, lower)) = exact_ci_matcher {
+                if !has_sk || name.is_ascii() {
                     needle.contains_bytes(name.as_bytes())
                 } else {
                     contains_case_insensitive(name, lower)
@@ -2904,6 +2935,7 @@ impl SearchEngine {
         &self,
         doc_id: u32,
         terms: &TermSet,
+        sym_ci: Option<(&AsciiCiNeedle<'_>, bool)>,
         run: &QueryRun,
     ) -> Option<DocHits> {
         let (original_query, query_lower) = (terms.term.0.as_str(), terms.term.1.as_str());
@@ -2948,18 +2980,9 @@ impl SearchEngine {
             }
         };
 
-        // Pre-compute hoisted ASCII case-insensitive matcher once per document so
-        // checking symbols on matching lines avoids re-running `select_rare_pair`.
-        let ql_bytes = query_lower.as_bytes();
-        let sym_ci = (query_lower.is_ascii() && !ql_bytes.is_empty()).then(|| {
-            (
-                AsciiCiNeedle::new(ql_bytes),
-                ql_bytes.contains(&b's') || ql_bytes.contains(&b'k'),
-            )
-        });
         let sym_name_matches = |n: &str| -> bool {
-            if let Some((needle, has_sk)) = &sym_ci {
-                if !*has_sk || n.is_ascii() {
+            if let Some((needle, has_sk)) = sym_ci {
+                if !has_sk || n.is_ascii() {
                     needle.contains_bytes(n.as_bytes())
                 } else {
                     contains_case_insensitive(n, query_lower)
@@ -2978,6 +3001,10 @@ impl SearchEngine {
             let mut maps = SymbolLineMaps::build(symbols);
             let mut seen = 0usize;
 
+            let use_ascii_ci = !opts.case_sensitive
+                && !opts.whole_word
+                && ascii_fold_suffices(content, query_lower);
+
             let mut process_hit = |LineHit {
                                        line_num,
                                        line,
@@ -2992,6 +3019,32 @@ impl SearchEngine {
                 let (is_src_lib, is_test_path) =
                     *path_signals.get_or_insert_with(|| self.path_signals_for(doc_id, &file.path));
 
+                let floor = top.floor();
+                if floor > 0.0 {
+                    let w = &RankingWeights::DEFAULT;
+                    let mut max_base = dependency_boost;
+                    if is_test_path {
+                        max_base *= w.test_path;
+                    }
+                    if is_src_lib {
+                        max_base *= w.src_lib_dir;
+                    }
+                    let line_len = line.len();
+                    let len_factor = if line_len <= 512 {
+                        RankingWeights::default_line_length_lut()[line_len]
+                    } else {
+                        w.line_length_factor(line_len)
+                    };
+                    let rem_max = w.symbol_definition
+                        * w.exact_case
+                        * w.public_definition
+                        * w.line_start
+                        * w.whole_word
+                        * (1.0 + 1e-12);
+                    if max_base * len_factor * rem_max <= floor {
+                        return true;
+                    }
+                }
                 let sym_slice = maps.line_slice(line_num);
                 let is_symbol_def = maps.is_definition_in_slice(sym_slice, line);
                 let score = calculate_score_inline_bounded(
@@ -3003,7 +3056,8 @@ impl SearchEngine {
                     is_src_lib,
                     is_test_path,
                     dependency_boost,
-                    top.floor(),
+                    floor,
+                    use_ascii_ci,
                 );
                 if !top.admits(score) {
                     return true;
@@ -3023,8 +3077,7 @@ impl SearchEngine {
 
             // Every hit line, in document order (the ASCII case-insensitive
             // streaming scan when no option is set).
-            if !opts.case_sensitive && !opts.whole_word && ascii_fold_suffices(content, query_lower)
-            {
+            if use_ascii_ci {
                 for_each_ascii_ci_line_hit(content, query_lower, process_hit);
             } else {
                 for hit in line_hits(content, original_query, query_lower, opts) {
@@ -3062,6 +3115,32 @@ impl SearchEngine {
                                 (hit.line_num, hit.line, hit.start, hit.end);
                             let (is_src_lib, is_test_path) = *path_signals
                                 .get_or_insert_with(|| self.path_signals_for(doc_id, &file.path));
+                            let floor = top.floor();
+                            if floor > 0.0 {
+                                let w = &RankingWeights::DEFAULT;
+                                let mut max_base = dependency_boost;
+                                if is_test_path {
+                                    max_base *= w.test_path;
+                                }
+                                if is_src_lib {
+                                    max_base *= w.src_lib_dir;
+                                }
+                                let line_len = line.len();
+                                let len_factor = if line_len <= 512 {
+                                    RankingWeights::default_line_length_lut()[line_len]
+                                } else {
+                                    w.line_length_factor(line_len)
+                                };
+                                let rem_max = w.symbol_definition
+                                    * w.exact_case
+                                    * w.public_definition
+                                    * w.line_start
+                                    * w.whole_word
+                                    * (1.0 + 1e-12);
+                                if max_base * len_factor * rem_max <= floor {
+                                    return true;
+                                }
+                            }
                             let sym_slice = maps.line_slice(line_num);
                             let is_symbol_def = maps.is_definition_in_slice(sym_slice, line);
                             let score = calculate_score_inline_bounded(
@@ -3073,7 +3152,8 @@ impl SearchEngine {
                                 is_src_lib,
                                 is_test_path,
                                 dependency_boost,
-                                top.floor(),
+                                floor,
+                                true,
                             );
                             if !top.admits(score) {
                                 return true;

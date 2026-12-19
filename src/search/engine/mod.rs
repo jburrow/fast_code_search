@@ -3829,19 +3829,36 @@ impl SearchEngine {
             if ids.is_empty() {
                 return Vec::new();
             }
+            if ids.len() <= 4 {
+                // For very small directories, stat each indexed file directly
+                // instead of listing and allocating every sibling name.
+                return ids
+                    .into_iter()
+                    .filter(|&id| {
+                        self.file_store
+                            .get_path(id)
+                            .is_some_and(|path| !path.exists())
+                    })
+                    .collect();
+            }
             // One directory listing instead of a stat per indexed file.
             let listed: Option<rustc_hash::FxHashSet<std::ffi::OsString>> =
                 std::fs::read_dir(prefix).ok().map(|entries| {
-                    entries
-                        .filter_map(|e| e.ok().map(|e| e.file_name()))
-                        .collect()
+                    let mut names = rustc_hash::FxHashSet::with_capacity_and_hasher(
+                        ids.len().saturating_add(8),
+                        Default::default(),
+                    );
+                    for entry in entries.flatten() {
+                        names.insert(entry.file_name());
+                    }
+                    names
                 });
             ids.into_iter()
                 .filter(|&id| {
                     let Some(path) = self.file_store.get_path(id) else {
                         return false;
                     };
-                    match (&listed, path.file_name()) {
+                    match (&listed, crate::utils::file_name_fast(path)) {
                         (Some(names), Some(name)) => !names.contains(name),
                         // Unlistable directory: ask about each file.
                         _ => !path.exists(),
