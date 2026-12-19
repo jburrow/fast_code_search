@@ -128,6 +128,11 @@
           desc: 'Time for the watcher path to re-index a single edited file: remove its old trigrams, symbols and edges, and add the new ones. This is the latency between saving a file and its new content being searchable.' },
         { re: new RegExp('^' + CORPUS + '(rss_after_build_bytes)$'), title: 'Resident memory after build', unit: 'bytes',
           desc: 'Resident set size of the benchmark process once the index is built, so roughly the memory the server needs for this corpus. Reported in bytes; the trend action labels everything ns/iter, ignore that here.' },
+        { re: new RegExp('^' + CORPUS + 'memory_(.+)_bytes$'), title: 'Index memory by structure', unit: 'bytes',
+          desc: 'Estimated heap bytes held by each index structure after build, before saving. Postings dominate in-memory builds; after save or load, posting lists move to the mapped file below.' },
+        { re: new RegExp('^' + CORPUS + 'loaded_(memory|mapped)_postings_bytes$'), title: 'Posting memory after load', unit: 'bytes',
+          series: s => s === 'mapped' ? 'mapped file (page cache)' : 'in-memory heap',
+          desc: 'After a reconciling load, posting lists stay in the mapped index file (evictable kernel page cache) rather than process heap.' },
       ],
     },
     {
@@ -169,7 +174,7 @@
         { re: /^filtered_search\/(no_filter|include_filter|exclude_filter|include_and_exclude)$/, title: 'Path filters', unit: 'time',
           desc: 'The same query with no path filter, an include glob, an exclude glob, and both. Filters are applied to the candidate set before content is read, so an include filter that removes most files should be cheaper than no filter.' },
         { re: /^case_sensitivity\/(lowercase|uppercase|mixed_case)$/, title: 'Case handling', unit: 'time',
-          desc: 'The same identifier searched in three spellings. The index is case-insensitive, so these should cost the same; a gap means one spelling is taking a slower path.' },
+          desc: 'Case-insensitive search for "result" (lowercase), "RESULT" (uppercase) and "HashMap" (mixed_case). Lowercase and uppercase should match; mixed_case is faster because "HashMap" appears fewer times per file in the generated fixture.' },
         { re: /^result_limits\/limit\/(\d+)$/, title: 'Result limit', unit: 'time', series: n => 'limit ' + n,
           desc: 'Asking for 10, 100 or 500 results. Cost grows with the limit because every returned hit is scored, sorted and interleaved by file; the search itself is the same.' },
         { re: /^query_length\/(short_2|medium_8|long_16)$/, title: 'Query length', unit: 'time',
@@ -361,7 +366,7 @@
     const el = section({ id: 'other', title: 'Other measurements', blurb: 'Benchmarks added since this page was last described. Same rules: one point per commit, lower is better.' });
     const groups = new Map();
     for (const n of rest) { const k = n.split('/').slice(0, -1).join('/') || n; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(n); }
-    for (const [k, names] of groups) render(el, { title: k, unit: 'time', re: new RegExp('^' + k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '/(.+)$'), desc: '' }, names.map(n => ({ name: n, label: n.slice(k.length + 1) || n, points: byName.get(n) })));
+    for (const [k, names] of groups) render(el, { title: k, unit: names.every(n => n.endsWith('_bytes')) ? 'bytes' : 'time', re: new RegExp('^' + k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '/(.+)$'), desc: '' }, names.map(n => ({ name: n, label: n.slice(k.length + 1) || n, points: byName.get(n) })));
   }
 })();
 </script>
