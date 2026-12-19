@@ -49,6 +49,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   hash-map rebuilds during index load, splitting large symbol-name and
   path-filter scans across cores, caching Rust crate roots per worker,
   and resetting cleared waiting-import tables before final resolution.
+- **Faster `fcs` CLI queries over plain HTTP and faster single-file / small-batch
+  indexing.** `fcs` now sends plain `http://` GET queries directly over
+  `std::net::TcpStream` (falling back to `reqwest` for `https://`, proxies,
+  redirects, or compressed responses) and skips loading the OS CA certificate
+  bundle when building `reqwest` clients for plain `http://` URLs — cutting
+  `fcs` client latency by 3.8–4.4 ms per query (-11% to -41% across all seven
+  `compare.sh` queries on tokio + Django, byte-for-byte identical output).
+  `TrigramIndex::add_documents` now takes a direct sequential path for small
+  batches (<= 4 files, < 8,192 trigrams) and `PersistedIndex::restore_trigram_index`
+  avoids Rayon dispatch below 1,024 trigrams, cutting Criterion single-file
+  indexing (`indexing/index_files`) by 46–51%, `import_resolution` by 41–61%,
+  and small `trigram_deserialization/100` by 29% while keeping v16 on-disk
+  indexes byte-for-byte identical. The benchmark trend page
+  (`docs/bench-trends/index.html`) now charts per-structure and loaded posting
+  memory in bytes rather than falling back to time units.
 
 ### Fixed
 

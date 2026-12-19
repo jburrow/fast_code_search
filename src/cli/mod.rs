@@ -20,6 +20,7 @@
 
 pub mod format;
 pub mod mcp;
+mod plain_http;
 pub mod tools;
 
 use crate::config::Config;
@@ -774,50 +775,94 @@ impl Session {
 
     fn client(&self, timeout_ms: u64) -> Result<reqwest::blocking::Client> {
         let total = Duration::from_millis(timeout_ms.max(1)).max(Duration::from_secs(35));
-        http_client(total)
+        http_client_for(&self.server, total)
     }
 
     fn search_server(
         &self,
         req: &SearchRequest,
     ) -> std::result::Result<SearchResponse, ServerError> {
-        let client = self.client(req.timeout_ms).map_err(ServerError::Other)?;
+        let total = Duration::from_millis(req.timeout_ms.max(1)).max(Duration::from_secs(35));
         let url = format!("{}/api/search", self.server);
         let params = req.to_params();
         let mut attempt = 0;
+        let mut fallback_client: Option<reqwest::blocking::Client> = None;
         loop {
             attempt += 1;
-            let resp = client.get(&url).query(&params).send();
-            let resp = match resp {
-                Ok(r) => r,
-                Err(e)
-                    if e.is_connect() || e.is_timeout() && attempt == 1 && req.timeout_ms == 0 =>
-                {
-                    return Err(ServerError::Unreachable(e.to_string()));
-                }
-                Err(e) => return Err(ServerError::Other(anyhow!("request failed: {e}"))),
-            };
-            let status = resp.status();
-            if status.as_u16() == 503 && attempt < 3 {
+            let (status_code, status_display, retry_after, body) =
+                if let Some(client) = &fallback_client {
+                    let resp = client.get(&url).query(&params).send();
+                    let resp = match resp {
+                        Ok(r) => r,
+                        Err(e)
+                            if e.is_connect()
+                                || e.is_timeout() && attempt == 1 && req.timeout_ms == 0 =>
+                        {
+                            return Err(ServerError::Unreachable(e.to_string()));
+                        }
+                        Err(e) => return Err(ServerError::Other(anyhow!("request failed: {e}"))),
+                    };
+                    let status = resp.status();
+                    let retry_after = resp
+                        .headers()
+                        .get("retry-after")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|v| v.parse::<u64>().ok());
+                    let body = resp
+                        .text()
+                        .map_err(|e| ServerError::Other(anyhow!("reading response: {e}")))?;
+                    (status.as_u16(), status.to_string(), retry_after, body)
+                } else {
+                    match plain_http::get(
+                        &self.server,
+                        "/api/search",
+                        &params,
+                        TOKEN_ENV,
+                        Duration::from_secs(2),
+                        total,
+                    ) {
+                        plain_http::PlainGetOutcome::Response {
+                            status,
+                            retry_after,
+                            body,
+                        } => {
+                            let disp = reqwest::StatusCode::from_u16(status)
+                                .map(|s| s.to_string())
+                                .unwrap_or_else(|_| status.to_string());
+                            (status, disp, retry_after, body)
+                        }
+                        plain_http::PlainGetOutcome::Unreachable(e) => {
+                            return Err(ServerError::Unreachable(e));
+                        }
+                        plain_http::PlainGetOutcome::TimedOut(e) => {
+                            if attempt == 1 && req.timeout_ms == 0 {
+                                return Err(ServerError::Unreachable(e));
+                            }
+                            return Err(ServerError::Other(anyhow!("request failed: {e}")));
+                        }
+                        plain_http::PlainGetOutcome::Failed(e) => {
+                            return Err(ServerError::Other(e));
+                        }
+                        plain_http::PlainGetOutcome::Fallback => {
+                            fallback_client =
+                                Some(self.client(req.timeout_ms).map_err(ServerError::Other)?);
+                            attempt -= 1;
+                            continue;
+                        }
+                    }
+                };
+            if status_code == 503 && attempt < 3 {
                 // Index being updated: the server says how long to wait.
-                let wait = resp
-                    .headers()
-                    .get("retry-after")
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|v| v.parse::<u64>().ok())
-                    .unwrap_or(1);
+                let wait = retry_after.unwrap_or(1);
                 std::thread::sleep(Duration::from_secs(wait.min(5)));
                 continue;
             }
-            let body = resp
-                .text()
-                .map_err(|e| ServerError::Other(anyhow!("reading response: {e}")))?;
-            if !status.is_success() {
+            if !(200..300).contains(&status_code) {
                 let msg = serde_json::from_str::<ErrorResponse>(&body)
                     .map(|e| e.error)
                     .unwrap_or_else(|_| body.trim().to_string());
                 return Err(ServerError::Other(anyhow!(
-                    "server answered {status}: {msg}"
+                    "server answered {status_display}: {msg}"
                 )));
             }
             return serde_json::from_str(&body)
@@ -1113,6 +1158,19 @@ pub const TOKEN_ENV: &str = "FCS_TOKEN";
 /// set (for a server behind an authenticating proxy; the server itself
 /// checks no token).
 pub fn http_client(total: Duration) -> Result<reqwest::blocking::Client> {
+    http_client_inner(total, false)
+}
+
+/// Like [`http_client`], skipping OS CA certificate loading when `server` is
+/// plain `http://`.
+pub(crate) fn http_client_for(server: &str, total: Duration) -> Result<reqwest::blocking::Client> {
+    http_client_inner(total, plain_http::is_plain_http(server))
+}
+
+fn http_client_inner(
+    total: Duration,
+    skip_system_certs: bool,
+) -> Result<reqwest::blocking::Client> {
     let mut headers = reqwest::header::HeaderMap::new();
     if let Some(token) = std::env::var(TOKEN_ENV)
         .ok()
@@ -1130,6 +1188,12 @@ pub fn http_client(total: Duration) -> Result<reqwest::blocking::Client> {
             .timeout(total)
             .default_headers(headers.clone())
     };
+    if skip_system_certs {
+        return builder()
+            .tls_certs_only(Vec::new())
+            .build()
+            .context("building HTTP client");
+    }
     match builder().build() {
         Ok(client) => Ok(client),
         // The TLS setup reads the operating system's CA certificates and
@@ -1189,7 +1253,7 @@ fn check_live(session: &Session, args: &CheckArgs) -> Result<i32> {
         session.server
     ));
     // Reading every file of a large index takes a while.
-    let client = http_client(Duration::from_secs(3600))?;
+    let client = http_client_for(&session.server, Duration::from_secs(3600))?;
     let mut url = format!(
         "{}/api/check?content={}&discovery={}&examples={}",
         session.server,

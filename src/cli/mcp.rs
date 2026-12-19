@@ -75,7 +75,7 @@ fn one_line(body: &str) -> String {
 /// Run the bridge against `server` (a base URL such as http://127.0.0.1:8080).
 pub fn run(server: &str) -> Result<()> {
     let url = format!("{server}/mcp");
-    let client = super::http_client(Duration::from_secs(120))?;
+    let client = super::http_client_for(server, Duration::from_secs(120))?;
     eprintln!("fcs mcp: relaying MCP over stdio to {url}");
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();

@@ -109,43 +109,86 @@ impl Session {
                 "this command needs the server: the on-disk index has no fallback for it (drop --offline)"
             );
         }
-        let client = self.client(0)?;
         let url = format!("{}{path}", self.server);
         let mut attempt = 0;
+        let mut fallback_client: Option<reqwest::blocking::Client> = None;
         loop {
             attempt += 1;
-            let resp = match client.get(&url).query(params).send() {
-                Ok(r) => r,
-                Err(e) if e.is_connect() => {
-                    return Err(anyhow!(
-                        "cannot reach the search server at {} ({e}).\n  \
-                         Start it, or point at another with --server URL or $FCS_SERVER.",
-                        self.server
-                    ))
-                }
-                Err(e) => bail!("request failed: {e}"),
-            };
-            let status = resp.status();
-            if status.as_u16() == 503 && attempt < 3 {
-                let wait = resp
-                    .headers()
-                    .get("retry-after")
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|v| v.parse::<u64>().ok())
-                    .unwrap_or(1);
+            let (status_code, status_display, retry_after, body) =
+                if let Some(client) = &fallback_client {
+                    let resp = match client.get(&url).query(params).send() {
+                        Ok(r) => r,
+                        Err(e) if e.is_connect() => {
+                            return Err(anyhow!(
+                                "cannot reach the search server at {} ({e}).\n  \
+                                 Start it, or point at another with --server URL or $FCS_SERVER.",
+                                self.server
+                            ))
+                        }
+                        Err(e) => bail!("request failed: {e}"),
+                    };
+                    let status = resp.status();
+                    let retry_after = resp
+                        .headers()
+                        .get("retry-after")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|v| v.parse::<u64>().ok());
+                    let body = resp.text().context("reading response")?;
+                    (status.as_u16(), status.to_string(), retry_after, body)
+                } else {
+                    match super::plain_http::get(
+                        &self.server,
+                        path,
+                        params,
+                        super::TOKEN_ENV,
+                        Duration::from_secs(2),
+                        Duration::from_secs(35),
+                    ) {
+                        super::plain_http::PlainGetOutcome::Response {
+                            status,
+                            retry_after,
+                            body,
+                        } => {
+                            let disp = reqwest::StatusCode::from_u16(status)
+                                .map(|s| s.to_string())
+                                .unwrap_or_else(|_| status.to_string());
+                            (status, disp, retry_after, body)
+                        }
+                        super::plain_http::PlainGetOutcome::Unreachable(e) => {
+                            return Err(anyhow!(
+                                "cannot reach the search server at {} ({e}).\n  \
+                                 Start it, or point at another with --server URL or $FCS_SERVER.",
+                                self.server
+                            ));
+                        }
+                        super::plain_http::PlainGetOutcome::TimedOut(e) => {
+                            bail!("request failed: {e}");
+                        }
+                        super::plain_http::PlainGetOutcome::Failed(e) => return Err(e),
+                        super::plain_http::PlainGetOutcome::Fallback => {
+                            fallback_client = Some(self.client(0)?);
+                            attempt -= 1;
+                            continue;
+                        }
+                    }
+                };
+            if status_code == 503 && attempt < 3 {
+                let wait = retry_after.unwrap_or(1);
                 std::thread::sleep(Duration::from_secs(wait.min(5)));
                 continue;
             }
-            let body = resp.text().context("reading response")?;
-            if !status.is_success() {
+            if !(200..300).contains(&status_code) {
                 let msg = serde_json::from_str::<crate::web::ErrorResponse>(&body)
                     .map(|e| e.error)
                     .unwrap_or_else(|_| body.trim().to_string());
-                if status.as_u16() == 404 && msg.is_empty() {
+                if status_code == 404 && msg.is_empty() {
                     bail!(
                         "the server at {} has no {path} (older than this fcs; restart it with this version)",
                         self.server
                     );
+                }
+                if msg.is_empty() {
+                    bail!("server answered {status_display}");
                 }
                 bail!("{msg}");
             }
