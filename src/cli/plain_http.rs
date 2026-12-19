@@ -14,7 +14,7 @@
 use anyhow::{anyhow, Result};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Result of a direct plain-HTTP GET attempt.
 pub(crate) enum PlainGetOutcome {
@@ -139,6 +139,13 @@ fn connect_server(
     Err(last_err.unwrap_or_else(|| format!("could not resolve {host}:{port}")))
 }
 
+fn is_timeout(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+    )
+}
+
 fn read_chunked_body<R: BufRead>(reader: &mut R) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     let mut line = String::new();
@@ -162,11 +169,54 @@ fn read_chunked_body<R: BufRead>(reader: &mut R) -> Result<Vec<u8>> {
             }
             return Ok(out);
         }
-        let start = out.len();
-        out.resize(start + size, 0);
-        reader.read_exact(&mut out[start..])?;
+        // The size comes from the server: grow the buffer as bytes arrive
+        // rather than allocating whatever it declares up front.
+        let got = (&mut *reader).take(size as u64).read_to_end(&mut out)?;
+        if got != size {
+            return Err(anyhow!("unexpected EOF in chunked response"));
+        }
         line.clear();
         reader.read_line(&mut line)?;
+    }
+}
+
+/// A socket whose reads and writes share one deadline, like reqwest's
+/// whole-request timeout: each call gets only the time that is left, so a
+/// server that trickles bytes cannot hold the request past `deadline`.
+struct DeadlineStream {
+    inner: TcpStream,
+    deadline: Instant,
+}
+
+impl DeadlineStream {
+    fn remaining(&self) -> std::io::Result<Duration> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "request timed out",
+            ));
+        }
+        Ok(left)
+    }
+}
+
+impl Read for DeadlineStream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.remaining()?;
+        self.inner.set_read_timeout(Some(left))?;
+        self.inner.read(buf)
+    }
+}
+
+impl Write for DeadlineStream {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let left = self.remaining()?;
+        self.inner.set_write_timeout(Some(left))?;
+        self.inner.write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
     }
 }
 
@@ -179,6 +229,7 @@ pub(crate) fn get(
     connect_timeout: Duration,
     total_timeout: Duration,
 ) -> PlainGetOutcome {
+    let deadline = Instant::now() + total_timeout;
     if has_proxy_env() {
         return PlainGetOutcome::Fallback;
     }
@@ -230,15 +281,23 @@ pub(crate) fn get(
     }
     req.push_str("\r\n");
 
-    let mut stream = match connect_server(parsed.host, parsed.port, connect_timeout) {
+    let connect_timeout = connect_timeout
+        .min(total_timeout)
+        .max(Duration::from_millis(1));
+    let stream = match connect_server(parsed.host, parsed.port, connect_timeout) {
         Ok(s) => s,
         Err(e) => return PlainGetOutcome::Unreachable(e),
     };
     let _ = stream.set_nodelay(true);
-    let _ = stream.set_read_timeout(Some(total_timeout));
-    let _ = stream.set_write_timeout(Some(total_timeout));
+    let mut stream = DeadlineStream {
+        inner: stream,
+        deadline,
+    };
 
     if let Err(e) = stream.write_all(req.as_bytes()) {
+        if is_timeout(&e) {
+            return PlainGetOutcome::TimedOut(e.to_string());
+        }
         return PlainGetOutcome::Failed(anyhow!("request failed: {e}"));
     }
 
@@ -247,14 +306,7 @@ pub(crate) fn get(
     match reader.read_line(&mut status_line) {
         Ok(0) => return PlainGetOutcome::Failed(anyhow!("empty HTTP response")),
         Ok(_) => {}
-        Err(e)
-            if matches!(
-                e.kind(),
-                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-            ) =>
-        {
-            return PlainGetOutcome::TimedOut(e.to_string());
-        }
+        Err(e) if is_timeout(&e) => return PlainGetOutcome::TimedOut(e.to_string()),
         Err(e) => return PlainGetOutcome::Failed(anyhow!("request failed: {e}")),
     }
 
@@ -278,6 +330,7 @@ pub(crate) fn get(
         match reader.read_line(&mut header_line) {
             Ok(0) => break,
             Ok(_) => {}
+            Err(e) if is_timeout(&e) => return PlainGetOutcome::TimedOut(e.to_string()),
             Err(e) => return PlainGetOutcome::Failed(anyhow!("reading response: {e}")),
         }
         let trimmed = header_line.trim_end_matches(['\r', '\n']);
@@ -397,6 +450,61 @@ mod tests {
         let mut cur = std::io::Cursor::new(&raw[..]);
         let decoded = read_chunked_body(&mut cur).unwrap();
         assert_eq!(decoded, b"Wikipedia");
+    }
+
+    #[test]
+    fn huge_declared_chunk_fails_without_allocating_it() {
+        // 0xffffffffffff bytes declared, 5 sent: an error, not an abort.
+        let srv = serve_once(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffff\r\nhello",
+        );
+        match get(
+            &srv,
+            "/api/search",
+            &[],
+            "FCS_TEST_UNUSED_TOKEN",
+            Duration::from_secs(2),
+            Duration::from_secs(2),
+        ) {
+            PlainGetOutcome::Failed(e) => assert!(e.to_string().contains("EOF"), "{e}"),
+            _ => panic!("expected Failed"),
+        }
+    }
+
+    #[test]
+    fn trickling_server_hits_the_whole_request_deadline() {
+        // One header byte every 100 ms: each read is quick, but the request
+        // as a whole must stop at the 500 ms total.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut req_buf = [0u8; 1024];
+                let _ = stream.read(&mut req_buf);
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\n");
+                for _ in 0..100 {
+                    std::thread::sleep(Duration::from_millis(100));
+                    if stream.write_all(b"X").is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        let start = Instant::now();
+        let outcome = get(
+            &format!("http://{addr}"),
+            "/api/search",
+            &[],
+            "FCS_TEST_UNUSED_TOKEN",
+            Duration::from_secs(2),
+            Duration::from_millis(500),
+        );
+        assert!(matches!(outcome, PlainGetOutcome::TimedOut(_)));
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            start.elapsed()
+        );
     }
 
     #[test]
