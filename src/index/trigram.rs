@@ -1437,6 +1437,29 @@ impl TrigramIndex {
         *self.heap_only.get_mut() = UNCOUNTED;
         self.settle();
         self.void(docs.iter().map(|(id, _)| *id));
+        // Direct sequential path for small batches (single-file `index_file`,
+        // incremental watcher updates): avoids two Rayon barriers and
+        // allocating/dropping 64 per-shard scratch Vecs per file.
+        if docs.len() <= 4 {
+            let est_total: usize = docs
+                .iter()
+                .map(|(_, trigrams)| trigrams.into_iter().size_hint().0)
+                .sum();
+            if est_total < 8192 {
+                for (id, trigrams) in docs {
+                    let doc_id = *id;
+                    for &t in trigrams {
+                        self.shards[shard_of(&t)]
+                            .entry(t)
+                            .or_default()
+                            .insert(doc_id);
+                    }
+                    Self::insert_id(&mut self.shard_docs, doc_id);
+                    Self::insert_id(&mut self.all_docs, doc_id);
+                }
+                return;
+            }
+        }
         // A few chunks per thread, so a chunk of large files doesn't hold
         // up the rest. Chunks keep documents in order, so each list gets
         // its ids in the order given (ascending for new files: the fast

@@ -2139,8 +2139,18 @@ impl PersistedIndex {
     }
 
     /// Deserialize the posting lists straight out of the mapped bitmap
-    /// region (in parallel) into a live map.
+    /// region (in parallel for large indexes) into a live map.
     pub fn restore_trigram_index(&self) -> Result<FxHashMap<Trigram, RoaringBitmap>> {
+        let ti = &self.trigram_index;
+        if ti.dir.len() < 1024 {
+            let mut map = FxHashMap::with_capacity_and_hasher(ti.dir.len(), Default::default());
+            for e in &ti.dir {
+                let bitmap = RoaringBitmap::deserialize_from(ti.bitmap_bytes(e))
+                    .with_context(|| format!("corrupt posting list for {:?}", e.trigram))?;
+                map.insert(e.trigram, bitmap);
+            }
+            return Ok(map);
+        }
         Ok(self.restore_posting_lists()?.into_iter().collect())
     }
 
@@ -2149,6 +2159,15 @@ impl PersistedIndex {
     pub fn restore_posting_lists(&self) -> Result<Vec<(Trigram, RoaringBitmap)>> {
         use rayon::prelude::*;
         let ti = &self.trigram_index;
+        if ti.dir.len() < 1024 {
+            let mut results = Vec::with_capacity(ti.dir.len());
+            for e in &ti.dir {
+                let bitmap = RoaringBitmap::deserialize_from(ti.bitmap_bytes(e))
+                    .with_context(|| format!("corrupt posting list for {:?}", e.trigram))?;
+                results.push((e.trigram, bitmap));
+            }
+            return Ok(results);
+        }
         let results: Result<Vec<_>> = ti
             .dir
             .par_iter()
