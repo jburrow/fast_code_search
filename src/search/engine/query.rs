@@ -493,10 +493,11 @@ impl SearchEngine {
                 None
             };
         let sym_ci_ref = sym_ci.as_ref().map(|(n, sk)| (n, *sk));
-        self.run_candidates(
+        self.run_candidates_ex(
             candidates,
             rank_mode,
             limits,
+            true,
             |_, meta| meta.query_score(primary_lower),
             |doc_id, run| self.search_in_document_terms(doc_id, terms, sym_ci_ref, run),
         )
@@ -672,50 +673,100 @@ impl SearchEngine {
                 let unindexed = self.symbol_names.unindexed(num_files);
                 let has_unindexed = !unindexed.is_empty();
                 let has_filter = !path_filter.is_empty();
+                let has_scope = limits.scope.is_some();
+                let simple_eligible = !has_unindexed && !has_filter && !has_scope;
                 let is_eligible = |id: u32| -> bool {
                     self.file_store.is_live(id)
                         && limits.scope.as_ref().is_none_or(|s| s.allows(id))
                         && (!has_filter || self.matches_path_filter(id, &path_filter))
                 };
-                // `(phase1_score, max_non_fn_name_x_kind, has_filename_hit)`
-                let mut best: FxHashMap<u32, (f32, f32, bool)> = FxHashMap::default();
-                for hit in hits {
+                let mut scored: Vec<(f32, u32, f32, bool)> = if hits.len() == 1 {
+                    let hit = &hits[0];
                     if opts.whole_word && hit.name != query_lower {
-                        continue;
+                        Vec::new()
+                    } else {
+                        let factor = name_factor(hit.name);
+                        let mut out = Vec::with_capacity(hit.files.len());
+                        for (&id, &kinds) in hit.files.iter().zip(hit.kinds) {
+                            let ok = if simple_eligible {
+                                self.file_store.is_live(id)
+                            } else {
+                                !(has_unindexed && unindexed.contains(id)) && is_eligible(id)
+                            };
+                            if !ok {
+                                continue;
+                            }
+                            let non_fn_kf = if kinds & symbol_names::KIND_OTHER != 0 {
+                                1.0
+                            } else if kinds & symbol_names::KIND_VALUE != 0 {
+                                w.symbol_value_kind
+                            } else {
+                                0.0
+                            };
+                            let has_fn = (kinds & symbol_names::KIND_FILE_NAME) != 0;
+                            let phase1_kf = if non_fn_kf > 0.0 {
+                                non_fn_kf
+                            } else {
+                                Self::FILENAME_ONLY_PREFILTER
+                            };
+                            let nk = (factor * non_fn_kf) as f32;
+                            let v = score(factor, phase1_kf, id);
+                            out.push((v, id, nk, has_fn));
+                        }
+                        out
                     }
-                    let factor = name_factor(hit.name);
-                    for (&id, &kinds) in hit.files.iter().zip(hit.kinds) {
-                        if (has_unindexed && unindexed.contains(id)) || !is_eligible(id) {
+                } else {
+                    // `(phase1_score, max_non_fn_name_x_kind, has_filename_hit)`
+                    let est_files = hits
+                        .iter()
+                        .filter(|h| !opts.whole_word || h.name == query_lower)
+                        .map(|h| h.files.len())
+                        .sum::<usize>()
+                        .min(num_files);
+                    let mut best: FxHashMap<u32, (f32, f32, bool)> =
+                        FxHashMap::with_capacity_and_hasher(est_files, Default::default());
+                    for hit in hits {
+                        if opts.whole_word && hit.name != query_lower {
                             continue;
                         }
-                        let non_fn_kf = if kinds & symbol_names::KIND_OTHER != 0 {
-                            1.0
-                        } else if kinds & symbol_names::KIND_VALUE != 0 {
-                            w.symbol_value_kind
-                        } else {
-                            0.0
-                        };
-                        let has_fn = (kinds & symbol_names::KIND_FILE_NAME) != 0;
-                        let phase1_kf = if non_fn_kf > 0.0 {
-                            non_fn_kf
-                        } else {
-                            Self::FILENAME_ONLY_PREFILTER
-                        };
-                        let nk = (factor * non_fn_kf) as f32;
-                        let v = score(factor, phase1_kf, id);
-                        best.entry(id)
-                            .and_modify(|e| {
-                                e.0 = e.0.max(v);
-                                e.1 = e.1.max(nk);
-                                e.2 |= has_fn;
-                            })
-                            .or_insert((v, nk, has_fn));
+                        let factor = name_factor(hit.name);
+                        for (&id, &kinds) in hit.files.iter().zip(hit.kinds) {
+                            let ok = if simple_eligible {
+                                self.file_store.is_live(id)
+                            } else {
+                                !(has_unindexed && unindexed.contains(id)) && is_eligible(id)
+                            };
+                            if !ok {
+                                continue;
+                            }
+                            let non_fn_kf = if kinds & symbol_names::KIND_OTHER != 0 {
+                                1.0
+                            } else if kinds & symbol_names::KIND_VALUE != 0 {
+                                w.symbol_value_kind
+                            } else {
+                                0.0
+                            };
+                            let has_fn = (kinds & symbol_names::KIND_FILE_NAME) != 0;
+                            let phase1_kf = if non_fn_kf > 0.0 {
+                                non_fn_kf
+                            } else {
+                                Self::FILENAME_ONLY_PREFILTER
+                            };
+                            let nk = (factor * non_fn_kf) as f32;
+                            let v = score(factor, phase1_kf, id);
+                            best.entry(id)
+                                .and_modify(|e| {
+                                    e.0 = e.0.max(v);
+                                    e.1 = e.1.max(nk);
+                                    e.2 |= has_fn;
+                                })
+                                .or_insert((v, nk, has_fn));
+                        }
                     }
-                }
-                let mut scored: Vec<(f32, u32, f32, bool)> = best
-                    .into_iter()
-                    .map(|(id, (v, nk, has_fn))| (v, id, nk, has_fn))
-                    .collect();
+                    best.into_iter()
+                        .map(|(id, (v, nk, has_fn))| (v, id, nk, has_fn))
+                        .collect()
+                };
                 if has_unindexed {
                     scored.extend(
                         unindexed
@@ -1084,7 +1135,23 @@ impl SearchEngine {
         per_doc: F,
     ) -> (Vec<SearchMatch>, SearchRankingInfo)
     where
-        S: Fn(u32, &FileMetadata) -> f32,
+        S: Fn(u32, &FileMetadata) -> f32 + Sync,
+        F: Fn(u32, &QueryRun) -> Option<DocHits> + Sync,
+    {
+        self.run_candidates_ex(candidates, rank_mode, limits, false, fast_score, per_doc)
+    }
+
+    pub(super) fn run_candidates_ex<S, F>(
+        &self,
+        candidates: &roaring::RoaringBitmap,
+        rank_mode: RankMode,
+        limits: SearchLimits,
+        parallel_score: bool,
+        fast_score: S,
+        per_doc: F,
+    ) -> (Vec<SearchMatch>, SearchRankingInfo)
+    where
+        S: Fn(u32, &FileMetadata) -> f32 + Sync,
         F: Fn(u32, &QueryRun) -> Option<DocHits> + Sync,
     {
         let scoped;
@@ -1118,16 +1185,35 @@ impl SearchEngine {
         // regex at 302,000 files, and the budget usually stops the scan a
         // few thousand files in.
         let mut doc_ids = if !self.file_metadata.is_empty() {
-            LazyOrder::new(
-                candidates
-                    .iter()
-                    .map(|id| {
-                        let score = fast_score(id, self.get_file_metadata(id));
-                        (id, score * boost(id) as f32)
-                    })
-                    .collect(),
-                file_cap,
-            )
+            let scored: Vec<(u32, f32)> =
+                if parallel_score && total_candidates >= 32_768 && rayon::current_num_threads() > 1
+                {
+                    let mut ids = Vec::with_capacity(total_candidates);
+                    ids.extend(candidates.iter());
+                    let has_scope = limits.scope.is_some();
+                    ids.par_iter()
+                        .map(|&id| {
+                            let s = fast_score(id, self.get_file_metadata(id));
+                            let score = if has_scope { s * boost(id) as f32 } else { s };
+                            (id, score)
+                        })
+                        .collect()
+                } else {
+                    let mut scored = Vec::with_capacity(total_candidates);
+                    if limits.scope.is_some() {
+                        for id in candidates.iter() {
+                            let score = fast_score(id, self.get_file_metadata(id));
+                            scored.push((id, score * boost(id) as f32));
+                        }
+                    } else {
+                        for id in candidates.iter() {
+                            let score = fast_score(id, self.get_file_metadata(id));
+                            scored.push((id, score));
+                        }
+                    }
+                    scored
+                };
+            LazyOrder::new(scored, file_cap)
         } else {
             // No metadata yet (freshly loaded index): discovery order.
             LazyOrder::in_order(candidates.iter().take(file_cap).collect())
@@ -1463,22 +1549,34 @@ impl SearchEngine {
         if path_filter.is_empty() {
             return candidates;
         }
+        let len = candidates.len() as usize;
+        if len >= 4096 && rayon::current_num_threads() > 1 {
+            let mut ids = Vec::with_capacity(len);
+            ids.extend(candidates.iter());
+            let chunks: Vec<Vec<u32>> = ids
+                .par_chunks(2048)
+                .map(|chunk| {
+                    let mut kept = Vec::new();
+                    for &doc_id in chunk {
+                        if self.matches_path_filter(doc_id, path_filter) {
+                            kept.push(doc_id);
+                        }
+                    }
+                    kept
+                })
+                .collect();
+            let result = roaring::RoaringBitmap::from_sorted_iter(chunks.into_iter().flatten())
+                .expect("candidates are strictly ascending");
+            return Cow::Owned(result);
+        }
         // Precomputed display paths (no allocation) when metadata exists for
         // the id; otherwise (fresh index before finalize) build it.
-        let mut result = roaring::RoaringBitmap::new();
-        for doc_id in candidates.iter() {
-            let keep = match self.file_metadata.get(doc_id as usize) {
-                Some(meta) if meta.is_computed() => path_filter.matches(meta.qualified_path()),
-                _ => self
-                    .file_store
-                    .get(doc_id)
-                    .map(|f| path_filter.matches(&self.root_qualified_path(&f.path)))
-                    .unwrap_or(false),
-            };
-            if keep {
-                result.insert(doc_id);
-            }
-        }
+        let result = roaring::RoaringBitmap::from_sorted_iter(
+            candidates
+                .iter()
+                .filter(|&doc_id| self.matches_path_filter(doc_id, path_filter)),
+        )
+        .expect("candidates are strictly ascending");
         Cow::Owned(result)
     }
 

@@ -122,6 +122,8 @@ impl PythonDirContext {
 pub struct PyResolveWorkerCache {
     candidates: FxHashMap<std::ffi::OsString, FxHashMap<String, Option<(usize, u32)>>>,
     dir_contexts: FxHashMap<std::ffi::OsString, PythonDirContext>,
+    rust_lib_names: FxHashMap<std::ffi::OsString, Option<String>>,
+    rust_crate_srcs: FxHashMap<std::ffi::OsString, PathBuf>,
     buf: PathBuf,
 }
 
@@ -280,6 +282,7 @@ impl<'a> JsFileContext<'a> {
 struct RustFileContext<'a> {
     from_file: &'a Path,
     module_dir: Option<Option<PathBuf>>,
+    module_dir_has_files: Option<bool>,
     crate_src: Option<PathBuf>,
     library_name: Option<Option<String>>,
 }
@@ -289,6 +292,7 @@ impl<'a> RustFileContext<'a> {
         Self {
             from_file,
             module_dir: None,
+            module_dir_has_files: None,
             crate_src: None,
             library_name: None,
         }
@@ -300,16 +304,76 @@ impl<'a> RustFileContext<'a> {
             .as_deref()
     }
 
-    fn crate_src(&mut self, index: &DependencyIndex) -> &Path {
-        self.crate_src
-            .get_or_insert_with(|| index.rust_crate_src(self.from_file))
-            .as_path()
+    /// True if any indexed file sits under this file's `module_dir` (cached
+    /// once per file so sibling probes on leaf `.rs` files reject in O(1)).
+    fn module_dir_has_files(&mut self, index: &DependencyIndex) -> bool {
+        if let Some(has) = self.module_dir_has_files {
+            return has;
+        }
+        let has = self
+            .module_dir()
+            .is_some_and(|d| index.files_below.contains_key(FastPath::new(d)));
+        self.module_dir_has_files = Some(has);
+        has
     }
 
-    fn library_name(&mut self, index: &DependencyIndex, buf: &mut PathBuf) -> Option<&str> {
-        self.library_name
-            .get_or_insert_with(|| index.rust_library_name(self.from_file, buf))
-            .as_deref()
+    fn crate_src(
+        &mut self,
+        index: &DependencyIndex,
+        worker: Option<&mut PyResolveWorkerCache>,
+    ) -> &Path {
+        if self.crate_src.is_none() {
+            let resolved = match worker {
+                Some(cache) => {
+                    if let Some(parent) = parent_fast(self.from_file) {
+                        if let Some(cached) = cache.rust_crate_srcs.get(parent.as_os_str()) {
+                            cached.clone()
+                        } else {
+                            let val = index.rust_crate_src(self.from_file);
+                            cache
+                                .rust_crate_srcs
+                                .insert(parent.as_os_str().to_os_string(), val.clone());
+                            val
+                        }
+                    } else {
+                        PathBuf::new()
+                    }
+                }
+                None => index.rust_crate_src(self.from_file),
+            };
+            self.crate_src = Some(resolved);
+        }
+        self.crate_src.as_deref().unwrap_or(Path::new(""))
+    }
+
+    fn library_name(
+        &mut self,
+        index: &DependencyIndex,
+        buf: &mut PathBuf,
+        worker: Option<&mut PyResolveWorkerCache>,
+    ) -> Option<&str> {
+        if self.library_name.is_none() {
+            let resolved = match worker {
+                Some(cache) => {
+                    if let Some(parent) = parent_fast(self.from_file) {
+                        if let Some(cached) = cache.rust_lib_names.get(parent.as_os_str()) {
+                            cached.clone()
+                        } else {
+                            let val = index.rust_library_name(self.from_file, buf);
+                            cache
+                                .rust_lib_names
+                                .insert(parent.as_os_str().to_os_string(), val.clone());
+                            val
+                        }
+                    } else {
+                        None
+                    }
+                }
+                None => index.rust_library_name(self.from_file, buf),
+            };
+            self.library_name = Some(resolved);
+        }
+        self.library_name.as_ref().and_then(|o| o.as_deref())
     }
 }
 
@@ -837,7 +901,7 @@ impl DependencyIndex {
             .and_then(|e| e.to_str())
             .unwrap_or("");
         match ext {
-            "rs" => self.resolve_rust_id(from_file, import_path),
+            "rs" => self.resolve_rust_id_cached(from_file, import_path, py_cache),
             "py" | "pyi" | "pyw" => {
                 let mut py_ctx: Option<PythonFileContext<'_>> = None;
                 let mut local_buf = if py_cache.is_some() {
@@ -859,7 +923,7 @@ impl DependencyIndex {
             }
             _ => {
                 if ext.eq_ignore_ascii_case("rs") {
-                    self.resolve_rust_id(from_file, import_path)
+                    self.resolve_rust_id_cached(from_file, import_path, py_cache)
                 } else if ext.eq_ignore_ascii_case("py")
                     || ext.eq_ignore_ascii_case("pyi")
                     || ext.eq_ignore_ascii_case("pyw")
@@ -1052,7 +1116,12 @@ impl DependencyIndex {
                     let hit = if Path::new(&import_path).is_absolute() {
                         self.indexed_id(Path::new(&import_path))
                     } else {
-                        self.resolve_rust_id_with_ctx(&mut rs_ctx, &import_path, &mut buf)
+                        self.resolve_rust_id_with_ctx(
+                            &mut rs_ctx,
+                            &import_path,
+                            &mut buf,
+                            py_cache.as_deref_mut(),
+                        )
                     };
                     if let Some(to_id) = hit {
                         resolved.push((file_id, to_id));
@@ -1168,7 +1237,7 @@ impl DependencyIndex {
     /// falling back to the file's own directory. Cached per directory to avoid
     /// repeating `stat` syscalls on every `use crate::` import.
     fn rust_crate_src(&self, file: &Path) -> PathBuf {
-        let Some(parent) = file.parent() else {
+        let Some(parent) = parent_fast(file) else {
             return PathBuf::new();
         };
         if let Some(cached) = self
@@ -1187,7 +1256,7 @@ impl DependencyIndex {
                 found = Some(if src.is_dir() { src } else { d.to_path_buf() });
                 break;
             }
-            dir = d.parent();
+            dir = parent_fast(d);
         }
         let result = found.unwrap_or_else(|| parent.to_path_buf());
         self.rust_crate_srcs
@@ -1204,15 +1273,21 @@ impl DependencyIndex {
     /// file-system walk: this runs for every external `use serde::…`), and
     /// each manifest is read once.
     fn rust_library_name(&self, file: &Path, buf: &mut PathBuf) -> Option<String> {
-        let root = file.ancestors().skip(1).find(|d| {
-            if !self.files_per_dir.contains_key(FastPath::new(d)) {
-                return false;
+        let mut cur = parent_fast(file);
+        let mut root = None;
+        while let Some(d) = cur {
+            if self.files_per_dir.contains_key(FastPath::new(d)) {
+                buf.clear();
+                buf.push(d);
+                buf.push("Cargo.toml");
+                if self.path_to_id.contains_key(FastPath::new(buf.as_path())) {
+                    root = Some(d);
+                    break;
+                }
             }
-            buf.clear();
-            buf.push(d);
-            buf.push("Cargo.toml");
-            self.path_to_id.contains_key(FastPath::new(buf.as_path()))
-        })?;
+            cur = parent_fast(d);
+        }
+        let root = root?;
         if let Some(cached) = self
             .rust_crate_names
             .read()
@@ -1238,10 +1313,15 @@ impl DependencyIndex {
         name
     }
 
-    fn resolve_rust_id(&self, from_file: &Path, import_path: &str) -> Option<u32> {
+    fn resolve_rust_id_cached(
+        &self,
+        from_file: &Path,
+        import_path: &str,
+        worker: Option<&mut PyResolveWorkerCache>,
+    ) -> Option<u32> {
         let mut ctx = RustFileContext::new(from_file);
-        let mut buf = PathBuf::with_capacity(from_file.as_os_str().len() + 64);
-        self.resolve_rust_id_with_ctx(&mut ctx, import_path, &mut buf)
+        let mut buf = PathBuf::new();
+        self.resolve_rust_id_with_ctx(&mut ctx, import_path, &mut buf, worker)
     }
 
     fn resolve_rust_id_with_ctx(
@@ -1249,6 +1329,7 @@ impl DependencyIndex {
         ctx: &mut RustFileContext<'_>,
         import_path: &str,
         buf: &mut PathBuf,
+        mut worker: Option<&mut PyResolveWorkerCache>,
     ) -> Option<u32> {
         // `use a::b::{c, d};` / `use a::*;` -> drop the group / glob tail.
         let cleaned = import_path
@@ -1287,7 +1368,7 @@ impl DependencyIndex {
         // Base directory the remaining segments are resolved against.
         match segments[0] {
             "crate" => {
-                let src = ctx.crate_src(self);
+                let src = ctx.crate_src(self, worker);
                 self.resolve_rust_segments_id(src, &segments[1..], buf)
             }
             "self" => {
@@ -1315,7 +1396,7 @@ impl DependencyIndex {
                     }
                 }
                 let dir = dir.to_path_buf();
-                if dir.as_path() == ctx.crate_src(self) {
+                if dir.as_path() == ctx.crate_src(self, worker) {
                     for root in ["lib.rs", "main.rs"] {
                         buf.clear();
                         buf.push(&dir);
@@ -1332,15 +1413,17 @@ impl DependencyIndex {
             // a bin or `tests/`), or an external crate, which resolves to
             // nothing.
             first => {
-                let dir = ctx.module_dir()?;
-                if let Some(found) = self.resolve_rust_segments_id(dir, segments, buf) {
-                    return Some(found);
+                if ctx.module_dir_has_files(self) {
+                    let dir = ctx.module_dir()?;
+                    if let Some(found) = self.resolve_rust_segments_id(dir, segments, buf) {
+                        return Some(found);
+                    }
                 }
-                if ctx.library_name(self, buf) != Some(first) {
+                if ctx.library_name(self, buf, worker.as_deref_mut()) != Some(first) {
                     return None;
                 }
                 let rest = &segments[1..];
-                let src = ctx.crate_src(self);
+                let src = ctx.crate_src(self, worker);
                 if rest.is_empty() {
                     buf.clear();
                     buf.push(src);
@@ -1376,6 +1459,9 @@ impl DependencyIndex {
         // file `a/b.rs` (or `a/b/mod.rs`); `Item` is a symbol, not a file.
         let clean = segments.iter().all(|s| *s != "." && *s != "..");
         if clean {
+            if !self.files_below.contains_key(FastPath::new(base)) {
+                return None;
+            }
             buf.clear();
             buf.push(base);
             buf.push(segments[0]);
@@ -1511,6 +1597,7 @@ impl DependencyIndex {
                 candidates,
                 dir_contexts,
                 buf: cache_buf,
+                ..
             } = cache;
             let dir_ctx = match dir_contexts.get_mut(dir.as_os_str()) {
                 Some(ctx) => ctx,

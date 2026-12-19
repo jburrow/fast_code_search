@@ -36,6 +36,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   skipping Unicode case-folding when every symbol name is plain ASCII,
   checking a symbol's recorded column before scanning its whole line, and
   smaller tokens in the Python and Rust symbol parsers.
+- **Loading large indexes and searching large codebases are faster, with
+  the same results and slightly less memory.** Measured on one machine on
+  Rust + Kubernetes (74,000 files, 5 interleaved rounds): loading a saved
+  index takes 16% less time (and 7.5% fewer CPU instructions on tokio +
+  Django), symbol searches take 12-22% less time, short text searches
+  9% less, filtered searches on loaded indexes 5% less, and import
+  resolution during a build 18% less, while import-table memory drops 15%.
+  Every result and the saved index file are byte-for-byte the same. The
+  speed-ups come from checking index checksums and decoding independent
+  metadata sections across CPU cores, removing duplicate path copies and
+  hash-map rebuilds during index load, splitting large symbol-name and
+  path-filter scans across cores, caching Rust crate roots per worker,
+  and resetting cleared waiting-import tables before final resolution.
 
 ### Fixed
 

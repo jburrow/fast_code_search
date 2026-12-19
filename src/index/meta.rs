@@ -470,87 +470,132 @@ pub(crate) fn read(meta: &[u8]) -> Result<PersistedIndex> {
         })
     };
 
-    let mut r = need(HEAD)?;
-    let version = r.u32()?;
-    let config_fingerprint = r.string()?;
-    let indexed_paths = r.strings()?;
-    r.finish()?;
+    let decode_head_files_edges = || -> Result<_> {
+        let mut r = need(HEAD)?;
+        let version = r.u32()?;
+        let config_fingerprint = r.string()?;
+        let indexed_paths = r.strings()?;
+        r.finish()?;
 
-    let mut r = need(FILES)?;
-    let files = read_files(&mut r)?;
-    r.finish()?;
+        let mut r = need(FILES)?;
+        let files = read_files(&mut r)?;
+        r.finish()?;
 
-    let mut r = need(SYMBOLS)?;
-    let symbols = PersistedSymbols {
-        names: r.string()?,
-        name_starts: r.pod()?,
-        file_ranges: r.pod()?,
-        symbols: r.pod()?,
-    };
-    r.finish()?;
+        let mut r = need(EDGES)?;
+        let dependency_edges = r
+            .pod::<[u32; 2]>()?
+            .into_iter()
+            .map(|[a, b]| (a, b))
+            .collect();
+        r.finish()?;
 
-    let mut r = need(EDGES)?;
-    let dependency_edges = r
-        .pod::<[u32; 2]>()?
-        .into_iter()
-        .map(|[a, b]| (a, b))
-        .collect();
-    r.finish()?;
-
-    let mut r = need(PENDING_IMPORTS)?;
-    let n = r.count(4 + 8 + 8)?;
-    let mut pending_imports = Vec::with_capacity(n);
-    for _ in 0..n {
-        pending_imports.push((r.u32()?, r.path()?, r.strings()?));
-    }
-    r.finish()?;
-
-    let mut r = need(REFERENCE_NAMES)?;
-    let reference_names = r.strings()?;
-    r.finish()?;
-
-    let mut r = need(REFERENCES)?;
-    let references = read_references(&mut r)?;
-    r.finish()?;
-
-    let symbol_names = match get(SYMBOL_NAMES) {
-        None => None,
-        Some(mut r) => {
-            let n = PersistedSymbolNames {
-                text: r.string()?,
-                starts: r.pod()?,
-                file_ranges: r.pod()?,
-                files: r.pod()?,
-                kinds: r.pod()?,
-                stale: r.pod()?,
-            };
-            r.finish()?;
-            Some(n)
-        }
-    };
-
-    let dir_stamps = match get(DIR_STAMPS) {
-        None => None,
-        Some(mut r) => {
-            let global = r.u64()?;
-            let n = r.count(8 + 8 + 8 + 4)?;
-            let mut dirs = Vec::with_capacity(n);
-            for _ in 0..n {
-                dirs.push(DirStamp {
-                    path: r.path()?,
-                    mtime_ns: r.u64()?,
-                    ignores: r.u64()?,
-                    files: r.u32()?,
-                });
+        let dir_stamps = match get(DIR_STAMPS) {
+            None => None,
+            Some(mut r) => {
+                let global = r.u64()?;
+                let n = r.count(8 + 8 + 8 + 4)?;
+                let mut dirs = Vec::with_capacity(n);
+                for _ in 0..n {
+                    dirs.push(DirStamp {
+                        path: r.path()?,
+                        mtime_ns: r.u64()?,
+                        ignores: r.u64()?,
+                        files: r.u32()?,
+                    });
+                }
+                r.finish()?;
+                Some(DirStamps { global, dirs })
             }
-            r.finish()?;
-            Some(DirStamps { global, dirs })
-        }
+        };
+
+        let mut r = need(DEAD_SLOTS)?;
+        let dead_slots = r.pod()?;
+        r.finish()?;
+
+        Ok((
+            version,
+            config_fingerprint,
+            indexed_paths,
+            files,
+            dependency_edges,
+            dir_stamps,
+            dead_slots,
+        ))
     };
 
-    let mut r = need(DEAD_SLOTS)?;
-    let dead_slots = r.pod()?;
-    r.finish()?;
+    let decode_symbols = || -> Result<_> {
+        let mut r = need(SYMBOLS)?;
+        let symbols = PersistedSymbols {
+            names: r.string()?,
+            name_starts: r.pod()?,
+            file_ranges: r.pod()?,
+            symbols: r.pod()?,
+        };
+        r.finish()?;
+
+        let symbol_names = match get(SYMBOL_NAMES) {
+            None => None,
+            Some(mut r) => {
+                let n = PersistedSymbolNames {
+                    text: r.string()?,
+                    starts: r.pod()?,
+                    file_ranges: r.pod()?,
+                    files: r.pod()?,
+                    kinds: r.pod()?,
+                    stale: r.pod()?,
+                };
+                r.finish()?;
+                Some(n)
+            }
+        };
+        Ok((symbols, symbol_names))
+    };
+
+    let decode_refs_and_imports = || -> Result<_> {
+        let mut r = need(PENDING_IMPORTS)?;
+        let n = r.count(4 + 8 + 8)?;
+        let mut pending_imports = Vec::with_capacity(n);
+        for _ in 0..n {
+            pending_imports.push((r.u32()?, r.path()?, r.strings()?));
+        }
+        r.finish()?;
+
+        let mut r = need(REFERENCE_NAMES)?;
+        let reference_names = r.strings()?;
+        r.finish()?;
+
+        let mut r = need(REFERENCES)?;
+        let references = read_references(&mut r)?;
+        r.finish()?;
+
+        Ok((pending_imports, reference_names, references))
+    };
+
+    let (head_res, sym_res, ref_res) =
+        if meta.len() >= 1024 * 1024 && rayon::current_num_threads() > 1 {
+            let (h, (s, r)) = rayon::join(decode_head_files_edges, || {
+                rayon::join(decode_symbols, decode_refs_and_imports)
+            });
+            (h, s, r)
+        } else {
+            (
+                decode_head_files_edges(),
+                decode_symbols(),
+                decode_refs_and_imports(),
+            )
+        };
+
+    let (
+        version,
+        config_fingerprint,
+        indexed_paths,
+        files,
+        dependency_edges,
+        dir_stamps,
+        dead_slots,
+    ) = head_res?;
+    let (symbols, symbol_names) = sym_res?;
+    let (pending_imports, reference_names, references) = ref_res?;
 
     Ok(PersistedIndex {
         version,
