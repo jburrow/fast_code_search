@@ -1267,6 +1267,29 @@ pub fn crc32(bytes: &[u8]) -> u32 {
     crc32fast::hash(bytes)
 }
 
+/// Parallel IEEE CRC-32 for large contiguous buffers (e.g. mapped index
+/// verification on load). Combines per-chunk CRCs mathematically via
+/// `crc32fast::Hasher::combine`, producing the exact same digest as [`crc32`].
+/// Falls back directly to [`crc32`] on small buffers or single-threaded pools.
+fn crc32_parallel(bytes: &[u8]) -> u32 {
+    use rayon::prelude::*;
+    const MIN_CHUNK: usize = 2 * 1024 * 1024;
+    let threads = rayon::current_num_threads();
+    if bytes.len() < MIN_CHUNK * 2 || threads <= 1 {
+        return crc32fast::hash(bytes);
+    }
+    let chunk_size = (bytes.len() / (threads * 4)).max(MIN_CHUNK);
+    let partials: Vec<(u32, u64)> = bytes
+        .par_chunks(chunk_size)
+        .map(|chunk| (crc32fast::hash(chunk), chunk.len() as u64))
+        .collect();
+    let mut acc = crc32fast::Hasher::new();
+    for (part_crc, part_len) in partials {
+        acc.combine(&crc32fast::Hasher::new_with_initial_len(part_crc, part_len));
+    }
+    acc.finalize()
+}
+
 /// A writer that counts bytes and folds them into a CRC as they pass.
 struct CrcWriter<W: std::io::Write> {
     inner: W,
@@ -1997,13 +2020,59 @@ impl PersistedIndex {
         let mmap = unsafe { memmap2::Mmap::map(&file) }
             .with_context(|| format!("Failed to map index file: {}", path.display()))?;
         let body = &mmap[HEADER_LEN..];
-        if crc32(body) != crc {
+        if crc32_parallel(body) != crc {
             return Err(rebuilt("Index checksum mismatch".into()));
         }
 
         let meta_bytes = &body[..meta_len];
-        let mut index = super::meta::read(meta_bytes)
-            .map_err(|e| rebuilt(format!("Index metadata is corrupt ({e})")))?;
+        let dir_bytes = &body[meta_len..meta_len + dir_count * DIR_ENTRY_LEN];
+        let parse_dir = || -> std::result::Result<(Vec<DirEntry>, [u32; 257]), ()> {
+            let mut dir = Vec::with_capacity(dir_count);
+            let mut first_byte_offsets = [0u32; 257];
+            let mut fbo_byte = 0usize;
+            let mut prev_ord = 0u32;
+            let mut has_prev = false;
+            let bitmaps_len_u64 = bitmaps_len as u64;
+            for (idx, rec) in dir_bytes.as_chunks::<DIR_ENTRY_LEN>().0.iter().enumerate() {
+                let b0 = rec[0];
+                let b1 = rec[1];
+                let b2 = rec[2];
+                let ord = u32::from_be_bytes([0, b0, b1, b2]);
+                let offset = u64::from_le_bytes(rec[4..12].try_into().unwrap());
+                let len = u32::from_le_bytes(rec[12..16].try_into().unwrap());
+                let end = offset.saturating_add(len as u64);
+                if end > bitmaps_len_u64 || (has_prev && prev_ord >= ord) {
+                    return Err(());
+                }
+                prev_ord = ord;
+                has_prev = true;
+                let b0_idx = b0 as usize;
+                while fbo_byte <= b0_idx {
+                    first_byte_offsets[fbo_byte] = idx as u32;
+                    fbo_byte += 1;
+                }
+                dir.push(DirEntry {
+                    trigram: Trigram::new([b0, b1, b2]),
+                    offset,
+                    len,
+                });
+            }
+            let total = dir.len() as u32;
+            while fbo_byte <= 256 {
+                first_byte_offsets[fbo_byte] = total;
+                fbo_byte += 1;
+            }
+            Ok((dir, first_byte_offsets))
+        };
+
+        let (meta_res, dir_res) =
+            if meta_len >= 512 * 1024 && dir_count >= 16_384 && rayon::current_num_threads() > 1 {
+                rayon::join(|| super::meta::read(meta_bytes), parse_dir)
+            } else {
+                (super::meta::read(meta_bytes), parse_dir())
+            };
+        let mut index =
+            meta_res.map_err(|e| rebuilt(format!("Index metadata is corrupt ({e})")))?;
         if index.version != version {
             return Err(rebuilt(
                 "Index version mismatch between header and body".into(),
@@ -2012,43 +2081,8 @@ impl PersistedIndex {
         if !index.symbols.validate() {
             return Err(rebuilt("Index symbols are corrupt".into()));
         }
-
-        let dir_bytes = &body[meta_len..meta_len + dir_count * DIR_ENTRY_LEN];
-        let mut dir = Vec::with_capacity(dir_count);
-        let mut first_byte_offsets = [0u32; 257];
-        let mut fbo_byte = 0usize;
-        let mut prev_ord = 0u32;
-        let mut has_prev = false;
-        let bitmaps_len_u64 = bitmaps_len as u64;
-        for (idx, rec) in dir_bytes.as_chunks::<DIR_ENTRY_LEN>().0.iter().enumerate() {
-            let b0 = rec[0];
-            let b1 = rec[1];
-            let b2 = rec[2];
-            let ord = u32::from_be_bytes([0, b0, b1, b2]);
-            let offset = u64::from_le_bytes(rec[4..12].try_into().unwrap());
-            let len = u32::from_le_bytes(rec[12..16].try_into().unwrap());
-            let end = offset.saturating_add(len as u64);
-            if end > bitmaps_len_u64 || (has_prev && prev_ord >= ord) {
-                return Err(rebuilt("Index trigram directory is corrupt".into()));
-            }
-            prev_ord = ord;
-            has_prev = true;
-            let b0_idx = b0 as usize;
-            while fbo_byte <= b0_idx {
-                first_byte_offsets[fbo_byte] = idx as u32;
-                fbo_byte += 1;
-            }
-            dir.push(DirEntry {
-                trigram: Trigram::new([b0, b1, b2]),
-                offset,
-                len,
-            });
-        }
-        let total = dir.len() as u32;
-        while fbo_byte <= 256 {
-            first_byte_offsets[fbo_byte] = total;
-            fbo_byte += 1;
-        }
+        let (dir, first_byte_offsets) =
+            dir_res.map_err(|()| rebuilt("Index trigram directory is corrupt".into()))?;
         index.trigram_index = PersistedTrigramIndex::from_parts_with_offsets(
             dir,
             first_byte_offsets,
@@ -2187,10 +2221,12 @@ pub fn batch_check_files(
         .enumerate()
         .map(|(idx, file_meta)| {
             // Check if file is from a removed path
-            if let Some(ref base) = file_meta.source_base_path {
-                let base_normalized = base.replace('\\', "/").to_lowercase();
-                if removed_normalized.contains(&base_normalized) {
-                    return (idx, FileStatus::Removed);
+            if !removed_normalized.is_empty() {
+                if let Some(ref base) = file_meta.source_base_path {
+                    let base_normalized = base.replace('\\', "/").to_lowercase();
+                    if removed_normalized.contains(&base_normalized) {
+                        return (idx, FileStatus::Removed);
+                    }
                 }
             }
 
@@ -2283,6 +2319,16 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn test_crc32_parallel_matches_serial() {
+        for &len in &[0usize, 17, 1024, 4 * 1024 * 1024 + 137, 9 * 1024 * 1024 + 3] {
+            let data: Vec<u8> = (0..len)
+                .map(|i| ((i.wrapping_mul(2654435761) >> 24) as u8) ^ (i as u8))
+                .collect();
+            assert_eq!(crc32_parallel(&data), crc32(&data), "len={len}");
+        }
+    }
 
     /// The standard CRC-32, the same whether a writer folds the bytes in
     /// in pieces or all at once.
