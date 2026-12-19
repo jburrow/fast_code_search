@@ -98,7 +98,7 @@ indicatif = "0.18"                                                              
 ort = { version = "=2.0.0-rc.10", optional = true, default-features = false, features = [
     "load-dynamic",
 ] } # ONNX Runtime for ML model inference (rc.10 works with ONNX Runtime 1.18-1.22)
-tokenizers = { version = "0.23", optional = true } # HuggingFace tokenizers for text encoding
+tokenizers = { version = "1.0", optional = true } # HuggingFace tokenizers for text encoding
 sha2 = { version = "0.11", optional = true } # semantic: checksum verification for model downloads
 reqwest = { version = "0.13", default-features = false, features = [
     "rustls",
