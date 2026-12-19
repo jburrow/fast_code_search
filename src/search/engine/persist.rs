@@ -221,63 +221,166 @@ impl SearchEngine {
         orig_to_new: &rustc_hash::FxHashMap<u32, u32>,
         persisted: &mut crate::index::PersistedIndex,
     ) {
+        let len = persisted
+            .files
+            .len()
+            .max(orig_to_new.keys().max().map_or(0, |&m| m as usize + 1));
+        let mut dense = vec![u32::MAX; len];
+        for (&orig_idx, &new_id) in orig_to_new {
+            dense[orig_idx as usize] = new_id;
+        }
+        let in_place = dense
+            .iter()
+            .enumerate()
+            .all(|(i, &id)| id == u32::MAX || id == i as u32);
+        self.restore_symbols_and_deps_dense(&dense, in_place, orig_to_new.len(), persisted);
+    }
+
+    /// Dense-table variant of [`Self::restore_symbols_and_deps`]: `orig_to_new[orig]`
+    /// is the new file ID or `u32::MAX` when that persisted slot did not survive.
+    fn restore_symbols_and_deps_dense(
+        &mut self,
+        orig_to_new: &[u32],
+        in_place: bool,
+        valid_count: usize,
+        persisted: &mut crate::index::PersistedIndex,
+    ) {
         // Size the symbol cache to the number of files actually registered.
         let total_new_files = self.file_store.len();
-        // Each saved position's symbols go to the file now holding it.
-        let mut place: Vec<Option<u32>> = Vec::new();
-        for (&orig_idx, &new_id) in orig_to_new {
-            let orig_idx = orig_idx as usize;
-            if place.len() <= orig_idx {
-                place.resize(orig_idx + 1, None);
-            }
-            place[orig_idx] = Some(new_id);
-        }
+        let lookup = |pos: usize| -> Option<u32> {
+            orig_to_new.get(pos).copied().filter(|&id| id != u32::MAX)
+        };
         // Register files in dependency_index for future import resolution.
-        let mut ids: Vec<u32> = orig_to_new
-            .values()
-            .copied()
-            .filter(|&id| (id as usize) < total_new_files)
-            .collect();
-        ids.sort_unstable();
-        ids.dedup();
-        // The symbols and the import graph's path tables are independent and
-        // each about a fifth of a load at 302,000 files: build them at once.
+        // When `in_place`, surviving IDs are already strictly ascending and unique.
+        let ids: Vec<u32> = if in_place {
+            orig_to_new
+                .iter()
+                .copied()
+                .filter(|&id| id != u32::MAX && (id as usize) < total_new_files)
+                .collect()
+        } else {
+            let mut ids: Vec<u32> = orig_to_new
+                .iter()
+                .copied()
+                .filter(|&id| id != u32::MAX && (id as usize) < total_new_files)
+                .collect();
+            ids.sort_unstable();
+            ids.dedup();
+            ids
+        };
+        // Symbols, reference name hashing, symbol-name dictionary, import-graph
+        // path tables, and re-parking unresolved imports touch disjoint fields
+        // of `SearchEngine`: run them concurrently on large loads.
         let symbols = std::mem::take(&mut persisted.symbols);
         let ref_names = std::mem::take(&mut persisted.reference_names);
+        let saved_symbol_names = persisted.symbol_names.take();
+        let pending_imports = std::mem::take(&mut persisted.pending_imports);
         let file_store = &self.file_store;
         let branches = self.branches.as_ref();
         let dependency_index = &mut self.dependency_index;
-        let ((symbol_cache, ref_name_ids), ()) = rayon::join(
+        let waiting_imports = &mut self.waiting_imports;
+        let waiting_local = &mut self.waiting_local;
+        let waiting_keys = &mut self.waiting_keys;
+        let waiting_by_file = &mut self.waiting_by_file;
+        let ((symbol_cache, (ref_name_ids, restored_symbol_names)), ((), ())) = rayon::join(
             || {
                 rayon::join(
                     || {
                         crate::symbols::SymbolStore::from_persisted(
                             symbols,
                             total_new_files,
-                            |pos| place.get(pos).copied().flatten(),
+                            lookup,
                         )
                     },
-                    || Self::build_ref_name_table(&ref_names),
+                    || {
+                        rayon::join(
+                            || Self::build_ref_name_table(&ref_names),
+                            || {
+                                saved_symbol_names.map(|saved| {
+                                    symbol_names::SymbolNameIndex::from_persisted(
+                                        saved,
+                                        orig_to_new,
+                                        total_new_files,
+                                    )
+                                })
+                            },
+                        )
+                    },
                 )
             },
             || {
-                dependency_index.register_canonical_files(
-                    ids.iter()
-                        .filter_map(|&id| Some((id, file_store.shared_path(id)?.clone())))
-                        .filter(|(_, p)| !branches.is_some_and(|b| b.text_only(p))),
+                rayon::join(
+                    || {
+                        dependency_index.register_canonical_files(
+                            ids.iter()
+                                .filter_map(|&id| Some((id, file_store.shared_path(id)?.clone())))
+                                .filter(|(_, p)| !branches.is_some_and(|b| b.text_only(p))),
+                        )
+                    },
+                    || {
+                        let total_pending: usize =
+                            pending_imports.iter().map(|(_, _, imps)| imps.len()).sum();
+                        waiting_imports.reserve(total_pending);
+                        waiting_by_file.reserve(pending_imports.len());
+                        waiting_keys.reserve(total_pending / 2);
+                        for (orig_idx, path, imports) in pending_imports {
+                            if let Some(new_id) = lookup(orig_idx as usize) {
+                                if imports.is_empty() {
+                                    continue;
+                                }
+                                let path = match file_store.shared_path(new_id) {
+                                    Some(p) if **p == *path => p.clone(),
+                                    _ => std::sync::Arc::from(path.as_path()),
+                                };
+                                let mut file_indices = Vec::with_capacity(imports.len());
+                                for import in imports {
+                                    let idx = waiting_imports.len();
+                                    if crate::dependencies::is_local_spec(&import) {
+                                        waiting_local.push(idx);
+                                    }
+                                    Self::for_each_import_key(&import, |key| {
+                                        if let Some(list) = waiting_keys.get_mut(key) {
+                                            list.push(idx);
+                                        } else {
+                                            waiting_keys.insert(key.to_string(), vec![idx]);
+                                        }
+                                    });
+                                    waiting_imports.push(Some((new_id, path.clone(), import)));
+                                    file_indices.push(idx);
+                                }
+                                match waiting_by_file.entry(new_id) {
+                                    std::collections::hash_map::Entry::Vacant(e) => {
+                                        e.insert(file_indices);
+                                    }
+                                    std::collections::hash_map::Entry::Occupied(mut e) => {
+                                        e.get_mut().extend(file_indices);
+                                    }
+                                }
+                            }
+                        }
+                    },
                 )
             },
         );
         self.symbol_cache = symbol_cache;
-        self.symbol_names = Default::default();
+        self.symbol_names = restored_symbol_names.unwrap_or_default();
         self.note_symbol_names_replaced();
-        self.install_references_prebuilt(ref_names, ref_name_ids, total_new_files);
-        for (&orig_idx, &new_id) in orig_to_new {
-            if (new_id as usize) >= total_new_files {
-                continue;
-            }
-            if let Some(refs) = persisted.references.get_mut(orig_idx as usize) {
-                self.set_packed_references(new_id, std::mem::take(refs));
+        if in_place
+            && valid_count == orig_to_new.len()
+            && persisted.references.len() == total_new_files
+        {
+            self.ref_name_ids = ref_name_ids;
+            self.ref_names = ref_names;
+            self.reference_cache = std::mem::take(&mut persisted.references);
+        } else {
+            self.install_references_prebuilt(ref_names, ref_name_ids, total_new_files);
+            for (orig_idx, &new_id) in orig_to_new.iter().enumerate() {
+                if new_id == u32::MAX || (new_id as usize) >= total_new_files {
+                    continue;
+                }
+                if let Some(refs) = persisted.references.get_mut(orig_idx) {
+                    self.set_packed_references(new_id, std::mem::take(refs));
+                }
             }
         }
 
@@ -287,53 +390,12 @@ impl SearchEngine {
             .dependency_edges
             .iter()
             .filter_map(|&(from_orig, to_orig)| {
-                let new_from = place.get(from_orig as usize).copied().flatten()?;
-                let new_to = place.get(to_orig as usize).copied().flatten()?;
+                let new_from = lookup(from_orig as usize)?;
+                let new_to = lookup(to_orig as usize)?;
                 Some((new_from, new_to))
             })
             .collect();
         self.dependency_index.add_imports_batch(remapped_edges);
-
-        // Re-park imports that were still unresolved at save time (files that
-        // were not restored are stale and will be re-extracted anyway).
-        let pending_imports = std::mem::take(&mut persisted.pending_imports);
-        let total_pending: usize = pending_imports.iter().map(|(_, _, imps)| imps.len()).sum();
-        self.waiting_imports.reserve(total_pending);
-        self.waiting_by_file.reserve(pending_imports.len());
-        self.waiting_keys.reserve(total_pending / 2);
-        for (orig_idx, path, imports) in pending_imports {
-            if let Some(new_id) = place.get(orig_idx as usize).copied().flatten() {
-                if imports.is_empty() {
-                    continue;
-                }
-                let path = self.interned_path(new_id, &path);
-                let mut file_indices = Vec::with_capacity(imports.len());
-                for import in imports {
-                    let idx = self.waiting_imports.len();
-                    if crate::dependencies::is_local_spec(&import) {
-                        self.waiting_local.push(idx);
-                    }
-                    Self::for_each_import_key(&import, |key| {
-                        if let Some(list) = self.waiting_keys.get_mut(key) {
-                            list.push(idx);
-                        } else {
-                            self.waiting_keys.insert(key.to_string(), vec![idx]);
-                        }
-                    });
-                    self.waiting_imports
-                        .push(Some((new_id, path.clone(), import)));
-                    file_indices.push(idx);
-                }
-                match self.waiting_by_file.entry(new_id) {
-                    std::collections::hash_map::Entry::Vacant(e) => {
-                        e.insert(file_indices);
-                    }
-                    std::collections::hash_map::Entry::Occupied(mut e) => {
-                        e.get_mut().extend(file_indices);
-                    }
-                }
-            }
-        }
     }
 
     pub fn rebuild_symbols_and_dependencies_with_progress<F>(
@@ -984,9 +1046,11 @@ impl SearchEngine {
         }
         let valid_count = valid_file_indices.len();
 
-        // Map from persisted position -> new file id, built from the ids the
-        // registration actually assigned so trigrams/symbols/deps stay aligned.
-        let mut orig_to_new: rustc_hash::FxHashMap<u32, u32> = rustc_hash::FxHashMap::default();
+        // Dense map from persisted position -> new file id (`u32::MAX` if not
+        // surviving), built from the ids registration actually assigned so
+        // trigrams/symbols/deps stay aligned without a 300k-entry HashMap.
+        let mut orig_to_new: Vec<u32> = Vec::new();
+        let mut in_place = false;
 
         if valid_count > 0 {
             progress(
@@ -1003,8 +1067,6 @@ impl SearchEngine {
             // dropping them from the numbering instead shifted every later
             // id and rebuilt every posting list, which was the largest cost
             // of a load with even one changed file.
-            let paths_to_register: Vec<std::path::PathBuf> =
-                persisted.files.iter().map(|f| f.path.clone()).collect();
             let total_content_bytes: u64 = valid_file_indices
                 .iter()
                 .map(|&idx| persisted.files[idx].size)
@@ -1012,35 +1074,46 @@ impl SearchEngine {
 
             // Lazy registration: no I/O, the persisted size stands in for the
             // content until a file is first read.
-            self.file_store.reserve(paths_to_register.len());
-            let all_ids: Vec<u32> = paths_to_register
+            self.file_store.reserve(persisted.files.len());
+            let all_ids: Vec<u32> = persisted
+                .files
                 .iter()
                 .zip(&dead_slot)
-                .map(|(path, &dead)| {
+                .map(|(f, &dead)| {
                     if dead {
                         self.file_store.push_dead_slot()
                     } else {
-                        self.file_store.register_file(path)
+                        self.file_store.register_file(&f.path)
                     }
                 })
                 .collect();
             let new_ids: Vec<u32> = valid_file_indices.iter().map(|&i| all_ids[i]).collect();
-            orig_to_new = Self::build_orig_to_new_map(&valid_file_indices, &new_ids);
+            orig_to_new = vec![u32::MAX; persisted.files.len()];
+            for (&orig_idx, &new_id) in valid_file_indices.iter().zip(&new_ids) {
+                if new_id != u32::MAX {
+                    orig_to_new[orig_idx] = new_id;
+                }
+            }
+            in_place = all_ids
+                .iter()
+                .enumerate()
+                .all(|(idx, &id)| id == idx as u32);
             let mut doomed = roaring::RoaringBitmap::new();
             for (idx, &id) in all_ids.iter().enumerate() {
-                if id != u32::MAX && !orig_to_new.contains_key(&(idx as u32)) {
+                if id != u32::MAX && orig_to_new[idx] == u32::MAX {
                     doomed.insert(id);
                 }
             }
             // A path saved twice registers once: never tombstone an id a
-            // surviving file holds.
-            for &id in orig_to_new.values() {
-                doomed.remove(id);
+            // surviving file holds (impossible when `in_place`, since every
+            // saved slot got its own unique id).
+            if !in_place && !doomed.is_empty() {
+                for &id in &orig_to_new {
+                    if id != u32::MAX {
+                        doomed.remove(id);
+                    }
+                }
             }
-            let in_place = all_ids
-                .iter()
-                .enumerate()
-                .all(|(idx, &id)| id == idx as u32);
             self.seed_indexed_meta_from_persisted(&valid_file_indices, &new_ids, &persisted);
             self.file_store.add_content_bytes(total_content_bytes);
             mark("register_files");
@@ -1075,7 +1148,8 @@ impl SearchEngine {
                 let lists = if in_place {
                     lists
                 } else {
-                    Self::remap_trigram_bitmaps(lists, &orig_to_new, persisted.files.len())
+                    let orig_map = Self::build_orig_to_new_map(&valid_file_indices, &new_ids);
+                    Self::remap_trigram_bitmaps(lists, &orig_map, persisted.files.len())
                 };
                 crate::index::TrigramIndex::from_trigram_map(lists)
             };
@@ -1085,7 +1159,7 @@ impl SearchEngine {
             // Every live id has a document, including files too short to
             // have a trigram.
             self.trigram_index
-                .set_documents(self.file_store.live_ids().collect());
+                .set_documents(self.file_store.live_ids_bitmap());
             if in_place {
                 self.trigram_index.remove_documents(&doomed);
             }
@@ -1116,21 +1190,12 @@ impl SearchEngine {
             }
             symbols_reextracted = persisted.symbols.is_empty() || !schema_current;
             if !symbols_reextracted {
-                self.restore_symbols_and_deps(&orig_to_new, &mut persisted);
-                if let Some(saved) = persisted.symbol_names.take() {
-                    let mut id = vec![u32::MAX; persisted.files.len()];
-                    for (&orig, &new) in &orig_to_new {
-                        if let Some(slot) = id.get_mut(orig as usize) {
-                            *slot = new;
-                        }
-                    }
-                    self.symbol_names = symbol_names::SymbolNameIndex::from_persisted(
-                        saved,
-                        &id,
-                        self.symbol_cache.len(),
-                    );
-                    self.note_symbol_names_replaced();
-                }
+                self.restore_symbols_and_deps_dense(
+                    &orig_to_new,
+                    in_place,
+                    valid_count,
+                    &mut persisted,
+                );
                 tracing::info!(
                     files_restored = valid_count,
                     "Restored symbol and dependency caches from persisted index"
@@ -1186,7 +1251,7 @@ impl SearchEngine {
 
         let already_indexed_files: Vec<std::path::PathBuf> = valid_file_indices
             .iter()
-            .map(|&idx| persisted.files[idx].path.clone())
+            .map(|&idx| std::mem::take(&mut persisted.files[idx].path))
             .collect();
 
         tracing::info!(

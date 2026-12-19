@@ -1040,6 +1040,28 @@ impl LazyFileStore {
         (0..self.files.len() as u32).filter(move |&id| !self.tombstoned.contains(id))
     }
 
+    /// Bitmap of all live file IDs (`0..len` minus tombstones) built in
+    /// container-range time instead of inserting IDs one by one.
+    pub fn live_ids_bitmap(&self) -> roaring::RoaringBitmap {
+        let mut bm = roaring::RoaringBitmap::new();
+        let n = self.files.len() as u32;
+        bm.insert_range(0..n);
+        if self.tombstoned.len() > 0 {
+            for (word_idx, &word) in self.tombstoned.bits.iter().enumerate() {
+                let mut w = word;
+                let base = (word_idx as u32) * 64;
+                while w != 0 {
+                    let id = base + w.trailing_zeros();
+                    if id < n {
+                        bm.remove(id);
+                    }
+                    w &= w - 1;
+                }
+            }
+        }
+        bm
+    }
+
     /// Check that the path map, the directory index and the tombstones
     /// agree. Each problem is pushed to `out` as (kind, detail).
     pub fn check_consistency(&self, out: &mut Vec<(&'static str, String)>) {
@@ -1632,5 +1654,23 @@ mod tests {
             )
             .unwrap();
         assert_eq!(got, "café\n");
+    }
+
+    #[test]
+    fn test_live_ids_bitmap_matches_live_ids() {
+        let mut store = LazyFileStore::new();
+        for i in 0..200u32 {
+            if i % 17 == 0 {
+                store.push_dead_slot();
+            } else {
+                store.register_file(format!("/tmp/f_{i}.rs"));
+            }
+        }
+        store.remove_file_by_id(5);
+        store.remove_file_by_id(63);
+        store.remove_file_by_id(64);
+        store.remove_file_by_id(199);
+        let expected: roaring::RoaringBitmap = store.live_ids().collect();
+        assert_eq!(store.live_ids_bitmap(), expected);
     }
 }
