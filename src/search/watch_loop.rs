@@ -33,6 +33,17 @@ pub const DEFAULT_BATCH_WINDOW: Duration = Duration::from_millis(200);
 /// so a busy tree still shows its changes.
 const MAX_BURST: Duration = Duration::from_secs(2);
 
+/// A burst is applied once it names this many files, so a mass rewrite is
+/// applied in parts rather than read and parsed all at once. The watcher
+/// queue holds one change per waiting file (repeats are left out), so two
+/// seconds of it can name twice the files they did when it held every
+/// event. Measured on a 4-core VM, 200,000 generated files (scoreboard,
+/// one run each): 100,000 rewritten at once peaked at 2.41 GB of own memory
+/// uncapped against 2.03 GB with this cap (main: 2.15 GB), fresh after 130
+/// against 95 s; the deep tree's 40,000-file branch switch was fresh after
+/// 30 s either way, 1,042 MB uncapped against 915 MB.
+const MAX_BURST_FILES: usize = 32_768;
+
 /// Settings for [`run`].
 #[derive(Clone)]
 pub struct WatchLoopConfig {
@@ -168,6 +179,18 @@ pub fn run(mut watcher: FileWatcher, cfg: WatchLoopConfig) {
             .into_iter()
             .map(FileChange::Modified)
             .collect();
+        if !rescan.is_empty() {
+            // What is still queued happened before the walk below, which
+            // reads every file; applying it again after the walk would
+            // read up to a full queue of files twice.
+            let mut dropped = 0usize;
+            while watcher.try_recv().is_some() {
+                dropped += 1;
+            }
+            if dropped > 0 {
+                debug!(dropped, "Queued changes left to the rescan");
+            }
+        }
         for change in &rescan {
             applying.fetch_add(count_new(&mut seen, change), Ordering::AcqRel);
         }
@@ -659,7 +682,8 @@ fn guarded<R>(step: &str, f: impl FnOnce() -> R) -> Option<R> {
 }
 
 /// `first` plus every event that follows it with gaps shorter than `quiet`,
-/// up to [`MAX_BURST`], each counted in `applying` as it is taken off the
+/// up to [`MAX_BURST`] or [`MAX_BURST_FILES`], each
+/// counted in `applying` as it is taken off the
 /// watcher's queue, so searches keep reporting it until it is applied.
 fn gather_burst(
     watcher: &FileWatcher,
@@ -680,6 +704,9 @@ fn gather_burst(
             Some(c) => {
                 applying.fetch_add(count_new(seen, &c), Ordering::AcqRel);
                 changes.push(c);
+                if seen.len() >= MAX_BURST_FILES {
+                    return changes;
+                }
             }
             None => return changes,
         }

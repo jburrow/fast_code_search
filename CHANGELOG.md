@@ -9,10 +9,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Performance
 
-- **Faster index build, save, load, and broad search queries (100% v16 on-disk compatible):**
-  - **Indexing:** Direct Roaring `COOKIE_NO_RUN` bitmap construction (`bitmap_from_strict_sorted_run_with_prefix` via `deserialize_unchecked_from`) for strictly-ascending batch runs and inline-to-bitmap promotions in `TrigramIndex`, fused single-pass AVX2+POPCNT raw file byte inspection (`inspect_file_bytes_fast`), zero-allocation `FileMetadata::compute_resolved`, and per-directory Python resolution caching (`PyResolveWorkerCache`).
-  - **Persistence (`index_save` / `index_load`):** Coalesced zero-copy writes of adjacent mapped `Posting::Bytes` runs straight to `CrcWriter`, `save_and_map_postings` (eliminating duplicate postings vector collection), 4 KB L1 Bloom filter + O(N) unsorted-tail merge on incremental saves, single-container `COOKIE_RUN` fast paths for disjoint/unchanged checks, zero-renumber identity fast path in `SymbolStore::to_persisted`, stack-buffered v16 metadata reads/writes, Unix byte-buffer ignore-stamp probing (`IgnorePathBuf`), and per-directory `UnchangedIgnoreDirs` caching during index load.
-  - **Search:** `Copy` `RawMatch` with per-file contiguous `DocHits` text arena and deferred character-column calculation, O(N) `select_nth_unstable_by` partial sort with lazy display-path tie-breaking in `sort_and_page`, early `top.floor()` upper-bound pruning in regex search, and anchor-only 128-byte AVX2 suffix-chain scanning with cheap 3-position scalar pre-filtering.
+- **Searches, index saves and index loads are faster, with the same
+  results.** Measured on one machine against 0.26.1's code (median of
+  interleaved rounds): on tokio + Django (6,300 files), text and regex
+  searches take 10-34% less time, references 17-28% less, saving the index
+  15% less and building it 5% less. On 302,000 files (Linux, LLVM, Rust,
+  Kubernetes), text searches take 13-40% less, regex 9-29% less,
+  references 12% less, saving 15% less, loading 8% less and building 2%
+  less; symbol search and memory are unchanged. Every result (order,
+  scores, columns, snippets) and the saved index file are byte-for-byte
+  the same as before, so existing indexes keep working. The speed-ups
+  come from fewer memory allocations per hit, sorting only the files that
+  reach the returned page, skipping lines that cannot beat a file's
+  current best hits, one pass over each file's bytes when indexing, and
+  writing unchanged parts of the index straight from the old file on save.
+
+### Fixed
+
+- **Rewriting tens of thousands of files no longer makes the server
+  rescan the whole tree.** The file watcher's queue (65,536 places) held
+  every event, and Linux raises two or more for each saved file, so a
+  branch switch that rewrote 40,000 files could fill it while the first
+  part was being applied; the server then rescanned every file, which
+  took two to four times as long and up to 600 MB more memory (the
+  nightly deep-tree scoreboard, issue #326). A save of a file whose
+  change is still waiting is now left out of the queue, since the file is
+  read only after its change is taken off, so the queue holds about one
+  change per file. More than 65,536 files changed at once still rescans.
+  A batch of changes is now also applied once it names 32,768 files, so
+  a mass rewrite is read in parts: rewriting 100,000 of 200,000 files
+  peaks at about 2.0 GB instead of 2.15 GB and is searchable after 95 s
+  instead of about 126 s (same machine).
 
 ## [0.26.1] - 2026-12-16
 

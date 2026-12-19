@@ -439,6 +439,12 @@ impl Run<'_> {
         }
         let log = std::fs::read_to_string(self.work.join("server.log")).unwrap_or_default();
         score.rescans = log.matches("will be rescanned").count() as u64;
+        // Say which queue lost events ("File change queue full" is the
+        // server's own, "lost events" the OS's), and when: the job log is
+        // all a reader may have of the server log.
+        for line in log.lines().filter(|l| l.contains("will be rescanned")) {
+            println!("{name}: {}", line.chars().take(300).collect::<String>());
+        }
         let _ = std::fs::rename(
             self.work.join("server.log"),
             self.work.join(format!("server-{name}.log")),
