@@ -179,6 +179,16 @@ fn repeats_queued_writes(in_queue: &QueuedPaths, paths: &[PathBuf]) -> bool {
         })
 }
 
+/// Bound on OS events received and not yet sorted into changes (about
+/// 250 bytes each, so 64 MB at most). The OS watcher's thread hands every
+/// event to a sorting thread at once, so the OS queue (16,384 events by
+/// default on Linux, `fs.inotify.max_queued_events`) stays drained while
+/// the sorting does its disk checks; before, a busy machine let the OS
+/// queue overflow during a 40,000-file branch switch (nightly deep-tree
+/// scoreboard, 19 December 2026). Past this bound events are dropped and
+/// the roots rescanned, as when the OS queue overflows.
+const RAW_BACKLOG_LIMIT: usize = 262_144;
+
 /// Bound on queued change events. The consumer applies batches under the
 /// engine write lock, which can be held for a long time during the initial
 /// load; an unbounded queue would grow without limit meanwhile. When the
@@ -293,7 +303,10 @@ impl FileWatcher {
         let skip: Arc<[PathBuf]> = config.skip.clone().into();
         let handler_skip = Arc::clone(&skip);
         let mut last_error_rescan: Option<Instant> = None;
-        let mut watcher = notify::recommended_watcher(move |result: notify::Result<Event>| {
+        // Sorting events into changes (disk checks, exclude matches, the
+        // queue lock) runs on a thread of its own: the OS watcher's thread
+        // only moves events into `raw`, so it keeps the OS queue drained.
+        let mut sort_event = move |result: notify::Result<Event>| {
             match result {
                 Ok(event) => {
                     if cfg!(feature = "failpoints")
@@ -381,7 +394,42 @@ impl FileWatcher {
                     }
                 }
             }
-        })?;
+        };
+        let (raw_tx, raw_rx) = mpsc::channel::<notify::Result<Event>>();
+        let raw_backlog = Arc::new(AtomicUsize::new(0));
+        let sorter_backlog = Arc::clone(&raw_backlog);
+        std::thread::Builder::new()
+            .name("fcs-watch-events".into())
+            .spawn(move || {
+                // Ends when the OS watcher (and with it `raw_tx`) is dropped.
+                while let Ok(result) = raw_rx.recv() {
+                    sorter_backlog.fetch_sub(1, Ordering::AcqRel);
+                    sort_event(result);
+                }
+            })?;
+        let os_rescan = Arc::clone(&rescan);
+        let mut watcher = RecommendedWatcher::new(
+            move |result: notify::Result<Event>| {
+                if raw_backlog.fetch_add(1, Ordering::AcqRel) >= RAW_BACKLOG_LIMIT {
+                    raw_backlog.fetch_sub(1, Ordering::AcqRel);
+                    if !os_rescan.swap(true, Ordering::AcqRel) {
+                        warn!(
+                            limit = RAW_BACKLOG_LIMIT,
+                            "File events arrive faster than they are sorted; the watched paths will be rescanned"
+                        );
+                    }
+                    return;
+                }
+                if raw_tx.send(result).is_err() {
+                    raw_backlog.fetch_sub(1, Ordering::AcqRel);
+                }
+            },
+            // Access events (a file opened, a file closed) say nothing
+            // hints_for uses; not asking for them halves what a save puts
+            // in the OS queue (open, truncate, write, close -> truncate,
+            // write).
+            notify::Config::default().with_event_kinds(notify::EventKindMask::CORE),
+        )?;
 
         // Watch all configured paths; per-path failures are non-fatal so that a single
         // over-limit directory does not prevent watching the remaining paths.

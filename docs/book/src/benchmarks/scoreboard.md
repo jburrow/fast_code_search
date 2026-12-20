@@ -139,7 +139,15 @@ the 1,670 MB target, issue #326). The queue then counted every event, two
 or more for each rewritten file, so 40,000 files could fill its 65,536
 places; it now holds one change per waiting file. The scoreboard prints
 the server's "will be rescanned" lines into the job log, which says
-whether the server's queue or the OS's lost the events. Apart from that, the deep
+whether the server's queue or the OS's lost the events. On 2026-12-19
+(run 50433542130) it said the OS's: the deep switch still rescanned, once,
+fresh after 54 s with 1,016 MB. The watcher thread that empties the OS
+queue (16,384 events by default) also did the disk checks for every
+event, and on a busy runner it fell behind. It now only hands events to
+a sorting thread, and no longer asks for open and close events, which it
+ignored (five OS events per rewritten file became two or three). On a
+4-core VM with 16 busy threads, a 40,000-file rewrite of the deep tree
+lost events in 6 of 6 runs before and in 0 of 6 after. Apart from that, the deep
 tree measures close to the flat one; nothing was turned away, refused or
 failed, nothing crashed and the check found nothing.
 

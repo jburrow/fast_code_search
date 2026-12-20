@@ -30,6 +30,14 @@ names more files per second of events, a batch also stops at 32,768
 files: rewriting 100,000 files at once peaked at 2.03 GB with that cap
 and 2.41 GB without it (200,000 generated files, 4-core VM).
 
+The OS's own queue is short (on Linux 16,384 events by default,
+`fs.inotify.max_queued_events`), so the thread that empties it only hands
+each event to a sorting thread, which does the disk checks and fills the
+watcher's queue; the watcher does not ask for open and close events. Up
+to 262,144 events can wait to be sorted. Before December 2026 the disk
+checks ran on the thread that empties the OS queue, and on a busy machine
+a 40,000-file rewrite overflowed it.
+
 When events are known to be lost (the OS reports an overflow, or the
 bounded queue fills up), the watched roots are reconciled with the disk
 instead. Reconciling skips files whose size and modification time match

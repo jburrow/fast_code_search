@@ -78,6 +78,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a mass rewrite is read in parts: rewriting 100,000 of 200,000 files
   peaks at about 2.0 GB instead of 2.15 GB and is searchable after 95 s
   instead of about 126 s (same machine).
+- **The operating system's own event queue no longer overflows on a busy
+  machine during a big rewrite.** That queue is short (16,384 events by
+  default on Linux), and the watcher thread that empties it also checked
+  the disk for every event, so with the CPUs busy it fell behind and the
+  server rescanned the whole tree (the deep-tree scoreboard on 19
+  December). That thread now only hands events on to a sorting thread,
+  and the watcher no longer asks for open and close events, which it
+  ignored anyway (a save is two or three events instead of five). On a
+  4-core machine with 16 busy threads, rewriting 40,000 files lost events
+  in 6 of 6 runs before and in 0 of 6 after.
 
 ## [0.26.1] - 2026-12-16
 
