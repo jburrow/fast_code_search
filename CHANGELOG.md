@@ -64,6 +64,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Big batches of file changes no longer make the server rescan the whole
+  tree on Linux.** The watcher also asked the OS for every file open and
+  every close after a write, which it then ignored. Each one still took a
+  place in the kernel's event queue (16,384 by default), including one
+  for each file the server read to index it. When a branch switch
+  rewrote 40,000 files, the queue overflowed and the server walked every
+  root again (3 of the first 5 nightly deep-tree runs). The watcher now
+  asks only for creates, removes, renames and changes. Rewriting 40,000
+  files of a deep tree on two cores lost events in 7 of 16 rounds before
+  this change and in 0 of 16 after it (#336).
+
 - **Rewriting tens of thousands of files no longer makes the server
   rescan the whole tree.** The file watcher's queue (65,536 places) held
   every event, and Linux raises two or more for each saved file, so a

@@ -212,8 +212,11 @@ and 1.2 to 2.6 GB of memory.
   events once, about 280 s in: the kernel's inotify queue
   (`fs.inotify.max_queued_events`, 16,384 by default) overflowed. The
   watcher rescanned the tree and the index matched the disk again within
-  about 15 s, with nothing missing. The cause of the sudden burst is not
-  known yet. `rescans` is reported, not a target.
+  about 15 s, with nothing missing. `rescans` is reported, not a target.
+  The deep tree's branch switch hit the same overflow on 3 of the first 5
+  nights (December 2026): the watcher also asked for open and close
+  events, which filled the kernel queue with events it ignored, including
+  one for each file the server read. It no longer asks for them (#336).
 - **Only Linux reports memory and CPU.** On other systems those columns
   are empty.
 

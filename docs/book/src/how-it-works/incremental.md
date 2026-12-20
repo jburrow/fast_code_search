@@ -30,6 +30,16 @@ names more files per second of events, a batch also stops at 32,768
 files: rewriting 100,000 files at once peaked at 2.03 GB with that cap
 and 2.41 GB without it (200,000 generated files, 4-core VM).
 
+The server asks the OS only for creates, removes, renames and content or
+metadata changes, not for opens and closes. Until December 2026 it took
+notify's default, which also reports every open and every close after a
+write: those were ignored, but on Linux each one took a place in the
+kernel's inotify queue (`fs.inotify.max_queued_events`, 16,384 by
+default), so a save cost four events instead of two and every file the
+server read to index it cost one more. Rewriting 40,000 files of a deep
+tree on two cores overflowed that queue in 7 of 16 rounds; with only the
+events it uses, 0 of 16, and 0 of 8 at 60,000 files (#336).
+
 When events are known to be lost (the OS reports an overflow, or the
 bounded queue fills up), the watched roots are reconciled with the disk
 instead. Reconciling skips files whose size and modification time match
