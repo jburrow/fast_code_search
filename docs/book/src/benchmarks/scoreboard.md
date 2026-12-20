@@ -141,13 +141,13 @@ places; it now holds one change per waiting file. The scoreboard prints
 the server's "will be rescanned" lines into the job log, which says
 whether the server's queue or the OS's lost the events. On 2026-12-19
 (run 50433542130) it said the OS's: the deep switch still rescanned, once,
-fresh after 54 s with 1,016 MB. The watcher thread that empties the OS
-queue (16,384 events by default) also did the disk checks for every
-event, and on a busy runner it fell behind. It now only hands events to
-a sorting thread, and no longer asks for open and close events, which it
-ignored (five OS events per rewritten file became two or three). On a
-4-core VM with 16 busy threads, a 40,000-file rewrite of the deep tree
-lost events in 6 of 6 runs before and in 0 of 6 after. Apart from that, the deep
+fresh after 54 s with 1,016 MB. The OS queue (16,384 events by
+default) also carried every open and every close after a write, which
+the watcher ignored: a save cost four events instead
+of two, and each file the server opened to index cost one more. It now
+asks only for the events it uses. On a 4-core VM with 16 busy threads, a
+40,000-file rewrite of the deep tree lost events in 6 of 6 runs before
+and in 0 of 6 after (and 0 of 16 on 2 cores, against 7 of 16 before). Apart from that, the deep
 tree measures close to the flat one; nothing was turned away, refused or
 failed, nothing crashed and the check found nothing.
 
