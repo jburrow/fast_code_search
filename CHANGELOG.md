@@ -64,6 +64,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`deps:` and `rdeps:` no longer depend on the order the watcher indexed
+  a Rust crate's files in.** A crate's tests and binaries import it by name
+  (`use tokio::task`), which resolves only once the crate's `Cargo.toml`
+  and `lib.rs` are both indexed. When those two arrived after the test, as
+  can happen when a server's watcher fills the index, the import was never
+  tried again, so `rdeps:tokio/src/runtime/blocking/pool.rs:*` left
+  `tokio/tests/task_builder.rs` out. It is now retried when either file
+  arrives. A restart or a full build was not affected. Found by the
+  ripgrep backtest on a watched index (#339) in about 1 file order in 30.
 - **Rewriting tens of thousands of files no longer makes the server
   rescan the whole tree.** The file watcher's queue (65,536 places) held
   every event, and Linux raises two or more for each saved file, so a
