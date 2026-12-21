@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-0f47f7d4.js";
+            window.path_to_searchindex_js = "../searchindex-c672dd9a.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-a766537b.js"></script>
@@ -257,6 +257,16 @@ A batch of changes is now also applied once it names 32,768 files, so
 a mass rewrite is read in parts: rewriting 100,000 of 200,000 files
 peaks at about 2.0 GB instead of 2.15 GB and is searchable after 95 s
 instead of about 126 s (same machine).</li>
+<li><strong>The operating system’s own event queue no longer overflows on a busy
+machine during a big rewrite.</strong> That queue is short (16,384 events by
+default on Linux), and the watcher was also handed every open and
+every close after a write, which it ignored: a save cost four events
+instead of two, and every file the server opened to index cost one
+more. With the CPUs busy the queue overflowed and the server rescanned
+the whole tree (the deep-tree scoreboard on 19 December). The watcher
+now asks only for the events it uses. On a 4-core machine with 16 busy
+threads, rewriting 40,000 files lost events in 6 of 6 runs before and in
+0 of 6 after; on 2 cores, 7 of 16 before and 0 of 16 after.</li>
 </ul>
 <h2 id="0261---2026-12-16"><a class="header" href="#0261---2026-12-16"><a href="https://github.com/jburrow/fast_code_search/compare/v0.26.0...v0.26.1">0.26.1</a> - 2026-12-16</a></h2>
 <p>The first published release with the 0.26.0 changes below. 0.26.0 was

@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "searchindex-0f47f7d4.js";
+            window.path_to_searchindex_js = "searchindex-c672dd9a.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-a766537b.js"></script>
@@ -5732,6 +5732,14 @@ December 2026 it held every event, and a branch switch that rewrote
 names more files per second of events, a batch also stops at 32,768
 files: rewriting 100,000 files at once peaked at 2.03 GB with that cap
 and 2.41 GB without it (200,000 generated files, 4-core VM).</p>
+<p>The OS’s own queue is short (on Linux 16,384 events by default,
+<code>fs.inotify.max_queued_events</code>), so the watcher asks it only for
+creates, removes, renames and content or metadata changes. notify’s
+default also reports every open and every close after a write, which the
+watcher ignored; each still took a place in that queue, so a save cost
+four events instead of two and every file the server opened to index
+cost one more. Until December 2026 a 40,000-file rewrite on a busy
+machine overflowed it.</p>
 <p>When events are known to be lost (the OS reports an overflow, or the
 bounded queue fills up), the watched roots are reconciled with the disk
 instead. Reconciling skips files whose size and modification time match
@@ -7651,7 +7659,15 @@ the 1,670 MB target, issue #326). The queue then counted every event, two
 or more for each rewritten file, so 40,000 files could fill its 65,536
 places; it now holds one change per waiting file. The scoreboard prints
 the server’s “will be rescanned” lines into the job log, which says
-whether the server’s queue or the OS’s lost the events. Apart from that, the deep
+whether the server’s queue or the OS’s lost the events. On 2026-12-19
+(run 50433542130) it said the OS’s: the deep switch still rescanned, once,
+fresh after 54 s with 1,016 MB. The OS queue (16,384 events by
+default) also carried every open and every close after a write, which
+the watcher ignored: a save cost four events instead
+of two, and each file the server opened to index cost one more. It now
+asks only for the events it uses. On a 4-core VM with 16 busy threads, a
+40,000-file rewrite of the deep tree lost events in 6 of 6 runs before
+and in 0 of 6 after (and 0 of 16 on 2 cores, against 7 of 16 before). Apart from that, the deep
 tree measures close to the flat one; nothing was turned away, refused or
 failed, nothing crashed and the check found nothing.</p>
 <p>On 2026-10-25 (commit d943516, a 4 vCPU, 16 GB VM) the same scenarios
@@ -8046,6 +8062,16 @@ A batch of changes is now also applied once it names 32,768 files, so
 a mass rewrite is read in parts: rewriting 100,000 of 200,000 files
 peaks at about 2.0 GB instead of 2.15 GB and is searchable after 95 s
 instead of about 126 s (same machine).</li>
+<li><strong>The operating system’s own event queue no longer overflows on a busy
+machine during a big rewrite.</strong> That queue is short (16,384 events by
+default on Linux), and the watcher was also handed every open and
+every close after a write, which it ignored: a save cost four events
+instead of two, and every file the server opened to index cost one
+more. With the CPUs busy the queue overflowed and the server rescanned
+the whole tree (the deep-tree scoreboard on 19 December). The watcher
+now asks only for the events it uses. On a 4-core machine with 16 busy
+threads, rewriting 40,000 files lost events in 6 of 6 runs before and in
+0 of 6 after; on 2 cores, 7 of 16 before and 0 of 16 after.</li>
 </ul>
 <h2 id="0261---2026-12-16"><a class="header" href="#0261---2026-12-16"><a href="https://github.com/jburrow/fast_code_search/compare/v0.26.0...v0.26.1">0.26.1</a> - 2026-12-16</a></h2>
 <p>The first published release with the 0.26.0 changes below. 0.26.0 was
