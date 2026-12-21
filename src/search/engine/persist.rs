@@ -425,6 +425,7 @@ impl SearchEngine {
         self.spec_keys.clear();
         self.dirty_importers.clear();
         self.recently_added_stems.clear();
+        self.recently_added_crate_files.clear();
         self.dependency_index.clear();
 
         // Re-register all files for import resolution

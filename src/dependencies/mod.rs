@@ -1266,6 +1266,13 @@ impl DependencyIndex {
         result
     }
 
+    /// The library name of the crate `file` belongs to (see
+    /// [`Self::rust_library_name`]), lowercase segments as imports name it.
+    pub fn rust_crate_name(&self, file: &Path) -> Option<String> {
+        let mut buf = PathBuf::new();
+        self.rust_library_name(file, &mut buf)
+    }
+
     /// The name a crate's binaries, tests and examples import its library
     /// by: `[lib] name`, else `[package] name` with `-` mapped to `_`.
     ///
