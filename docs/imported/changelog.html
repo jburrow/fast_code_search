@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-76684207.js";
+            window.path_to_searchindex_js = "../searchindex-00e59c0e.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-a766537b.js"></script>
@@ -243,6 +243,9 @@ bytes instead of under “Other measurements” in milliseconds.</li>
 </ul>
 <h3 id="fixed"><a class="header" href="#fixed">Fixed</a></h3>
 <ul>
+<li><strong><code>fcs check</code> no longer stops on some code with UTF-16 files.</strong> A query it
+made up from such a file could contain a NUL byte, and the check ended with
+“running rg (is ripgrep installed?)”.</li>
 <li>Web UI: the browser’s Back button closes the file viewer and keeps the
 search, with its results and scroll position as they were. It used to
 clear the search and leave the file open on top of an empty page.</li>
