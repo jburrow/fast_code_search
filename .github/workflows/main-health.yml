@@ -25,6 +25,7 @@ on:
       - reference oracle
       - Scale scoreboard
       - GitHub Pages
+      - Memory safety
       - Release
       - Container image
     types: [completed]
@@ -69,7 +70,7 @@ jobs:
             --description "Failed on a random seed: replay the seed before closing" 2>/dev/null || true
           line="\`$WORKFLOW\` $CONCLUSION on \`$BRANCH\` at ${SHA:0:7} ($TRIGGER): $RUN_URL"
           # Steps whose cases come from the run id on main (see the top).
-          SEEDED='^(Run the lifecycle model longer|Run the backtest|Run the backtest on a reloaded and a watched index|Discovery against ripgrep|Search properties against ripgrep|Symbol search against tree-sitter|Python \(generated codebases with an answer key\)|Rust \(generated crates with an answer key\)|Kill and restart|Soak|Branch views against ripgrep)$'
+          SEEDED='^(Run the lifecycle model longer|Run the lifecycle model with small limits|Regex shortcuts against the regex crate|Scanners on random text|Run the backtest|Run the backtest on a reloaded and a watched index|Discovery against ripgrep|Search properties against ripgrep|Symbol search against tree-sitter|Python \(generated codebases with an answer key\)|Rust \(generated crates with an answer key\)|Kill and restart|Soak|Branch views against ripgrep)$'
           if [ "$CONCLUSION" = success ]; then
             if [ -n "$open" ]; then
               labels=$(gh issue view "$open" --json labels --jq '[.labels[].name] | join(",")')

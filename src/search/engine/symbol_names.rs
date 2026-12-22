@@ -19,6 +19,7 @@
 //! change after that is marked stale and always checked; when stale files
 //! pile up the dictionary is rebuilt.
 
+use crate::faults::{self, Limit};
 use crate::index::PersistedSymbolNames;
 use crate::search::fold::fold_char;
 use crate::symbols::{SymbolStore, SymbolType};
@@ -270,7 +271,10 @@ impl SymbolNameIndex {
         // every lookup reads the changed files' names one by one: with a
         // floor of 4,096, half of a 7,000-file tree could change before a
         // rebuild, and symbol lookups took four times as long by then.
-        self.stale.len() + added > (u64::from(self.built_live) / 16).max(STALE_FLOOR)
+        self.stale.len() + added > {
+            let floor = faults::limit(Limit::SymbolStaleFloor, STALE_FLOOR as usize) as u64;
+            (u64::from(self.built_live) / 16).max(floor)
+        }
     }
 
     /// How many files the dictionary covers (files from this id on are new).

@@ -46,6 +46,7 @@ and offline `fcs` and requires identical hits (`tests/frontend_parity.rs`).
 | `$` on a line ending in CRLF | matches before the `\r` | only with `--crlf` | no | no |
 | A class such as `[^a-z]` or `\s` at the end of a CRLF line | does not match the `\r` | only with `--crlf` | matches it | matches it |
 | A `\r` inside a line (no `\n` after it) | a class such as `\s` or `[^a-z]` matches it; `.` does not, and `^` and `$` match beside it | a class and `.` match it, `^` and `$` do not match beside it (with `--crlf`, no class matches it) | an ordinary character | an ordinary character |
+| A `\r` as the last byte of a file | ends the line, as `\r\n` does: no class matches it | a class and `.` match it (with `--crlf`, neither does) | an ordinary character | an ordinary character |
 | Pattern that mentions `\n` | runs over the whole file and reports the line where the match starts | needs `-U` | not supported | not supported |
 | Case-insensitive folding | Unicode simple case folding: `Σ`, `σ` and `ς` are the same letter, so are `s` and the long `ſ`, `k` and the Kelvin sign `K`, the micro sign `µ` and `μ`; `ß` is not `ss` and `İ` is not `i` | the same | depends on the locale | depends on the locale |
 | Hidden files (`.github/`, `.env.example`) | searched | skipped unless `--hidden` | searched | searched if tracked |

@@ -8,6 +8,7 @@
 //! the watch tests (`tests/watch_harness.rs`) now run this same code.
 
 use crate::config::IndexerConfig;
+use crate::faults::{self, Limit};
 use crate::search::background_indexer::{save_after_watcher_shutdown, save_on_watcher_update};
 use crate::search::engine::ReadFailures;
 use crate::search::engine_lock;
@@ -609,7 +610,11 @@ fn install(
     }
     let mut plan = Some(plan);
     let held = install_step(engine, max_hold, |engine| {
-        let rest = parsed.split_off(parsed.len().min(INSTALL_CHUNK));
+        let rest = parsed.split_off(
+            parsed
+                .len()
+                .min(faults::limit(Limit::InstallChunk, INSTALL_CHUNK).max(1)),
+        );
         let chunk = std::mem::replace(parsed, rest);
         let files = chunk.len();
         let plan = plan.take().unwrap_or_default();

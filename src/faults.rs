@@ -7,7 +7,7 @@
 //! `faults::io("parse.read", path)?` at the place the failure would happen.
 //!
 //! Without the `failpoints` cargo feature every point compiles to nothing.
-//! With it, a test arms a point with [`set`]; the point then fails for the
+//! With it, a test arms a point with `set`; the point then fails for the
 //! paths it names, as many times as asked. CI runs the fault tests with
 //! `cargo test --features failpoints --test fault_injection`.
 //!
@@ -26,6 +26,14 @@
 //! - `save.write`: writing the index's temp file (disk full is
 //!   `StorageFull`).
 //! - `save.rename`: each attempt to move the temp file over the index.
+//! - `save.step`: every file operation of a save in turn (create, lock,
+//!   each write, seek, sync, map, unlock, each rename attempt). Armed with
+//!   [`Fault::skip`], a test can fail the first, then the second, and so on
+//!   until the save gets through.
+//!
+//! The same feature lets a test shrink the sizes at which the code switches
+//! from one way of working to another ([`Limit`]), so a tree of a few files
+//! takes the paths that otherwise need thousands.
 
 use std::path::Path;
 
@@ -52,14 +60,64 @@ pub struct Fault {
     pub path_contains: Option<String>,
     /// Fire this many times, then stop (`None`: every time).
     pub times: Option<usize>,
+    /// Let the point pass this many times before it first fires.
+    pub skip: usize,
+    /// Set once it has fired; start with `false`.
+    pub fired: bool,
+}
+
+/// A size at which the code switches to another way of doing the same work.
+/// The answer must not depend on it, so `tests/lifecycle_model.rs` runs
+/// with random small values (`set_limit`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Limit {
+    /// Files installed per chunk of a watcher burst.
+    InstallChunk,
+    /// Changed files before the symbol-name dictionary is rebuilt.
+    SymbolStaleFloor,
+    /// Documents read per parallel step of a scan.
+    ScanChunk,
+    /// Candidates the first partial sort settles.
+    OrderStep,
+    /// Removed files a save handles with per-container groups.
+    SaveVoidGroups,
+    /// Changed trigrams a save filters with a small bitset.
+    SaveHeapBloom,
+    /// Bytes of unchanged posting lists a save writes straight from the
+    /// mapped file instead of staging them.
+    SaveDirectRun,
+    /// Bytes a save stages before it writes them out.
+    SaveStage,
+    /// Waiting imports from which Python ones share one set of hints.
+    ImportHints,
+}
+
+impl Limit {
+    /// Every limit, for a test to draw from.
+    pub const ALL: [Limit; 9] = [
+        Limit::InstallChunk,
+        Limit::SymbolStaleFloor,
+        Limit::ScanChunk,
+        Limit::OrderStep,
+        Limit::SaveVoidGroups,
+        Limit::SaveHeapBloom,
+        Limit::SaveDirectRun,
+        Limit::SaveStage,
+        Limit::ImportHints,
+    ];
 }
 
 #[cfg(feature = "failpoints")]
 mod registry {
     use super::*;
+    use std::sync::atomic::AtomicUsize;
     use std::sync::Mutex;
 
     static POINTS: Mutex<Vec<(String, Fault)>> = Mutex::new(Vec::new());
+
+    /// `usize::MAX`: not set, the code's own value applies.
+    pub static LIMITS: [AtomicUsize; Limit::ALL.len()] =
+        [const { AtomicUsize::new(usize::MAX) }; Limit::ALL.len()];
 
     pub fn set(name: &str, fault: Fault) {
         POINTS
@@ -75,6 +133,14 @@ mod registry {
             .retain(|(n, f)| !(n == name && f.path_contains.as_deref() == path_contains));
     }
 
+    pub fn fired(name: &str, path: &Path) -> bool {
+        let points = POINTS.lock().unwrap_or_else(|p| p.into_inner());
+        let path = path.to_string_lossy();
+        points.iter().any(|(n, f)| {
+            n == name && f.fired && f.path_contains.as_deref().is_none_or(|p| path.contains(p))
+        })
+    }
+
     pub fn fire(name: &str, path: &Path) -> Option<Action> {
         let mut points = POINTS.lock().unwrap_or_else(|p| p.into_inner());
         let path = path.to_string_lossy();
@@ -84,9 +150,14 @@ mod registry {
                 && f.path_contains.as_deref().is_none_or(|p| path.contains(p))
         })?;
         let fault = &mut points[i].1;
+        if fault.skip > 0 {
+            fault.skip -= 1;
+            return None;
+        }
         if let Some(t) = fault.times.as_mut() {
             *t -= 1;
         }
+        fault.fired = true;
         Some(fault.action)
     }
 }
@@ -102,6 +173,36 @@ pub fn set(name: &str, fault: Fault) {
 #[cfg(feature = "failpoints")]
 pub fn clear(name: &str, path_contains: Option<&str>) {
     registry::clear(name, path_contains);
+}
+
+/// Has a fault on `name` that is still armed for `path` fired?
+#[cfg(feature = "failpoints")]
+pub fn fired(name: &str, path: &Path) -> bool {
+    registry::fired(name, path)
+}
+
+/// Use `value` for `limit` from now on (`None`: the code's own value).
+#[cfg(feature = "failpoints")]
+pub fn set_limit(limit: Limit, value: Option<usize>) {
+    registry::LIMITS[limit as usize].store(
+        value.unwrap_or(usize::MAX),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+/// The value of `limit`: `default`, unless a test set another. Without the
+/// `failpoints` feature this is `default`, known at compile time.
+#[inline(always)]
+pub fn limit(limit: Limit, default: usize) -> usize {
+    #[cfg(feature = "failpoints")]
+    {
+        let set = registry::LIMITS[limit as usize].load(std::sync::atomic::Ordering::Relaxed);
+        if set != usize::MAX {
+            return set;
+        }
+    }
+    let _ = limit;
+    default
 }
 
 /// An I/O fault point: `Err` when `name` is armed for `path` with an

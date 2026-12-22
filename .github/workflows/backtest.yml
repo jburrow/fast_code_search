@@ -235,6 +235,20 @@ jobs:
           PROPTEST_CASES: "2000"
           PROPTEST_RNG_SEED: ${{ github.event.inputs.seed || (github.event_name == 'pull_request' && '1' || github.run_id) }}
 
+      # The hand-written regex and text scanners against the plain regex
+      # crate, in one process: 24,000 patterns and as many texts.
+      - name: Regex shortcuts against the regex crate
+        run: cargo test --release --test regex_shortcuts -- --nocapture
+        env:
+          FCS_SHORTCUT_ROUNDS: "600"
+          FCS_SEED: ${{ github.event.inputs.seed || (github.event_name == 'pull_request' && '1' || github.run_id) }}
+
+      # The regex crate's own test patterns and texts, against rg.
+      - name: Regex crate suite against ripgrep
+        run: cargo test --release --test regex_suite -- --nocapture
+        env:
+          FCS_REQUIRE_RG: "1"
+
       # The same comparison on files long enough for the SIMD scanners and
       # the compiled regex shapes, in five encodings and mixed line endings,
       # on an index built, edited in place and loaded.

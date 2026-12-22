@@ -1,4 +1,5 @@
 use crate::dependencies::DependencyIndex;
+use crate::faults::{self, Limit};
 use crate::index::{LazyFileStore, Trigram, TrigramIndex};
 use crate::search::fold::{ascii_fold_suffices, fold_char, fold_str};
 use crate::search::path_filter::PathFilter;
@@ -3229,7 +3230,7 @@ impl SearchEngine {
             })
             .collect();
         let dep_index = &self.dependency_index;
-        let has_python = attempts.len() >= 32
+        let has_python = attempts.len() >= faults::limit(Limit::ImportHints, 32)
             && attempts.iter().any(|(_, _, p, _)| {
                 crate::utils::extension_fast(p)
                     .and_then(|e| e.to_str())
@@ -4394,5 +4395,7 @@ impl Default for SearchEngine {
     }
 }
 
+#[cfg(test)]
+mod exact_buffers;
 #[cfg(test)]
 mod tests;

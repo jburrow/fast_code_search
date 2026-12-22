@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::trigram::Trigram;
+use crate::faults::{self, Limit};
 use crate::symbols::extractor::PackedRef;
 use crate::symbols::PersistedSymbols;
 use crate::utils::normalize_path_for_comparison;
@@ -48,8 +49,34 @@ fn temp_prefix(path: &Path) -> std::path::PathBuf {
     name.into()
 }
 
+/// One file operation of a save of `path`, as a fault point (see
+/// `src/faults.rs`): called just before each of them.
+fn step(path: &Path) -> std::io::Result<()> {
+    crate::faults::io("save.step", path)
+}
+
+/// The temp file a save writes, with every write a [`step`].
+struct SaveFile<'a> {
+    file: &'a std::fs::File,
+    /// The index being saved.
+    path: &'a Path,
+}
+
+impl std::io::Write for &SaveFile<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        step(self.path)?;
+        let mut file = self.file;
+        file.write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        let mut file = self.file;
+        file.flush()
+    }
+}
+
 /// Move a finished temp file over the index.
 fn replace(tmp_path: &Path, path: &Path) -> std::io::Result<()> {
+    step(path)?;
     crate::faults::io("save.rename", path)?;
     std::fs::rename(tmp_path, path)
 }
@@ -1620,6 +1647,7 @@ impl PersistedIndex {
         use std::io::{Seek, SeekFrom, Write};
 
         let mapped = {
+            step(path)?;
             // Readable too: the written file may be mapped below.
             let file = std::fs::OpenOptions::new()
                 .read(true)
@@ -1632,6 +1660,7 @@ impl PersistedIndex {
                 })?;
 
             // Acquire exclusive lock for writing
+            step(path)?;
             file.lock_exclusive().with_context(|| {
                 format!(
                     "Failed to acquire exclusive lock on: {}",
@@ -1683,7 +1712,8 @@ impl PersistedIndex {
 
             // Header placeholder; the real one is written once the body
             // length and CRC are known.
-            (&file)
+            let out = SaveFile { file: &file, path };
+            (&out)
                 .write_all(&[0u8; HEADER_LEN])
                 .with_context(|| err("header"))?;
 
@@ -1691,7 +1721,7 @@ impl PersistedIndex {
             // over whole buffers: the metadata is written a few bytes at a
             // time, and per write the CRC's set-up cost more than its work
             // (7% of a save's instructions, from B6's slicing-by-8 CRC).
-            let mut body = std::io::BufWriter::with_capacity(256 * 1024, CrcWriter::new(&file));
+            let mut body = std::io::BufWriter::with_capacity(256 * 1024, CrcWriter::new(&out));
             let meta_len = super::meta::write(self, &mut body).with_context(|| err("metadata"))?;
 
             // Stream 16-byte directory entries directly from `entries` in a
@@ -1779,7 +1809,9 @@ impl PersistedIndex {
                     .map_err(|e| e.into_error())
                     .with_context(|| err("directory"))?;
                 const STAGE_FLUSH_BYTES: usize = 256 * 1024;
+                let stage_flush = faults::limit(Limit::SaveStage, STAGE_FLUSH_BYTES);
                 const DIRECT_RUN_MIN_BYTES: usize = 64 * 1024;
+                let direct_run = faults::limit(Limit::SaveDirectRun, DIRECT_RUN_MIN_BYTES);
                 let r_start = region.as_ptr() as usize;
                 let r_end = r_start + region.len();
                 let mut stage: Vec<u8> = Vec::new();
@@ -1815,7 +1847,7 @@ impl PersistedIndex {
                             break;
                         }
                         let slice = &region[run_start..run_end];
-                        if slice.len() >= DIRECT_RUN_MIN_BYTES {
+                        if slice.len() >= direct_run {
                             if !stage.is_empty() {
                                 crc_writer
                                     .write_all_crc_first(&stage)
@@ -1826,7 +1858,7 @@ impl PersistedIndex {
                                 .write_all_crc_first(slice)
                                 .with_context(|| err("posting lists"))?;
                         } else {
-                            if stage.len() + slice.len() > STAGE_FLUSH_BYTES && !stage.is_empty() {
+                            if stage.len() + slice.len() > stage_flush && !stage.is_empty() {
                                 crc_writer
                                     .write_all_crc_first(&stage)
                                     .with_context(|| err("posting lists"))?;
@@ -1838,7 +1870,7 @@ impl PersistedIndex {
                             stage.extend_from_slice(slice);
                         }
                     } else {
-                        if stage.len() >= STAGE_FLUSH_BYTES {
+                        if stage.len() >= stage_flush {
                             crc_writer
                                 .write_all_crc_first(&stage)
                                 .with_context(|| err("posting lists"))?;
@@ -1885,12 +1917,16 @@ impl PersistedIndex {
             header[16..24].copy_from_slice(&meta_len.to_le_bytes());
             header[24..28].copy_from_slice(&(dir_count as u32).to_le_bytes());
             header[28..36].copy_from_slice(&bitmaps_len.to_le_bytes());
-            let mut f = &file;
-            f.seek(SeekFrom::Start(0)).with_context(|| err("header"))?;
-            f.write_all(&header).with_context(|| err("header"))?;
+            step(path)?;
+            (&file)
+                .seek(SeekFrom::Start(0))
+                .with_context(|| err("header"))?;
+            (&out).write_all(&header).with_context(|| err("header"))?;
+            step(path)?;
             file.sync_all()
                 .with_context(|| format!("Failed to fsync index: {}", tmp_path.display()))?;
             if map {
+                step(path)?;
                 // SAFETY: as in `load`: fcs replaces index files by rename
                 // and never rewrites one in place.
                 let mmap = unsafe { memmap2::Mmap::map(&file) }
@@ -1898,6 +1934,7 @@ impl PersistedIndex {
                 // A mapping keeps the open file, and with it the lock,
                 // alive: release the lock now, or every later load of the
                 // index waits for it.
+                step(path)?;
                 FileExt::unlock(&file)
                     .with_context(|| format!("Failed to unlock: {}", tmp_path.display()))?;
                 let region_start = HEADER_LEN + meta_len as usize + dir_count * DIR_ENTRY_LEN;
@@ -1928,7 +1965,10 @@ impl PersistedIndex {
             }
             tracing::debug!(error = %e, "Direct rename failed; retrying with the old index moved aside");
             let aside = tmp_path.with_extension("old");
-            if std::fs::rename(path, &aside).is_err() {
+            if step(path)
+                .and_then(|()| std::fs::rename(path, &aside))
+                .is_err()
+            {
                 return Err(anyhow::Error::new(e).context(format!(
                     "Failed to atomically replace index file: {}",
                     path.display()
@@ -3237,7 +3277,8 @@ mod stat_error_tests {
         .unwrap();
 
         // Build ~600 sorted base trigrams whose combined bitmap payload exceeds
-        // DIRECT_RUN_MIN_BYTES (8 KiB) so both direct-write and staged paths run.
+        // 8 KiB. Both the direct-write and the staged path run only with
+        // smaller limits: see `tests/lifecycle_model.rs`, `small_limits`.
         let mut base_entries: Vec<(Trigram, RoaringBitmap)> = Vec::new();
         for i in 0u32..600 {
             let b0 = b'a' + ((i / 25) % 25) as u8;

@@ -72,11 +72,16 @@ jobs:
           git fetch --depth 1 origin gh-pages
           git show FETCH_HEAD:dev/bench/results/icount.json > icount_base.json 2>/dev/null \
             || { rm -f icount_base.json; echo "no published counts yet; this run sets the base"; }
+          # The lowest count each operation has had in a passing run, so that
+          # rises too small for the comparison above cannot add up.
+          git show FETCH_HEAD:dev/bench/results/icount_lowest.json > icount_low_base.json 2>/dev/null \
+            || { rm -f icount_low_base.json; echo "no lowest counts yet; this run sets them"; }
           # An increase made on purpose is named in the commit message
           # ("Accept-instructions: index_build, text/common", or "all").
           accept=$(git log -1 --format=%B | sed -n 's/^Accept-instructions:[[:space:]]*//p' | tr '\n' ' ')
           scripts/bench/icount.sh bench-corpus/tokio bench-corpus/django \
-            --json icount.json --compare icount_base.json --accept "$accept" \
+            --json icount.json --compare icount_base.json \
+            --lowest icount_low_base.json --json-lowest icount_lowest.json --accept "$accept" \
             --markdown icount.md
       - name: Instruction counts summary
         if: always()
@@ -157,6 +162,7 @@ jobs:
           # The next push compares its counts with these.
           if [ -f icount.json ] && [ "${{ steps.icount.outcome }}" = success ]; then
             cp icount.json bench-results/icount.json
+            cp icount_lowest.json bench-results/icount_lowest.json
           fi
           ls -la bench-results
 
@@ -213,7 +219,7 @@ jobs:
       - name: Fail if an operation takes more instructions
         if: steps.icount.outcome == 'failure'
         run: |
-          echo "::error::Instruction counts failed: an operation takes more than its threshold over the last passing push, or the count did not run; see the step 'Instruction counts'"
+          echo "::error::Instruction counts failed: an operation takes more than its threshold over the last passing push or its lowest passing count, or the count did not run; see the step 'Instruction counts'"
           exit 1
 
       - name: Fail if ranking quality is below the bar
