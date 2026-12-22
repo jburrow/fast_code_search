@@ -64,6 +64,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`fcs check` no longer stops on some code with UTF-16 files.** A query it
+  made up from such a file could contain a NUL byte, and the check ended with
+  "running rg (is ripgrep installed?)".
 - **A regex with an accented or other non-ASCII letter finds its matches in
   windows-1252 and other non-UTF-8 files again.** `café` as a regex found
   nothing in such a file, although text search and `(?i)café` did. Broken

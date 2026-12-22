@@ -230,11 +230,12 @@ pub fn compare(c: &Corpus, rg: &str, q: &TextQuery) -> Result<Comparison> {
 }
 
 /// Whether `needle` is searched for exactly as written: no operators, no
-/// trimming, one line.
+/// trimming, one line. A NUL (from the raw bytes of a UTF-16 file) cannot be
+/// passed to `rg` on its command line.
 pub fn usable_needle(needle: &str) -> bool {
     if needle.chars().count() < 2
         || needle.trim() != needle
-        || needle.contains(['\n', '\r'])
+        || needle.contains(['\n', '\r', '\0'])
         || needle.contains('\u{FFFD}')
     {
         return false;
@@ -450,7 +451,7 @@ pub fn generate_regex(c: &Corpus, n: usize, seed: u64) -> Vec<String> {
                 regex::escape(&chars[from..to].iter().collect::<String>())
             }
         };
-        if pattern.len() < 3 || pattern.contains('\n') || !seen.insert(pattern.clone()) {
+        if pattern.len() < 3 || pattern.contains(['\n', '\0']) || !seen.insert(pattern.clone()) {
             continue;
         }
         out.push(pattern);
@@ -510,4 +511,35 @@ pub fn line_text(
         .unwrap_or("");
     let t: String = t.chars().take(120).collect();
     format!("{file}:{line}: {t}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A UTF-16 file is indexed as text, but its raw bytes are full of
+    /// NULs, and a query with one cannot be handed to `rg`: seed
+    /// 51045585749 stopped the backtest that way.
+    #[test]
+    fn made_up_queries_have_no_nul() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let text = "let first_value = call(second_value, 12);\n".repeat(20);
+        let utf16: Vec<u8> = std::iter::once(0xFEFF)
+            .chain(text.encode_utf16())
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        std::fs::write(root.join("wide.txt"), utf16).unwrap();
+        std::fs::write(root.join("plain.txt"), &text).unwrap();
+        let c = Corpus::build_default(&[root]).unwrap();
+        assert_eq!(c.indexed.len(), 2, "{:?}", c.indexed);
+        for seed in 0..20 {
+            let texts = generate(&c, 20, seed).into_iter().map(|q| q.q);
+            let made: Vec<String> = texts.chain(generate_regex(&c, 20, seed)).collect();
+            assert!(!made.is_empty());
+            for q in made {
+                assert!(!q.contains('\0'), "seed {seed}: {q:?}");
+            }
+        }
+    }
 }
