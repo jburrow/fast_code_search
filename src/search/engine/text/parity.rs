@@ -387,6 +387,41 @@ fn line_scanners_agree_with_a_plain_one() {
     assert!(contains_case_insensitive("", ""));
 }
 
+/// A needle with a line break in it is reported on the line where it starts,
+/// with the range cut at that line's end.
+#[test]
+fn a_needle_over_a_line_break_is_found_where_it_starts() {
+    for (content, needle, want) in [
+        ("\nab", "\nab", (0, "", 0, 0)),
+        ("x\n\nab", "\nab", (1, "", 0, 0)),
+        ("x\ny\nab", "\nab", (1, "y", 1, 1)),
+        ("x\nya\nb", "a\nb", (1, "ya", 1, 2)),
+    ] {
+        let want = vec![(want.0, want.1.to_string(), want.2, want.3)];
+        for case_sensitive in [false, true] {
+            let opts = SearchOptions {
+                case_sensitive,
+                whole_word: false,
+            };
+            let got = line_hits(content, needle, needle, opts);
+            let got: Vec<Hit> = got.into_iter().map(as_tuple).collect();
+            assert_eq!(got, want, "{needle:?} in {content:?}, {opts:?}");
+        }
+        let mut got = Vec::new();
+        for_each_ascii_ci_line_hit(content, needle, |h| {
+            got.push(as_tuple(h));
+            true
+        });
+        assert_eq!(got, want, "{needle:?} in {content:?}");
+        got.clear();
+        for_each_ascii_ci_line_hit_bytes(content.as_bytes(), needle, |h| {
+            got.push(as_tuple(h));
+            true
+        });
+        assert_eq!(got, want, "bytes: {needle:?} in {content:?}");
+    }
+}
+
 #[test]
 fn a_long_line_is_cut_around_the_match() {
     let mut rng = StdRng::seed_from_u64(5);
