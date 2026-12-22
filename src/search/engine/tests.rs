@@ -182,6 +182,57 @@ fn test_waiting_import_resolves_when_target_appears() {
     assert_eq!(engine.get_dependents(helper_id), vec![main_id]);
 }
 
+/// `use my_crate::{widgets::Widget, test};` in a crate's test names neither `Cargo.toml` nor
+/// `lib.rs`, yet resolves only once both are indexed. When they arrive after
+/// the test (a watcher filling the index in any order), the import must be
+/// retried; it used to stay parked, so `rdeps:` of the library left the test
+/// out (the ripgrep backtest on a watched index, issue #339).
+#[test]
+fn crate_import_resolves_when_the_manifest_or_lib_arrives_last() {
+    for settled in [false, true] {
+        for manifest_last in [false, true] {
+            let temp_dir = TempDir::new().unwrap();
+            let root = temp_dir.path().canonicalize().unwrap();
+            fs::create_dir_all(root.join("src")).unwrap();
+            fs::create_dir_all(root.join("tests")).unwrap();
+            let manifest = root.join("Cargo.toml");
+            let lib = root.join("src/lib.rs");
+            let test = root.join("tests/widgets.rs");
+            fs::write(&manifest, "[package]\nname = \"my-crate\"\n").unwrap();
+            fs::write(&lib, "pub struct Widget;\n").unwrap();
+            fs::write(
+                &test,
+                "use my_crate::{\n    widgets::{Widget},\n    test,\n};\n#[test]\nfn t() { let _ = Widget; }\n",
+            )
+            .unwrap();
+
+            let mut engine = SearchEngine::new();
+            engine.add_root_path(&root);
+            if settled {
+                // As a server does before its watcher applies anything.
+                engine.resolve_imports();
+                engine.finalize();
+            }
+            let order = if manifest_last {
+                [&test, &lib, &manifest]
+            } else {
+                [&test, &manifest, &lib]
+            };
+            for f in order {
+                engine.index_file(f).unwrap();
+                engine.resolve_imports_incremental();
+            }
+            let test_id = engine.find_file_id(&test.to_string_lossy()).unwrap();
+            let lib_id = engine.find_file_id(&lib.to_string_lossy()).unwrap();
+            assert_eq!(
+                engine.get_dependencies(test_id),
+                vec![lib_id],
+                "settled {settled}, manifest last {manifest_last}"
+            );
+        }
+    }
+}
+
 /// TypeScript: tsconfig `paths` aliases and `import x = require()` become
 /// graph edges once the full build resolves its parked imports.
 #[test]

@@ -1266,6 +1266,14 @@ impl DependencyIndex {
         result
     }
 
+    /// The name the crate `file` belongs to is imported by (`[lib] name`,
+    /// else `[package] name` with `-` mapped to `_`), from its indexed
+    /// `Cargo.toml`.
+    pub fn rust_crate_name(&self, file: &Path) -> Option<String> {
+        let mut buf = PathBuf::new();
+        self.rust_library_name(file, &mut buf)
+    }
+
     /// The name a crate's binaries, tests and examples import its library
     /// by: `[lib] name`, else `[package] name` with `-` mapped to `_`.
     ///

@@ -52,6 +52,15 @@ cargo run --release --example rg_backtest -- bench-corpus/tokio bench-corpus/dja
     tests/fixtures/backtest --generate 500 --seed SEED
 ```
 
+The seed also orders the files when the index is filled by the watcher
+(`--history watch`): they are sorted, then shuffled with the seed, so a
+failing order replays the same on any machine. Add `--history watch` to
+the command above to rerun one. Seeds that once failed are listed in
+`benches/backtest_seeds.txt` (a `watch` line for a fill order) and replayed
+on every run. One such order found that a crate's own tests lost their
+graph edge to the crate when its `Cargo.toml` or `lib.rs` was indexed after
+them (#339).
+
 Its first runs found two whole-word bugs, both now fixed and in the query
 set: a combining mark (an Indic vowel sign, a decomposed accent) was not
 counted as a word character, and with MATCH CASE a match rejected by the

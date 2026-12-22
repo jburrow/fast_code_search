@@ -115,6 +115,10 @@ impl Corpus {
                 let engine = Arc::new(RwLock::new(engine));
                 let discovery = config.discovery_config(config.paths.clone());
                 let mut files: Vec<PathBuf> = FileDiscoveryIterator::new(&discovery).collect();
+                // Sorted first, so a seed gives the same order on every
+                // machine (discovery order follows the file system): a
+                // failing nightly seed then replays locally.
+                files.sort_unstable();
                 files.shuffle(&mut rng);
                 let mut rest = &files[..];
                 while !rest.is_empty() {

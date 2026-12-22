@@ -144,8 +144,17 @@ jobs:
       # generated ones run.
       - name: Replay fixed seeds
         run: |
-          grep -v '^#' benches/backtest_seeds.txt | while read -r seed _; do
+          grep -v '^#' benches/backtest_seeds.txt | while read -r seed rest; do
             [ -n "$seed" ] || continue
+            if [ "$seed" = watch ]; then
+              # A watcher fill order that once failed: every hand-written
+              # query on an index filled in that seed's order.
+              seed=${rest%% *}
+              cargo run --release --example rg_backtest -- \
+                bench-corpus/tokio bench-corpus/django tests/fixtures/backtest \
+                --history watch --seed "$seed" --markdown "replay-watch-$seed.md"
+              continue
+            fi
             cargo run --release --example rg_backtest -- \
               bench-corpus/tokio bench-corpus/django tests/fixtures/backtest \
               --generate 500 --generate-regex 500 --seed "$seed" \

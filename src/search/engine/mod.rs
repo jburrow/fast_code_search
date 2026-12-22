@@ -1936,6 +1936,11 @@ pub struct SearchEngine {
     graph_settled: bool,
     /// Lowercased stems of files added since the last incremental resolution.
     recently_added_stems: Vec<String>,
+    /// `Cargo.toml` and `lib.rs` files added since the last incremental
+    /// resolution: `use tokio::task` names neither, so their stems do not
+    /// reach it, yet it resolves only once both are indexed. At resolution
+    /// each becomes its crate's library name, retried like a stem.
+    recently_added_crate_files: Vec<std::sync::Arc<Path>>,
     /// Recently compiled regexes (search-as-you-type resends the same pattern).
     regex_cache: std::sync::Mutex<RegexCache>,
     /// Bumped on every mutation (batch merge, update, removal, load) so
@@ -2014,6 +2019,7 @@ impl SearchEngine {
             dirty_importers: FxHashSet::default(),
             graph_settled: false,
             recently_added_stems: Vec::new(),
+            recently_added_crate_files: Vec::new(),
             regex_cache: std::sync::Mutex::new(RegexCache::new(64)),
             generation: 0,
             enable_symbols: true,
@@ -2427,6 +2433,7 @@ impl SearchEngine {
             // ancestor counts are aggregated once per folder.
             if let Some(canonical) = self.file_store.shared_path(file_id).cloned() {
                 self.note_added_rust_module(&canonical);
+                self.note_added_crate_file(&canonical);
                 if self.in_import_graph(&canonical) {
                     if reindexed {
                         self.dependency_index
@@ -2633,6 +2640,7 @@ impl SearchEngine {
             })
             .collect();
         self.recently_added_stems.clear();
+        self.recently_added_crate_files.clear();
         // Imports resolved while the build was still adding files may have
         // fallen back to a package whose module was indexed later; resolve
         // every importer once more against the complete file set, so the
@@ -2974,6 +2982,13 @@ impl SearchEngine {
     ///
     /// Returns the number of import edges resolved.
     pub fn resolve_imports_incremental(&mut self) -> usize {
+        // 0. A crate's manifest or library root that just arrived: the
+        //    imports naming the crate may resolve now.
+        for file in std::mem::take(&mut self.recently_added_crate_files) {
+            if let Some(name) = self.dependency_index.rust_crate_name(&file) {
+                self.recently_added_stems.push(name.to_ascii_lowercase());
+            }
+        }
         // 1. This batch's own imports.
         let mut edges = self.resolve_pending_now();
         // 2. Only the parked imports that could now resolve, i.e. whose path
@@ -3053,6 +3068,17 @@ impl SearchEngine {
                     self.recently_added_stems.push(dir.to_ascii_lowercase());
                 }
             }
+        }
+    }
+
+    /// Remember a `Cargo.toml` or `lib.rs` just indexed; see
+    /// [`Self::recently_added_crate_files`].
+    fn note_added_crate_file(&mut self, canonical: &std::sync::Arc<Path>) {
+        if matches!(
+            crate::utils::file_name_fast(canonical).and_then(|s| s.to_str()),
+            Some("Cargo.toml" | "lib.rs")
+        ) {
+            self.recently_added_crate_files.push(canonical.clone());
         }
     }
 
@@ -3806,6 +3832,7 @@ impl SearchEngine {
                 self.dependency_index
                     .invalidate_config_if_needed(&canonical);
                 self.note_added_file(&canonical);
+                self.note_added_crate_file(&canonical);
             }
             if self.in_import_graph(&canonical) && self.dependency_index.path_of(id).is_none() {
                 self.dependency_index.register_canonical_file(id, canonical);
