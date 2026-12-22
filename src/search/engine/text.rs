@@ -2578,7 +2578,6 @@ pub(super) fn line_hits<'a>(
         }
     } else {
         // Unicode fold: per line, all occurrences until one qualifies.
-        let mut offset = 0usize;
         for (n, line) in content.lines().enumerate() {
             let mut from = 0usize;
             while let Some((s, e)) = unicode_ci_find(&line[from..], needle_lower) {
@@ -2595,9 +2594,7 @@ pub(super) fn line_hits<'a>(
                 // Try the next start, not the end: matches can overlap.
                 from = s + line[s..].chars().next().map_or(1, char::len_utf8);
             }
-            offset += line.len() + 1;
         }
-        let _ = offset;
     }
     hits
 }

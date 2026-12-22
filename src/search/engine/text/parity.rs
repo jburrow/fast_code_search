@@ -476,6 +476,16 @@ fn a_long_line_is_cut_around_the_match() {
         assert_eq!(shown, want);
     }
     assert!(cut > 1_000, "{cut} lines cut");
+    for (i, word) in [
+        (0, true),
+        (1, true),
+        (2, true),
+        (3, false),
+        (4, true),
+        (9, false),
+    ] {
+        assert_eq!(is_word_char_at("a_7-é".as_bytes(), i), word, "{i}");
+    }
     assert_eq!(char_column("aéb", 3), 2);
     assert_eq!(char_column("abc", 2), 2);
     assert_eq!(char_column("abc", 9), 3);
@@ -599,6 +609,14 @@ fn modifiers_are_dropped_in_any_number() {
     }
 }
 
+/// Two of these make a line longer than the table of length factors.
+const LONG: &str = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\
+     xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\
+     xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\
+     xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\
+     xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\
+     ";
+
 const LINE_PIECES: &[&str] = &[
     "    ",
     " ",
@@ -620,7 +638,7 @@ const LINE_PIECES: &[&str] = &[
     "x",
     "p",
     "e",
-    "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    LONG,
 ];
 
 /// Scores are products taken in some order.
@@ -632,10 +650,11 @@ fn assert_close(got: f64, want: f64, what: &str) {
 }
 
 /// A cut-off score is 0 when, and only when, it could not have beaten the
-/// floor; otherwise the floor changes nothing.
-fn check_floor(score: impl Fn(f64) -> f64, what: &str) {
+/// floor; otherwise the floor changes nothing. `most` is what the line could
+/// score with every boost its text might still earn.
+fn check_floor(score: impl Fn(f64) -> f64, most: f64, what: &str) {
     let full = score(0.0);
-    for share in [1e-3, 0.2, 0.5, 0.9, 0.999, 1.0, 1.001, 2.0, 1e3] {
+    for share in [1e-3, 0.2, 0.5, 0.9, 0.999, 1.0, 1.001, 2.0] {
         let got = score(full * share);
         if got != full {
             assert_eq!(got, 0.0, "{what}");
@@ -643,11 +662,9 @@ fn check_floor(score: impl Fn(f64) -> f64, what: &str) {
                 share >= 1.0,
                 "a score of {full} was cut at {share} of it: {what}"
             );
-        } else {
-            // At a thousand times the score nothing on the line can help.
-            assert!(share < 1e3, "not cut: {what}");
         }
     }
+    assert_eq!(score(most * 1.001), 0.0, "not cut: {what}");
 }
 
 #[test]
@@ -686,6 +703,15 @@ fn a_text_score_is_the_product_of_its_boosts() {
             .is_some_and(|t| t.eq_ignore_ascii_case(query.as_bytes()));
         starts += usize::from(at_start);
         let mut want = 1.5 * w.line_length_factor(line.len());
+        let mut most = want * w.exact_case * w.line_start * w.whole_word;
+        for (applies, factor) in [
+            (test, w.test_path),
+            (def, w.symbol_definition),
+            (src, w.src_lib_dir),
+            (def, w.public_definition),
+        ] {
+            most *= if applies { factor } else { 1.0 };
+        }
         for (applies, factor) in [
             (test, w.test_path),
             (def, w.symbol_definition),
@@ -719,10 +745,13 @@ fn a_text_score_is_the_product_of_its_boosts() {
                 )
             };
             assert_close(score(0.0), want, &what);
-            check_floor(score, &what);
+            check_floor(score, most, &what);
         }
     }
     assert!(starts > 1_000, "{starts} matches at the start of a line");
+    // An empty match is no word.
+    let got = calculate_score_inline("  ", (1, 1), "", "", false, false, false, 1.0);
+    assert_close(got, w.exact_case * w.line_length_factor(2), "empty query");
 }
 
 #[test]
@@ -758,12 +787,13 @@ fn a_regex_score_is_the_product_of_its_boosts() {
         ] {
             want *= if applies { factor } else { 1.0 };
         }
+        let most = if at_start { want } else { want * w.line_start };
         let what = format!("{regex} at {} of {line:?}", m.start());
         let score = |floor| {
             calculate_score_regex_inline(&line, m.start(), regex, *look, def, src, test, 1.5, floor)
         };
         assert_close(score(0.0), want, &what);
-        check_floor(score, &what);
+        check_floor(score, most, &what);
     }
     assert!(starts > 1_000, "{starts} matches at the start of a line");
 }

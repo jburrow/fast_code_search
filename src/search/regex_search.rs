@@ -2469,4 +2469,90 @@ mod tests {
             assert_eq!(String::from_utf8(got).unwrap(), want, "{pattern:?}");
         }
     }
+
+    /// The text a file must hold to be looked at, spelled out. One group too
+    /// many, or a branch left out, and a search silently skips files.
+    #[test]
+    fn required_text_is_exactly_this() {
+        let groups = |want: &[&[&str]]| -> Vec<Vec<String>> {
+            want.iter()
+                .map(|g| g.iter().map(|s| s.to_string()).collect())
+                .collect()
+        };
+        for (pattern, want) in [
+            // Case variants, repeated or written as byte classes.
+            ("(?i)(?:ab){2}", &[&["abab"][..]][..]),
+            ("(?-u:[Ff])oo", &[&["foo"]]),
+            // Every branch counts, unless one may match nothing.
+            ("(abc)|def", &[&["abc", "def"]]),
+            ("(?:abcx*)+|def", &[&["abc", "def"]]),
+            ("(?:abcx*)*|def", &[]),
+            // Short text next to a small class, one string per character.
+            ("fn([xy])", &[&["fnx", "fny"]]),
+            ("(fn[xy])", &[&["fnx", "fny"]]),
+            ("(?:fn[xy])+", &[&["fnx", "fny"]]),
+            ("(?:fn[xy])*", &[]),
+            ("fn(?-u:[xy])", &[&["fnx", "fny"]]),
+            (r"fn(?-u:[\x7e\x7f])", &[&["fn~", "fn\x7f"]]),
+            // The smallest group, the first of equal ones.
+            ("fn[x-z].*ab[xy]", &[&["abx", "aby"]]),
+            ("fn[xy].*ab[x-z]", &[&["fnx", "fny"]]),
+            ("fn[xy].*ab[xy]", &[&["fnx", "fny"]]),
+            // No line holds a `\n`, unless the pattern asks for one.
+            (r"fn[\t-\x{b}]", &[&["fn\t", "fn\x0b"]]),
+            (r"fn(?-u:[\t-\x{b}])", &[&["fn\t", "fn\x0b"]]),
+            (r"fn[\nx]", &[&["fn\n", "fnx"]]),
+            (r"fn(?-u:[\nx])", &[&["fn\n", "fnx"]]),
+        ] {
+            assert_eq!(constraints(pattern), groups(want), "{pattern:?}");
+        }
+        // At most 64 characters as written, and 32 once folded.
+        for (pattern, strings) in [
+            ("fn[А-я]", Some(32)),
+            (r"fn[А-я\x{1c80}]", None),
+            ("fn[а-я]", Some(32)),
+            ("fn[а-я0]", None),
+        ] {
+            let got = constraints(pattern).first().map(Vec::len);
+            assert_eq!(got, strings, "{pattern:?}");
+        }
+    }
+
+    #[test]
+    fn only_whole_literals_are_searched_for_as_text() {
+        let exact = |pattern: &str| {
+            let hir = regex_syntax::parse(pattern).unwrap();
+            match compile_fast_path(&hir) {
+                Some(FastRegexPath::ExactSensitive { literal, .. }) => Some((literal, true)),
+                Some(FastRegexPath::ExactAsciiCi { lower }) => Some((lower, false)),
+                _ => None,
+            }
+        };
+        for (pattern, want) in [
+            ("fn()x", Some(("fnx", true))),
+            ("f(n)", Some(("fn", true))),
+            ("a(b{3})c", Some(("abbbc", true))),
+            ("ab{17}c", None),
+            ("aé", Some(("aé", true))),
+            ("(?i)sk_a", Some(("sk_a", false))),
+            // Part of it in any case, part as written.
+            ("a(?i:b)", None),
+            ("(?i:b)a", None),
+            ("é(?i:b)", None),
+            ("(?i:b)é", None),
+            // Not every form of one letter: `ſ` and the Kelvin sign are.
+            ("[AB]x", None),
+            ("[Ss]x", None),
+            ("[Kk]x", None),
+        ] {
+            let want = want.map(|(text, case): (&str, bool)| (text.to_string(), case));
+            assert_eq!(exact(pattern), want, "{pattern:?}");
+        }
+        // A line break never gets as far as a shortcut; if one did, none
+        // would take it.
+        for pattern in [r"a\nb", r"a\rb", r"a\n[b-c]+", r"a\r[b-c]+"] {
+            let hir = regex_syntax::parse(pattern).unwrap();
+            assert!(compile_fast_path(&hir).is_none(), "{pattern:?}");
+        }
+    }
 }
