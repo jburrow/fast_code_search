@@ -1,0 +1,22 @@
+{
+ "schema": 1,
+ "commit": "b4ec06776c03a30aa0409523d6d35b2ecfc48ae0",
+ "instructions": {
+  "index_build": 3656413781,
+  "text/common": 40347091,
+  "text/identifier": 11619014,
+  "text/no_match": 2412,
+  "text/short": 17673905,
+  "text/full_rank": 40316415,
+  "text/filtered": 21071517,
+  "regex/literal": 12373133,
+  "regex/case_insensitive": 4255949,
+  "regex/no_literal": 60281611,
+  "symbol/exact": 2693815,
+  "symbol/prefix": 4395244,
+  "symbol/references": 2300845,
+  "incremental/modify_file": 174456,
+  "index_save": 108807184,
+  "index_load": 123001714
+ }
+}
