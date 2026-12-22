@@ -2493,19 +2493,12 @@ impl SearchEngine {
         };
 
         let matches = if let Some(fast_path) = &analysis.fast_path {
-            use crate::search::regex_search::ChainMatch;
+            use crate::search::regex_search::{AsciiChain, ChainMatch};
             self.file_store
                 .with_utf8_or_raw_hint(
                     doc_id,
                     expected_size,
                     |raw| {
-                        if let FastRegexPath::PrefixChain(chain)
-                        | FastRegexPath::SuffixChain(chain) = fast_path
-                        {
-                            if chain.needs_full_regex(raw) {
-                                return None;
-                            }
-                        }
                         let mut top = TopHits::new(run.per_doc_cap());
                         let mut seen = 0usize;
                         let mut path_signals: Option<(bool, bool)> = None;
@@ -2725,6 +2718,9 @@ impl SearchEngine {
                                                     continue;
                                                 }
                                                 if adj == 2 {
+                                                    if AsciiChain::cr_ends_line(raw, tail) {
+                                                        continue;
+                                                    }
                                                     return None;
                                                 }
                                                 let m_end = match chain
@@ -2754,6 +2750,9 @@ impl SearchEngine {
                                                     continue;
                                                 }
                                                 if adj == 2 {
+                                                    if AsciiChain::cr_ends_line(raw, tail) {
+                                                        continue;
+                                                    }
                                                     return None;
                                                 }
                                                 let m_end = match chain
@@ -2792,6 +2791,10 @@ impl SearchEngine {
                                                     continue;
                                                 }
                                                 if adj == 2 {
+                                                    if AsciiChain::cr_ends_line(raw, tail) {
+                                                        search_from = p + 1;
+                                                        continue;
+                                                    }
                                                     return None;
                                                 }
                                                 let m_end = match chain
