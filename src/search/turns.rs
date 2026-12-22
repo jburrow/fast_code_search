@@ -12,7 +12,7 @@
 //! goes to the search that has had the least time on the threads, so a
 //! cheap search is done soon even beside slow regexes. A new search does
 //! not start from zero: it starts from a clock that moves on by each step's
-//! time shared out over the searches there are ([`Queue::done`]), so new
+//! time shared out over the searches there are (`Queue::done`), so new
 //! searches cannot keep passing an old one for ever.
 //!
 //! What is not a search takes no turns: the watcher and `/api/check` have
@@ -29,10 +29,10 @@ use std::time::{Duration, Instant};
 /// Measured over HTTP on 4 cores at 302,000 files with 1, 2 and 4 at once:
 /// one left threads idle at the end of each step (4 cheap clients beside a
 /// slow regex got 8 answers a second, against 16 with two; measured with
-/// turns in order of arrival), and with four
-/// they waited longer beside four slow regexes (half of the answers within
-/// 3.0 s, against 0.4 s with two). Kept in proportion on bigger machines,
-/// where a cheap search's small steps would not fill every core.
+/// turns in order of arrival), and with four they waited longer beside four
+/// slow regexes (half of the answers within 3.0 s, against 0.4 s with two).
+/// Kept in proportion on bigger machines, where a cheap search's small steps
+/// would not fill every core.
 fn steps_at_once(threads: usize) -> usize {
     (threads / 2).max(1)
 }
