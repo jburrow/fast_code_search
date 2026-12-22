@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-c672dd9a.js";
+            window.path_to_searchindex_js = "../searchindex-5fc37cff.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-a766537b.js"></script>
@@ -243,6 +243,15 @@ bytes instead of under “Other measurements” in milliseconds.</li>
 </ul>
 <h3 id="fixed"><a class="header" href="#fixed">Fixed</a></h3>
 <ul>
+<li><strong><code>deps:</code> and <code>rdeps:</code> no longer depend on the order the watcher indexed
+a Rust crate’s files in.</strong> A crate’s tests and binaries import it by name
+(<code>use tokio::task</code>), which resolves only once the crate’s <code>Cargo.toml</code>
+and <code>lib.rs</code> are both indexed. When those two arrived after the test, as
+can happen when a server’s watcher fills the index, the import was never
+tried again, so <code>rdeps:tokio/src/runtime/blocking/pool.rs:*</code> left
+<code>tokio/tests/task_builder.rs</code> out. It is now retried when either file
+arrives. A restart or a full build was not affected. Found by the
+ripgrep backtest on a watched index (#339) in about 1 file order in 30.</li>
 <li><strong>Rewriting tens of thousands of files no longer makes the server
 rescan the whole tree.</strong> The file watcher’s queue (65,536 places) held
 every event, and Linux raises two or more for each saved file, so a

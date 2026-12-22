@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-c672dd9a.js";
+            window.path_to_searchindex_js = "../searchindex-5fc37cff.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-a766537b.js"></script>
@@ -224,6 +224,14 @@ Rerun a failure locally with the seed from the report:</p>
 <pre><code class="language-sh">cargo run --release --example rg_backtest -- bench-corpus/tokio bench-corpus/django \
     tests/fixtures/backtest --generate 500 --seed SEED
 </code></pre>
+<p>The seed also orders the files when the index is filled by the watcher
+(<code>--history watch</code>): they are sorted, then shuffled with the seed, so a
+failing order replays the same on any machine. Add <code>--history watch</code> to
+the command above to rerun one. Seeds that once failed are listed in
+<code>benches/backtest_seeds.txt</code> (a <code>watch</code> line for a fill order) and replayed
+on every run. One such order found that a crate’s own tests lost their
+graph edge to the crate when its <code>Cargo.toml</code> or <code>lib.rs</code> was indexed after
+them (#339).</p>
 <p>Its first runs found two whole-word bugs, both now fixed and in the query
 set: a combining mark (an Indic vowel sign, a decomposed accent) was not
 counted as a word character, and with MATCH CASE a match rejected by the
