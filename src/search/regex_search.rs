@@ -1884,12 +1884,25 @@ mod tests {
     #[test]
     fn multiline_detection_reads_escapes() {
         for p in [
-            r"a\n", r"[^\n]", r"\r", r"\x0A", r"\x{a}", r"\u000d", "(?s)a.b", "(?is:x)",
+            r"a\n",
+            r"[^\n]",
+            r"\r",
+            r"\x0A",
+            r"\x{a}",
+            r"\u000d",
+            "(?s)a.b",
+            "(?is:x)",
+            // A line break as such, and right after or before more digits.
+            "a\nb",
+            "a\rb",
+            r"\u000dab",
+            r"\u0041\n",
+            r"\x{041}\n",
         ] {
             assert!(needs_multiline(p), "{p}");
         }
         for p in [
-            r"a\\n", r"\\r", r"\x41", r"\d+", "(?-s)a.b", "(?i)x", r"\(?s",
+            r"a\\n", r"\\r", r"\x41", r"\d+", "(?-s)a.b", "(?i)x", r"\(?s", "(as)", "(?i",
         ] {
             assert!(!needs_multiline(p), "{p}");
         }
@@ -2336,5 +2349,124 @@ mod tests {
         // 5 kinds of class step first and later, and 2 kinds of literal step
         // later (a literal next to the anchor is part of it), both ways.
         assert_eq!(kinds.len(), 24, "{kinds:?}");
+    }
+
+    fn chain(pattern: &str) -> AsciiChain {
+        match RegexAnalysis::analyze(pattern).unwrap().fast_path {
+            Some(FastRegexPath::PrefixChain(c) | FastRegexPath::SuffixChain(c)) => c,
+            other => panic!("{pattern:?} is not a chain: {other:?}"),
+        }
+    }
+
+    /// What a chain knows ahead of the scan. Most of it only makes the scan
+    /// faster, so a wrong answer elsewhere would not give it away.
+    #[test]
+    fn chains_know_what_speeds_up_their_scan() {
+        // A byte every match holds, other than the anchor's first.
+        for (pattern, want) in [
+            (r"fn\s+_", Some(b'_')),
+            (r"fn\s+_x", Some(b'_')),
+            (r"a\s+a", None),
+            (r"a\s+ab", Some(b'b')),
+            (r"a\s+a\s+_", Some(b'_')),
+            (r"[a-z]+_[a-z]+\(", Some(b'_')),
+            (r"[a-z]+\(", None),
+        ] {
+            assert_eq!(chain(pattern).required_byte, want, "{pattern:?}");
+        }
+        // The bytes allowed next to the anchor, when they are one range.
+        for (pattern, want) in [
+            ("fn[a-c]+", Some((b'a', 2))),
+            ("fn[a-c]", Some((b'a', 2))),
+            ("fn([a-c]{2,3})", Some((b'a', 2))),
+            ("fn()[a-c]", Some((b'a', 2))),
+            ("fn(?-u:[a-c])+", Some((b'a', 2))),
+            ("fnx+", Some((b'x', 0))),
+            ("fn[ac]+", None),
+            (r"fn\w+", None),
+            (r"[a-c]+\(", Some((b'a', 2))),
+            (r"[a-c]{1,2}\(", Some((b'a', 2))),
+            (r"[ac]+\(", None),
+        ] {
+            assert_eq!(chain(pattern).adj_range, want, "{pattern:?}");
+        }
+        for (pattern, overlaps) in [("fn[x-z]", false), ("aba[x-z]", true), ("aa[x-z]", true)] {
+            assert_eq!(chain(pattern).anchor_self_overlaps, overlaps, "{pattern:?}");
+        }
+        // Fixed-length classes may overlap what follows them.
+        for (pattern, shortest) in [
+            ("fn[a-c]{3}_x[a-c]", 2 + 3 + 2 + 1),
+            ("fn[a-c]{2}[b-d]+", 2 + 2 + 1),
+            (r"[a-c]{2}[b-d]{2}xy\(z", 2 + 2 + 4),
+        ] {
+            assert_eq!(chain(pattern).min_total_len, shortest, "{pattern:?}");
+        }
+        // Decided without the regex engine when all is ASCII.
+        let (prefix, suffix) = (chain(r"fn\s+\w+\("), chain(r"[a-c]+\("));
+        assert_eq!(prefix.is_match_prefix_line(b"fn ab("), Some(true));
+        assert_eq!(prefix.is_match_prefix_line(b"fn ab"), Some(false));
+        assert_eq!(suffix.is_match_suffix_line(b"ab("), Some(true));
+        assert_eq!(suffix.is_match_suffix_line(b"ab"), Some(false));
+        // Backwards from the very end of the text, and from past it.
+        assert_eq!(
+            suffix.match_backward_head(b"ab", 0, 2),
+            ChainMatch::Matched(0)
+        );
+        assert_eq!(
+            suffix.match_backward_head_after_adj(b"ab", 0, 2),
+            ChainMatch::Matched(0)
+        );
+        assert_eq!(suffix.match_backward_head(b"ab", 0, 3), ChainMatch::NoMatch);
+        assert_eq!(
+            suffix.match_backward_head_after_adj(b"ab", 0, 3),
+            ChainMatch::NoMatch
+        );
+    }
+
+    #[test]
+    fn only_plain_ascii_chains_are_compiled() {
+        for pattern in [
+            "é[a-c]+",
+            "fn(?:xy)+",
+            "fn[a-c]*x",
+            "fn[a-c]+?x",
+            "(?s)fn.+x",
+            r"\bfn\s+x",
+        ] {
+            let path = RegexAnalysis::analyze(pattern).unwrap().fast_path;
+            assert!(path.is_none(), "{pattern:?}: {path:?}");
+        }
+        // The class ends at the first character that is not ASCII.
+        let analysis = RegexAnalysis::analyze(r"fn[a-\x{80}]+").unwrap();
+        let path = analysis.fast_path.as_ref().expect("a chain");
+        assert!(path.is_match_str("fn\u{80}", &analysis.regex));
+
+        for (pattern, look) in [("^a", true), (r"\Aa", true), (r"\ba", true), ("ab", false)] {
+            assert_eq!(
+                RegexAnalysis::analyze(pattern).unwrap().has_start_look,
+                look,
+                "{pattern:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn slow_patterns_name_two_bytes_to_look_for() {
+        for (pattern, want) in [
+            ("a.*b", "ab"),
+            ("(a).*b", "ab"),
+            ("(?:a.?)+.*b", "ab"),
+            (" .*é.*a.*b", "ab"),
+            ("a.*a.*b", "ab"),
+            ("a.*b.*c", "ab"),
+            ("xy.*z", "xy"),
+            ("(?:x.?)*b.*", "b"),
+            // A trigram or a chain already does better.
+            ("abc.*d", ""),
+            ("a[b-d]", ""),
+        ] {
+            let got = RegexAnalysis::analyze(pattern).unwrap().required_bytes;
+            assert_eq!(String::from_utf8(got).unwrap(), want, "{pattern:?}");
+        }
     }
 }
