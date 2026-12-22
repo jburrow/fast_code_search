@@ -119,7 +119,9 @@ RUSTFLAGS=-Zsanitizer=address ASAN_OPTIONS=detect_leaks=0 \
 
 ## The web page
 
-The contract walk's browser leg runs `scripts/e2e/web_walk.cjs` with
+The contract walk's browser leg runs `scripts/e2e/web_walk.cjs` (and
+`viewer_history.cjs`: Back, Forward and Escape around the file viewer, and
+shared links) with
 Playwright. Locally:
 
 ```text

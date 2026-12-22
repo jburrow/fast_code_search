@@ -576,9 +576,9 @@ function resultsCountLabel(data, n) {
     const label = contentCountLabel(data, n);
     if (!files) return label;
     // Path matches sit above the content results; count them too, or
-    // "1 result" over a box of two files reads as wrong.
-    const f = `${Number(files).toLocaleString('en-US')} file${files !== 1 ? 's' : ''}`;
-    return { text: `${f} · ${label.text}`, title: label.title };
+    // "1 result" over a box of two files reads as wrong. They come last and
+    // are called paths: "7 files · 50 results" read as results in 7 files.
+    return { text: `${label.text} · ${fileMatchesLabel(files)}`, title: label.title };
 }
 
 function contentCountLabel(data, n) {
@@ -963,7 +963,9 @@ function noResultSuggestions(query, isRegex, matchCase = true) {
         }
     };
     if (!isRegex) {
+        operatorFixes(q).forEach(f => add(f.label, f.query, false));
         if (looksLikeRegex(q)) add('Search as regex', q, true);
+        else add('All the words on one line, in any order', anyOrderRegex(q), true);
         return out;
     }
     const relaxed = relaxRegexSpacing(q);
@@ -975,6 +977,93 @@ function noResultSuggestions(query, isRegex, matchCase = true) {
     const literal = regexToLiteral(q);
     if (literal !== null && literal.trim().length >= 3) add('Search as plain text', literal, false);
     return out;
+}
+
+/** Filters other tools have, and the operator that does the same here. */
+const FOREIGN_OPERATORS = {
+    path: 'file:', dir: 'file:', folder: 'file:', filename: 'file:', repo: 'file:',
+    language: 'lang:', ext: 'lang:', extension: 'lang:',
+};
+
+/**
+ * Words in a plain query that look like a filter but do not narrow the
+ * search the way they read: `path:x` (not an operator here, so it is text)
+ * and `lang:x` where `x` is not a language name (so it is an extension).
+ * Each comes with why, and the query that does what was probably meant.
+ * @param {string} query
+ * @returns {Array<{note: string, label: string, query: string}>}
+ */
+function operatorFixes(query) {
+    const s = String(query || '').trim();
+    const out = [];
+    const swap = (t, text) => `${s.slice(0, t.start)}${text}${s.slice(t.end)}`.replace(/\s+/g, ' ').trim();
+    for (const t of tokenizeQuery(s)) {
+        const token = s.slice(t.start, t.end);
+        if (t.op === 'lang:' && t.arg !== null) {
+            const name = t.arg.toLowerCase();
+            if (KNOWN_LANGS.has(name) || !isKnownLang(name)) continue;
+            out.push({
+                note: `${token} is not a language name fcs knows, so it only matches files ending in .${name}.`,
+                label: `Without ${token}`,
+                query: swap(t, ''),
+            });
+            continue;
+        }
+        const m = !t.op && /^(-?)([a-z]+):(.+)$/.exec(token);
+        const op = m && Object.hasOwn(FOREIGN_OPERATORS, m[2]) ? FOREIGN_OPERATORS[m[2]] : '';
+        if (!op) continue;
+        const arg = op === 'lang:' ? m[3].replace(/^\*?\./, '') : m[3];
+        out.push({
+            note: `${m[1]}${m[2]}: is not a filter here, so ${token} was searched for as text.`,
+            label: `Use ${m[1]}${op}`,
+            query: swap(t, `${m[1]}${op}${arg}`),
+        });
+    }
+    return out;
+}
+
+/** Filters tokenizeQuery leaves as text because only the server reads them. */
+const OTHER_FILTER = /^-?(?:branch|changed|kind):./;
+
+/**
+ * A regex for lines holding every word of a plain query, in any order.
+ * '' when the query is one word, has more than three (the alternation grows
+ * as n!), or carries operators, which a regex does not read.
+ */
+function anyOrderRegex(query) {
+    const tokens = tokenizeQuery(query);
+    if (tokens.length < 2 || tokens.length > 3) return '';
+    const s = String(query);
+    if (tokens.some(t => t.op || OTHER_FILTER.test(s.slice(t.start, t.end)))) return '';
+    if (operatorFixes(s).length) return '';
+    const words = tokens.map(t => escapeRegex(s.slice(t.start, t.end)));
+    const orders = (rest) => rest.length < 2 ? [rest]
+        : rest.flatMap((w, i) => orders(rest.filter((_, j) => j !== i)).map(o => [w, ...o]));
+    return [...new Set(orders(words).map(o => o.join('.*')))].join('|');
+}
+
+/**
+ * Why a plain search found nothing, in sentences: filters that did not
+ * apply, and that several words are one phrase.
+ * @param {string} query
+ * @returns {string[]}
+ */
+function noResultNotes(query) {
+    const notes = operatorFixes(query).map(f => f.note);
+    const words = parseQueryTerms(query).text.split(/\s+/).filter(w => w && !OTHER_FILTER.test(w));
+    if (!notes.length && words.length > 1) {
+        notes.push('Several words are searched for as one phrase, in this order.');
+    }
+    return notes;
+}
+
+/**
+ * The browser tab's title: the open file, else the query, so several
+ * searches can be told apart in tabs, history and bookmarks.
+ */
+function pageTitle(query, filePath) {
+    const name = filePath ? String(filePath).split('/').pop() : String(query || '').trim();
+    return name ? `${name} · Fast Code Search` : 'Fast Code Search';
 }
 
 /**
@@ -1114,6 +1203,9 @@ function historyWith(history, query, replace, max) {
 if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
         groupHitsLabel,
+        operatorFixes,
+        noResultNotes,
+        pageTitle,
         exactPathGlob,
         MAX_RESULTS_LIMIT,
         CONTEXT_LINES_LIMIT,
