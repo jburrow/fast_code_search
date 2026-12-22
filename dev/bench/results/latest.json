@@ -1,18 +1,18 @@
 {
  "schema": 1,
- "generated_at": "2026-12-22T11:36:21Z",
- "commit": "b4ec06776c03a30aa0409523d6d35b2ecfc48ae0",
- "run_url": "https://github.com/jburrow/fast_code_search/actions/runs/51045585759",
+ "generated_at": "2026-12-22T15:07:20Z",
+ "commit": "c9fd25e4fb05d59eb0683ed8d521ffbf45651a84",
+ "run_url": "https://github.com/jburrow/fast_code_search/actions/runs/51088824884",
  "corpus": {
   "build": {
-   "build_ns": 209810745,
-   "discovery_ns": 60202260,
-   "files_per_second": 29874.54241201994,
+   "build_ns": 284587039,
+   "discovery_ns": 135694406,
+   "files_per_second": 22024.896221644165,
    "index_bytes": 24999967,
-   "load_ns": 16643385,
-   "rss_after_bytes": 132386816,
-   "rss_before_bytes": 13811712,
-   "save_ns": 23726352
+   "load_ns": 27789809,
+   "rss_after_bytes": 130179072,
+   "rss_before_bytes": 14286848,
+   "save_ns": 100775469
   },
   "corpus": {
    "bytes": 41382284,
@@ -30,15 +30,15 @@
   "machine": {
    "arch": "x86_64",
    "ci": true,
-   "cpu_model": "Intel(R) Xeon(R) 6975P-C",
+   "cpu_model": "AMD EPYC 9V45 96-Core Processor",
    "fast_code_search": "0.26.1",
-   "git_sha": "b4ec06776c",
+   "git_sha": "c9fd25e4fb",
    "logical_cpus": 4,
-   "mem_total_bytes": 16463360000,
+   "mem_total_bytes": 16759398400,
    "os": "Ubuntu 26.04.1 LTS",
-   "runner": "GitHub Actions 1000016154",
+   "runner": "GitHub Actions 1000016337",
    "rustc": "1.95",
-   "timestamp_utc": "2026-12-22T11:32:00Z"
+   "timestamp_utc": "2026-12-22T15:02:22Z"
   },
   "memory": {
    "mapped_postings_bytes": 0,
@@ -95,80 +95,80 @@
    {
     "detail": "50 results",
     "name": "text/common",
-    "p50_ns": 4251395,
-    "p95_ns": 5584112
+    "p50_ns": 6257871,
+    "p95_ns": 6886326
    },
    {
     "detail": "50 results",
     "name": "text/identifier",
-    "p50_ns": 1354912,
-    "p95_ns": 1523040
+    "p50_ns": 1886864,
+    "p95_ns": 2300086
    },
    {
     "detail": "0 results",
     "name": "text/no_match",
-    "p50_ns": 327,
-    "p95_ns": 492
+    "p50_ns": 400,
+    "p95_ns": 681
    },
    {
     "detail": "50 results",
     "name": "text/short",
-    "p50_ns": 2056260,
-    "p95_ns": 2536917
+    "p50_ns": 3222551,
+    "p95_ns": 3694481
    },
    {
     "detail": "50 results",
     "name": "text/full_rank",
-    "p50_ns": 4115685,
-    "p95_ns": 4779535
+    "p50_ns": 6322739,
+    "p95_ns": 6886827
    },
    {
     "detail": "50 results",
     "name": "text/filtered",
-    "p50_ns": 2040022,
-    "p95_ns": 2646523
+    "p50_ns": 2728369,
+    "p95_ns": 3322101
    },
    {
     "detail": "50 results",
     "name": "regex/literal",
-    "p50_ns": 1278640,
-    "p95_ns": 1455219
+    "p50_ns": 1717330,
+    "p95_ns": 1900626
    },
    {
     "detail": "50 results",
     "name": "regex/case_insensitive",
-    "p50_ns": 528091,
-    "p95_ns": 561372
+    "p50_ns": 676276,
+    "p95_ns": 951630
    },
    {
     "detail": "50 results (budget)",
     "name": "regex/no_literal",
-    "p50_ns": 6070592,
-    "p95_ns": 6604775
+    "p50_ns": 9143226,
+    "p95_ns": 9612540
    },
    {
     "detail": "50 results",
     "name": "symbol/exact",
-    "p50_ns": 366731,
-    "p95_ns": 433562
+    "p50_ns": 349816,
+    "p95_ns": 444408
    },
    {
     "detail": "50 results",
     "name": "symbol/prefix",
-    "p50_ns": 537054,
-    "p95_ns": 636768
+    "p50_ns": 608466,
+    "p95_ns": 746893
    },
    {
     "detail": "50 results",
     "name": "symbol/references",
-    "p50_ns": 374433,
-    "p95_ns": 413046
+    "p50_ns": 571410,
+    "p95_ns": 646172
    },
    {
     "detail": "20 files",
     "name": "incremental/modify_file",
-    "p50_ns": 72904,
-    "p95_ns": 401578
+    "p50_ns": 139650,
+    "p95_ns": 605741
    }
   ],
   "schema": 1
@@ -836,7 +836,7 @@
  "comparison": {
   "schema": 1,
   "machine": {
-   "cpu_model": "Intel(R) Xeon(R) 6975P-C",
+   "cpu_model": "AMD EPYC 9V45 96-Core Processor",
    "logical_cpus": 4
   },
   "tree": "tokio+django",
@@ -852,64 +852,64 @@
     "label": "common word",
     "query": "return",
     "kind": "literal",
-    "ripgrep_ms": 36.3511,
-    "ugrep_ms": 37.6919,
-    "fcs_client_ms": 9.50293,
-    "fcs_engine_ms": 5.396407
+    "ripgrep_ms": 59.873,
+    "ugrep_ms": 74.656,
+    "fcs_client_ms": 14.533,
+    "fcs_engine_ms": 8.839166
    },
    {
     "label": "identifier",
     "query": "Config",
     "kind": "literal",
-    "ripgrep_ms": 31.439,
-    "ugrep_ms": 36.7751,
-    "fcs_client_ms": 6.37402,
-    "fcs_engine_ms": 1.82485
+    "ripgrep_ms": 51.833,
+    "ugrep_ms": 72.802,
+    "fcs_client_ms": 10.1741,
+    "fcs_engine_ms": 3.084058
    },
    {
     "label": "rare identifier",
     "query": "xq9zv_nothing_here",
     "kind": "literal",
-    "ripgrep_ms": 30.3188,
-    "ugrep_ms": 37.4829,
-    "fcs_client_ms": 4.4209,
-    "fcs_engine_ms": 0.009197
+    "ripgrep_ms": 48.687,
+    "ugrep_ms": 74.2012,
+    "fcs_client_ms": 7.62817,
+    "fcs_engine_ms": 0.026831
    },
    {
     "label": "two words",
     "query": "fn main",
     "kind": "literal",
-    "ripgrep_ms": 30.8811,
-    "ugrep_ms": 36.907,
-    "fcs_client_ms": 5.2041,
-    "fcs_engine_ms": 0.674992
+    "ripgrep_ms": 50.4321,
+    "ugrep_ms": 74.833,
+    "fcs_client_ms": 8.47095,
+    "fcs_engine_ms": 0.9632850000000001
    },
    {
     "label": "regex with literal",
     "query": "fn\\s+\\w+\\(",
     "kind": "regex",
-    "ripgrep_ms": 35.2261,
-    "ugrep_ms": 116.759,
-    "fcs_client_ms": 6.54297,
-    "fcs_engine_ms": 1.882992
+    "ripgrep_ms": 54.7869,
+    "ugrep_ms": 146.76,
+    "fcs_client_ms": 10.5481,
+    "fcs_engine_ms": 3.062215
    },
    {
     "label": "regex, no literal",
     "query": "[a-z]+_[a-z]+_[a-z]+\\(",
     "kind": "regex",
-    "ripgrep_ms": 44.446,
-    "ugrep_ms": 59.584,
-    "fcs_client_ms": 11.3699,
-    "fcs_engine_ms": 8.2409
+    "ripgrep_ms": 68.2539,
+    "ugrep_ms": 87.7949,
+    "fcs_client_ms": 17.127,
+    "fcs_engine_ms": 12.303500999999999
    },
    {
     "label": "case-insensitive",
     "query": "(?i)unwrap\\(",
     "kind": "regex",
-    "ripgrep_ms": 30.281,
-    "ugrep_ms": 37.127,
-    "fcs_client_ms": 5.15503,
-    "fcs_engine_ms": 0.7943209999999999
+    "ripgrep_ms": 49.9729,
+    "ugrep_ms": 71.3621,
+    "fcs_client_ms": 8.64307,
+    "fcs_engine_ms": 1.3384230000000001
    }
   ]
  }
