@@ -2431,6 +2431,7 @@ mod tests {
             "fn[a-c]*x",
             "fn[a-c]+?x",
             "(?s)fn.+x",
+            "(?s)fn[a-c]+x",
             r"\bfn\s+x",
         ] {
             let path = RegexAnalysis::analyze(pattern).unwrap().fast_path;
