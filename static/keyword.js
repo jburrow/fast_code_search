@@ -386,7 +386,8 @@ function currentUrlParams() {
  * @param {'input'|'submit'|'option'|'history'} trigger
  */
 function writeUrlState(trigger) {
-    if (trigger === 'history') return; // the URL already is the state
+    _resultsUrl = location.search;
+    if (trigger === 'history') { updateTitle(); return; } // the URL already is the state
     const qs = currentUrlParams().toString();
     const url = qs ? `${location.pathname}?${qs}` : location.pathname;
     const current = location.search.replace(/^\?/, '');
@@ -399,14 +400,35 @@ function writeUrlState(trigger) {
     } else {
         history.pushState(state, '', url);
     }
+    _resultsUrl = location.search;
+    updateTitle();
+}
+
+/** The `location.search` the results on the page belong to. */
+let _resultsUrl = location.search;
+
+/** Name the tab after the open file, else the search in the URL. */
+function updateTitle() {
+    const open = document.getElementById('file-modal') && _fileView;
+    document.title = pageTitle(new URLSearchParams(location.search).get('q'), open ? _fileView.file : '');
 }
 
 // Back/Forward: the URL is the full state of that entry, so absent params
 // mean defaults (a mode that is not in the URL is off).
 window.addEventListener('popstate', () => {
+    // The file viewer has its own entry: Back closes it, Forward opens it
+    // again. The search underneath is unchanged then, so its results (and
+    // the scroll position and loaded pages) stay as they are.
+    if (!parseFileViewHash(location.hash)) removeFileModal();
+    if (location.search === _resultsUrl) {
+        openFileViewFromHash();
+        updateTitle();
+        return;
+    }
     debouncedSearch.cancel();
     applyUrlState(new URLSearchParams(location.search), { absentIsDefault: true });
     performSearch({ trigger: 'history' });
+    openFileViewFromHash();
 });
 
 // Search readiness manager (disables search until index is ready)
@@ -1306,17 +1328,25 @@ async function showNoResultSuggestions(search) {
     const box = document.getElementById('search-suggestions');
     if (!box) return;
     const signal = _searchAbort?.signal;
-    const candidates = noResultSuggestions(search.query, search.isRegex, search.matchCase);
+    // Symbols and references are names, so only a filter that did not apply
+    // is worth pointing out there.
+    const names = search.symbolsOnly || search.isReferences;
+    const candidates = names
+        ? operatorFixes(search.query).map(f => ({ label: f.label, query: f.query, regex: false }))
+        : noResultSuggestions(search.query, search.isRegex, search.matchCase);
+    const notes = search.isRegex ? []
+        : names ? operatorFixes(search.query).map(f => f.note) : noResultNotes(search.query);
+    const notesHtml = notes.map(n => `<p class="suggestion-hint">${escapeHtml(n)}</p>`).join('');
     const caseTip = search.matchCase ? '<span class="label-case">Match case</span> is on. ' : '';
     const tips = search.isRegex
         ? `<p class="suggestion-hint">${caseTip}Regex matches one line at a time. ${REGEX_HELP_LINK}</p>`
         : (caseTip ? `<p class="suggestion-hint">${caseTip}</p>` : '');
     if (candidates.length === 0) {
-        box.innerHTML = tips;
+        box.innerHTML = notesHtml + tips;
         bindRegexHelpLinks(box);
         return;
     }
-    box.innerHTML = '<p class="suggestion-hint">Checking similar searches…</p>';
+    box.innerHTML = notesHtml + '<p class="suggestion-hint">Checking similar searches…</p>';
     const probes = await Promise.all(candidates.map(async (c) => {
         const params = buildSearchParams({ ...search, query: c.query, isRegex: c.regex, maxResults: 1, contextLines: 0 });
         try {
@@ -1332,10 +1362,10 @@ async function showNoResultSuggestions(search) {
     if (signal?.aborted || !box.isConnected) return;
     const found = probes.filter(Boolean);
     if (found.length === 0) {
-        box.innerHTML = tips;
+        box.innerHTML = notesHtml + tips;
     } else {
         const suggestions = found.map(f => f.suggestion);
-        box.innerHTML = '<p class="suggestion-hint">These similar searches find something:</p>'
+        box.innerHTML = notesHtml + '<p class="suggestion-hint">These similar searches find something:</p>'
             + `<div class="suggestion-list">${suggestionButtonsHtml(suggestions, found.map(f => f.label))}</div>`
             + tips;
         bindSuggestionButtons(box, suggestions);
@@ -1507,7 +1537,7 @@ function renderSearch(search, durationMs, opts = {}) {
             : `No results found for "${escapeHtml(query)}"`;
         resultsContainer.innerHTML = `<div class="empty-state no-results"><p>${noHits}</p>`
             + '<div id="search-suggestions" class="search-suggestions" aria-live="polite"></div></div>';
-        if (!search.symbolsOnly && !search.isReferences) showNoResultSuggestions(search);
+        showNoResultSuggestions(search);
         return;
     }
 
@@ -2517,10 +2547,11 @@ async function showFileModal(filePath, highlightLine, opts = {}) {
     hideContextTooltipImmediately();
     hideCodeMenu();
     if (!opts.keepHistory) _fileViewBack = [];
+    const wasOpen = !!document.getElementById('file-modal');
     _fileView = { file: filePath, line: highlightLine || 1 };
 
     // Clean up any existing file modal and its listeners
-    if (document.getElementById('file-modal')) closeFileModal();
+    if (wasOpen) removeFileModal();
 
     // Create modal scaffold immediately (with loading state)
     const modal = document.createElement('div');
@@ -2594,7 +2625,13 @@ async function showFileModal(filePath, highlightLine, opts = {}) {
     document.addEventListener('keydown', handleFileModalEscape);
     document.body.appendChild(modal);
     armDialog(modal, dialog, `File ${filePath}`, closeBtn);
+    // Opening the viewer is a history step, so the browser's Back closes it
+    // and keeps the search; moving about inside it is not.
+    if (!wasOpen && !parseFileViewHash(location.hash)) {
+        history.pushState({ typed: false, viewer: true }, '', location.href);
+    }
     setFileViewHash(filePath, highlightLine || 1);
+    updateTitle();
 
     // Clicking a line number selects that line, as on GitHub, and puts it in
     // the URL so Copy link (or the address bar) shares it.
@@ -2626,7 +2663,8 @@ function handleFileModalEscape(e) {
     }
 }
 
-function closeFileModal() {
+/** Take the viewer off the page, leaving the URL and history alone. */
+function removeFileModal() {
     const modal = document.getElementById('file-modal');
     if (modal) {
         if (_fileModalOverlayListener) {
@@ -2637,9 +2675,19 @@ function closeFileModal() {
         modal.remove();
     }
     document.removeEventListener('keydown', handleFileModalEscape);
+}
+
+/**
+ * Close the viewer. If opening it added a history entry, step back off it;
+ * a viewer opened by a shared link has none, so its fragment is dropped.
+ */
+function closeFileModal() {
+    removeFileModal();
     if (parseFileViewHash(location.hash)) {
+        if (history.state?.viewer) { history.back(); return; }
         history.replaceState(history.state, '', location.pathname + location.search);
     }
+    updateTitle();
 }
 
 /** Record the open file and line in the URL fragment, without a history entry. */
@@ -2650,7 +2698,11 @@ function setFileViewHash(filePath, line) {
 /** Open the file viewer named by the URL fragment (a shared link), if any. */
 function openFileViewFromHash() {
     const view = parseFileViewHash(location.hash);
-    if (view) showFileModal(view.file, view.line);
+    if (!view) return;
+    // Back and an edited fragment fire both popstate and hashchange.
+    if (document.getElementById('file-modal') && _fileView
+        && _fileView.file === view.file && _fileView.line === view.line) return;
+    showFileModal(view.file, view.line);
 }
 
 window.addEventListener('hashchange', openFileViewFromHash);
@@ -2852,7 +2904,8 @@ function menuForName(name, fromFile) {
 
 /** Run a search for `name` in the main page: its references, or as text. */
 function searchForName(name, mode) {
-    closeFileModal();
+    // The viewer keeps its history entry: Back from the new search reopens it.
+    removeFileModal();
     hideContextTooltipImmediately();
     queryInput.value = mode === 'text' ? definitionQuery(name).replace('case:yes ', '') : name;
     modeCheckboxes().forEach(cb => { cb.checked = mode === 'references' && cb === referencesModeCheckbox; });
