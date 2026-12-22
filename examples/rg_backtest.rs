@@ -6,7 +6,8 @@
 //! hits line by line. ripgrep is the oracle: a line it reports that fcs
 //! does not is a **miss**, a line fcs reports that it does not is an
 //! **extra**. Any difference fails the run unless the query is marked
-//! `known` with the reason.
+//! `known` with the reason; a `known` query that no longer differs fails
+//! too, since that is also a change in what fcs finds.
 //!
 //! With `--generate N`, N more queries are made up from the corpus itself
 //! (identifiers, substrings, whole lines, punctuation and non-ASCII text,
@@ -824,7 +825,10 @@ fn main() -> Result<()> {
         }
         let status = match (differs, q.known.is_some()) {
             (false, false) => "pass",
-            (false, true) => "pass (known no longer differs)",
+            // The entry says what the difference is, so one that is gone is
+            // news: either the entry is out of date, or fcs stopped finding
+            // the lines rg cannot (which passed unnoticed once).
+            (false, true) => "STALE (known no longer differs)",
             (true, true) => "known",
             (true, false) => "DIFF",
         };
@@ -859,7 +863,10 @@ fn main() -> Result<()> {
         });
     }
 
-    let failed = rows.iter().filter(|r| r.status == "DIFF").count();
+    let failed = rows
+        .iter()
+        .filter(|r| r.status == "DIFF" || r.status.starts_with("STALE"))
+        .count();
     let known = rows.iter().filter(|r| r.status == "known").count();
     let mut md = String::new();
     writeln!(md, "## ripgrep backtest")?;

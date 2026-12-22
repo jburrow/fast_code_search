@@ -137,7 +137,7 @@ differences. File-name hits have no rg counterpart and are left out.
   changed mid-pattern, word boundaries next to punctuation, and matches that
   start on a newline.
 
-The query set, `benches/rg_backtest.toml`, has 153 queries. Each one says
+The query set, `benches/rg_backtest.toml`, has 154 queries. Each one says
 what it exercises (`why`). They cover literals, short terms, quotes, case
 and whole-word options, Unicode, path and language filters, phrases,
 leading dashes and regex.
@@ -193,7 +193,8 @@ The report appears in the job summary.
   ripgrep on purpose, mark the query `known = "…"` with the reason, and
   list it under "Known differences" in [Matching compared with grep and
   ripgrep](../reference/matching.md). The backtest still reports it and
-  says when it stops differing, so a stale `known` is noticed.
+  fails when it stops differing, so a stale `known`, or matches fcs has
+  stopped finding, is noticed.
 - **The oracle stays independent.** Never derive rg flags or globs from fcs
   code. Write them out in the query: the backtest refuses a query with
   operators that has no `rg_text`.

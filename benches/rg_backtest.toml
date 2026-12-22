@@ -528,6 +528,12 @@ known = "fcs converts Latin-1 to UTF-8 so ï matches; rg matches raw bytes, wher
 why = "non-ASCII text in a Latin-1 file"
 
 [[query]]
+q = "naïvepr"
+mode = "regex"
+known = "as above, for a regex: ï matches in the converted text, never in the raw bytes rg reads"
+why = "a non-ASCII regex literal in a Latin-1 file: the raw-bytes fast path found nothing and never decoded the file, so this query stopped differing"
+
+[[query]]
 q = "utf16probe"
 why = "UTF-16 with a byte order mark: both fcs and rg convert it"
 

@@ -54,7 +54,8 @@ const REPEATS: &[&str] = &["+", "+", "*", "{2}", "{1,3}", "{2,}", "?", ""];
 /// What text is made of: the literals above, characters just outside the
 /// classes, non-ASCII ones that some classes accept or that fold to ASCII
 /// (`ſ` to `s`, the Kelvin sign to `k`), and runs longer than a vector
-/// register, so the scanners' block loops run.
+/// register, so the scanners' block loops run. A `\r` that ends no line is
+/// an ordinary character.
 const PIECES: &[&str] = &[
     "fn",
     "ab",
@@ -78,6 +79,7 @@ const PIECES: &[&str] = &[
     " ",
     "  ",
     "\t",
+    "\r",
     "0",
     "19",
     "f0",
@@ -153,6 +155,9 @@ impl Tree {
             let path = dir.join(format!("{f}.txt"));
             std::fs::write(&path, &text).unwrap();
             engine.index_file(&path).unwrap();
+            // A `\r` that ends the file ends its last line, as in fcs (see
+            // the book's matching page); `lines` leaves it on.
+            let text = text.strip_suffix('\r').unwrap_or(&text);
             files.push(text.lines().map(str::to_string).collect());
         }
         engine.finalize();
@@ -247,7 +252,11 @@ fn chain_shortcuts_match_a_plain_regex_engine() {
         let tree = Tree::new(&mut rng);
         for _ in 0..PATTERNS {
             let pattern = chain(&mut rng);
-            let re = regex::Regex::new(&pattern).unwrap();
+            // `.` stops at a `\r`, as in fcs; classes such as `\s` take it.
+            let re = regex::RegexBuilder::new(&pattern)
+                .crlf(true)
+                .build()
+                .unwrap();
             let plain = tree.plain(&re);
             patterns += 1;
             hits += plain.len();
@@ -263,7 +272,14 @@ fn chain_shortcuts_match_a_plain_regex_engine() {
                 let mut by_line = Lines::new();
                 for (f, lines) in tree.files.iter().enumerate() {
                     for (i, line) in lines.iter().enumerate() {
-                        if path.is_match_str(line, &re) {
+                        // The matcher takes a last `\r` for a line end. It
+                        // is asked about names only, which have none.
+                        let hit = if line.ends_with('\r') {
+                            plain.contains(&(f, i + 1))
+                        } else {
+                            path.is_match_str(line, &re)
+                        };
+                        if hit {
                             by_line.insert((f, i + 1));
                         }
                     }

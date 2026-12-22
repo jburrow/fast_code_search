@@ -2031,7 +2031,7 @@ impl SearchEngine {
                     (true, true) => name == original_query,
                     (true, false) => contains_bytes_fast(name.as_bytes(), oq_bytes),
                     (false, true) => {
-                        name.eq_ignore_ascii_case(original_query)
+                        name.eq_ignore_ascii_case(query_lower)
                             || (!all_ascii && *fold_str(name) == *query_lower)
                     }
                     (false, false) => {
@@ -2495,7 +2495,7 @@ impl SearchEngine {
         };
 
         let matches = if let Some(fast_path) = &analysis.fast_path {
-            use crate::search::regex_search::ChainMatch;
+            use crate::search::regex_search::{AsciiChain, ChainMatch};
             self.file_store
                 .with_utf8_or_raw_hint(
                     doc_id,
@@ -2583,6 +2583,12 @@ impl SearchEngine {
                                 })?;
                             }
                             FastRegexPath::ExactSensitive { literal, finder } => {
+                                // The bytes of `é` are not in a windows-1252
+                                // file that holds one: no hit on the raw
+                                // bytes says nothing until it is decoded.
+                                if !literal.is_ascii() && std::str::from_utf8(raw).is_err() {
+                                    return None;
+                                }
                                 let nlen = literal.len();
                                 let mut line_num = 0usize;
                                 let mut counted_upto = 0usize;
@@ -2714,6 +2720,9 @@ impl SearchEngine {
                                                     continue;
                                                 }
                                                 if adj == 2 {
+                                                    if AsciiChain::cr_ends_line(raw, tail) {
+                                                        continue;
+                                                    }
                                                     return None;
                                                 }
                                                 let m_end = match chain
@@ -2743,6 +2752,9 @@ impl SearchEngine {
                                                     continue;
                                                 }
                                                 if adj == 2 {
+                                                    if AsciiChain::cr_ends_line(raw, tail) {
+                                                        continue;
+                                                    }
                                                     return None;
                                                 }
                                                 let m_end = match chain
@@ -2781,6 +2793,10 @@ impl SearchEngine {
                                                     continue;
                                                 }
                                                 if adj == 2 {
+                                                    if AsciiChain::cr_ends_line(raw, tail) {
+                                                        search_from = p + 1;
+                                                        continue;
+                                                    }
                                                     return None;
                                                 }
                                                 let m_end = match chain

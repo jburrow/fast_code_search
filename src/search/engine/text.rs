@@ -2135,7 +2135,7 @@ pub(super) unsafe fn for_each_prefix_chain_2byte_avx2<'a>(
     chain: &crate::search::regex_search::AsciiChain,
     mut on_hit: impl FnMut(LineHit<'a>) -> bool,
 ) -> Option<()> {
-    use crate::search::regex_search::ChainMatch;
+    use crate::search::regex_search::{AsciiChain, ChainMatch};
     use std::arch::x86_64::*;
 
     let raw_len = raw.len();
@@ -2190,7 +2190,7 @@ pub(super) unsafe fn for_each_prefix_chain_2byte_avx2<'a>(
                                 ChainMatch::NoMatch => {}
                                 ChainMatch::NonAscii => return None,
                             }
-                        } else if adj == 2 {
+                        } else if adj == 2 && !AsciiChain::cr_ends_line(raw, tail) {
                             return None;
                         }
                         mask &= mask - 1;
@@ -2227,7 +2227,7 @@ pub(super) unsafe fn for_each_prefix_chain_2byte_avx2<'a>(
                             ChainMatch::NoMatch => {}
                             ChainMatch::NonAscii => return None,
                         }
-                    } else if adj == 2 {
+                    } else if adj == 2 && !AsciiChain::cr_ends_line(raw, tail) {
                         return None;
                     }
                     mask &= mask - 1;
@@ -2253,7 +2253,7 @@ pub(super) unsafe fn for_each_prefix_chain_2byte_avx2<'a>(
                             ChainMatch::NoMatch => {}
                             ChainMatch::NonAscii => return None,
                         }
-                    } else if adj == 2 {
+                    } else if adj == 2 && !AsciiChain::cr_ends_line(raw, tail) {
                         return None;
                     }
                 }

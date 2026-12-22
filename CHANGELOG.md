@@ -64,6 +64,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A regex with an accented or other non-ASCII letter finds its matches in
+  windows-1252 and other non-UTF-8 files again.** `café` as a regex found
+  nothing in such a file, although text search and `(?i)café` did. Broken
+  since 0.25.0.
+- **Regexes find matches around a carriage return inside a line.** `\s` and
+  classes like `[^(]` match a stray `\r` (one that does not end a line) in
+  every regex; the fast paths skipped it, so `fn\s+main` could miss a
+  file that holds one. `\r\n` line endings are not affected.
+- **Whole-word symbol search ignores case for a query typed with the long
+  `ſ` or the Kelvin sign**, as every other search already did.
 - **`deps:` and `rdeps:` no longer depend on the order the watcher indexed
   a Rust crate's files in.** A crate's tests and binaries import it by name
   (`use tokio::task`), which resolves only once the crate's `Cargo.toml`
