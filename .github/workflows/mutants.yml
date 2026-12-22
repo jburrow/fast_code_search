@@ -24,7 +24,7 @@ name: Mutants
 # exact-buffer tests compare those with plain engines.
 #
 # Monthly and by hand: a group (or one shard of a large file) takes one to
-# three hours.
+# three hours (regex and text: 60 to 100 minutes a shard, 17 hours in all).
 
 on:
   schedule:
@@ -125,9 +125,8 @@ jobs:
           if [ "${{ github.event_name }}" = pull_request ]; then
             # One plumbing check per group: the other shards would
             # repeat the first.
-            case "${{ matrix.group }} ${{ matrix.shard }}" in
-              regex*|text*) ;; # TEMPORARY: the whole file, to record the lists
-              *" "|*" 0/"*) extra="--shard 0/20" ;;
+            case "${{ matrix.shard }}" in
+              ""|0/*) extra="--shard 0/20" ;;
               *) mkdir -p mutants.out && echo '{}' > mutants.out/outcomes.json && exit 0 ;;
             esac
           fi

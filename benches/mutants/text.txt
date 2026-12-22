@@ -78,7 +78,6 @@ src/search/engine/text.rs: replace * with + in calculate_score_inline_bounded
 src/search/engine/text.rs: replace * with / in calculate_score_inline_bounded
 src/search/engine/text.rs: replace + with - in calculate_score_inline_bounded
 # Slower only: the longer way to the same start-of-line test.
-src/search/engine/text.rs: replace && with || in calculate_score_inline_bounded
 src/search/engine/text.rs: replace - with + in calculate_score_inline_bounded
 src/search/engine/text.rs: replace == with != in calculate_score_inline_bounded
 src/search/engine/text.rs: replace - with + in calculate_score_inline_bounded
