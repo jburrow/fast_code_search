@@ -51,8 +51,8 @@ profiler found in an hour.
   CHANGELOG entry. Smaller moves are within this machine's noise: main
   against itself moved single metrics by up to 18% over 5 rounds.
 - **The instruction-count gate on `main`** (`scripts/bench/icount.sh`)
-  fails on 3% more instructions than the last passing push, and stays red
-  until fixed. When the PR's slowdown is the decision above, put
+  fails on 3% more instructions than the last passing push, or 4% more than
+  the lowest passing count, and stays red until fixed. When the PR's slowdown is the decision above, put
   `Accept-instructions: <operation>, ...` in the squash commit message.
 - **Profile before calling a cost inherent.** `valgrind --tool=callgrind`
   on `target/release/examples/corpus_bench` (collect everything; rayon

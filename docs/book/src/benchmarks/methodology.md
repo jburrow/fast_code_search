@@ -46,6 +46,12 @@ Accept-instructions: index_build, text/common
 (`all` accepts every operation.) The workflow passes those names to
 `icount.sh --accept`, the run passes, and its counts become the new base.
 
+A rise under 3% passes and becomes the base for the next push, so small
+rises can add up. Each operation is therefore also held to the lowest count
+it has had in a passing run (`icount_lowest.json`, published beside the
+others): more than 4% above it fails, 12% for the two noisy symbol searches
+below. An accepted rise that size becomes the new lowest.
+
 What counts do not see: cache misses, memory bandwidth, I/O, lock waits and
 how well work spreads over cores. A change that makes code faster by doing
 the same work in parallel (B2 did) shows no gain here, and one that makes it

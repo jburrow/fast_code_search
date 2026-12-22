@@ -457,7 +457,7 @@ impl LazyOrder {
         if end > self.sorted {
             let target = end
                 .max(self.sorted.saturating_mul(2))
-                .max(Self::MIN_STEP)
+                .max(faults::limit(Limit::OrderStep, Self::MIN_STEP))
                 .min(self.len);
             let rest = &mut self.scored[self.sorted..];
             let take = target - self.sorted;
@@ -1239,7 +1239,9 @@ impl SearchEngine {
         // Any prefix of `budget / base_cap` documents can emit at most `budget`
         // hits total, so starting at that width skips tiny initial Rayon barriers
         // without ever scanning past the match budget.
-        let safe_initial = (budget / base_cap.max(1)).clamp(threads, Self::SCAN_CHUNK_MAX);
+        let chunk_max = faults::limit(Limit::ScanChunk, Self::SCAN_CHUNK_MAX);
+        let threads = threads.min(chunk_max.max(1));
+        let safe_initial = (budget / base_cap.max(1)).clamp(threads, chunk_max.max(1));
         let (mut i, mut chunk) = (0usize, safe_initial);
         let (mut docs_read, mut hits_seen) = (0usize, 0usize);
         'scan: while i < doc_ids.len() {
@@ -1316,7 +1318,7 @@ impl SearchEngine {
                 .saturating_mul(docs_read)
                 .checked_div(hits_seen)
                 .map_or(grow, |n| n.saturating_add(1).min(grow));
-            chunk = wanted.clamp(threads, Self::SCAN_CHUNK_MAX);
+            chunk = wanted.clamp(threads, chunk_max.max(1));
         }
         if limits.scope.is_some() {
             for (doc_id, doc, _) in &mut file_groups {

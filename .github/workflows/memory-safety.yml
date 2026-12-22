@@ -1,0 +1,76 @@
+name: Memory safety
+
+# The unit tests and the random scanner tests under AddressSanitizer, which
+# stops the test at the first read or write outside a buffer. The search
+# scanners, the trigram extractor and the index reader use `unsafe` code
+# (AVX2, unchecked slices, a memory-mapped file); a read past the end there
+# usually returns the right answer, so no other test notices it.
+#
+# Monthly, by hand, and on pull requests that touch the files with the most
+# `unsafe` code. About 10 minutes, nearly all of it compiling.
+#
+# It needs a nightly compiler (`-Zsanitizer`). The date is pinned so a new
+# nightly cannot break the run; move it on when a dependency needs it.
+
+on:
+  schedule:
+    - cron: "41 5 5 * *"
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: "Seed for the random texts and patterns (default: the run id)"
+        required: false
+  pull_request:
+    branches: [main, master]
+    paths:
+      - ".github/workflows/memory-safety.yml"
+      - "src/index/lazy_file_store.rs"
+      - "src/index/persistence.rs"
+      - "src/index/pod.rs"
+      - "src/index/trigram.rs"
+      - "src/search/engine/query.rs"
+      - "src/search/engine/text.rs"
+      - "src/search/fold.rs"
+      - "src/search/regex_search.rs"
+      - "src/utils.rs"
+
+env:
+  CARGO_TERM_COLOR: always
+  NIGHTLY: nightly-2026-12-22
+
+permissions:
+  contents: read
+
+concurrency:
+  group: memory-safety-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  asan:
+    name: AddressSanitizer
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      RUSTFLAGS: "-Zsanitizer=address"
+      # Leaks are the soak's job; the caches kept for the whole process
+      # would be reported here.
+      ASAN_OPTIONS: detect_leaks=0
+      CARGO_PROFILE_DEV_OPT_LEVEL: "1"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Protoc
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+
+      - name: Setup nightly Rust
+        run: rustup toolchain install "$NIGHTLY" --profile minimal
+
+      - name: Unit tests
+        run: cargo "+$NIGHTLY" test --target x86_64-unknown-linux-gnu --lib
+
+      - name: Scanners on random text
+        run: cargo "+$NIGHTLY" test --target x86_64-unknown-linux-gnu --test regex_shortcuts -- --nocapture
+        env:
+          FCS_SHORTCUT_ROUNDS: "150"
+          FCS_SEED: ${{ github.event.inputs.seed || (github.event_name == 'pull_request' && '1' || github.run_id) }}

@@ -111,6 +111,9 @@ enum Op {
     /// watcher does when the OS reports lost events.
     Lost(Box<Op>),
     Save,
+    /// Save as the watcher does while it runs: every file keeps its id, and
+    /// the engine reads its posting lists from the new file afterwards.
+    Checkpoint,
     /// Save, then start again from the saved index.
     Restart,
     /// Start again from the last save (or from scratch), losing whatever
@@ -192,6 +195,7 @@ fn op() -> impl Strategy<Value = Op> {
         6 => branch_op(),
         3 => file_op().prop_map(|o| Op::Lost(Box::new(o))),
         1 => Just(Op::Save),
+        2 => Just(Op::Checkpoint),
         1 => Just(Op::Restart),
         1 => Just(Op::Crash),
     ]
@@ -607,6 +611,14 @@ impl World {
                 self.saved = true;
                 Vec::new()
             }
+            Op::Checkpoint => {
+                let engine = self.engine.read().unwrap();
+                engine
+                    .checkpoint_index(&self.index_path, &self.config)
+                    .expect("checkpoint");
+                self.saved = true;
+                Vec::new()
+            }
             Op::Restart => {
                 self.perform(&Op::Save);
                 self.start(true);
@@ -893,6 +905,48 @@ proptest! {
     fn index_follows_the_disk(ops in prop::collection::vec(op(), 1..40)) {
         if let Err(e) = replay(&ops) {
             prop_assert!(false, "{}", e);
+        }
+    }
+}
+
+/// The same, with the sizes at which the code changes its way of working
+/// (`faults::Limit`) drawn at random from zero to a few files. A tree of
+/// twenty files never reaches the shipped values, so the test above runs
+/// one side of each; the answer must be the same on both. Lucene and Zoekt
+/// randomise their settings for the same reason.
+#[cfg(feature = "failpoints")]
+mod small_limits {
+    use super::*;
+    use fast_code_search::faults::{set_limit, Limit};
+
+    fn limits() -> impl Strategy<Value = Vec<Option<usize>>> {
+        prop::collection::vec(prop::option::weighted(0.75, 0..6usize), Limit::ALL.len())
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            cases: std::env::var("PROPTEST_CASES").ok().and_then(|c| c.parse().ok()).unwrap_or(48),
+            max_shrink_iters: 2_000,
+            failure_persistence: None,
+            .. ProptestConfig::default()
+        })]
+
+        #[test]
+        fn index_follows_the_disk_with_small_limits(
+            values in limits(),
+            ops in prop::collection::vec(op(), 1..40),
+        ) {
+            for (limit, value) in Limit::ALL.into_iter().zip(&values) {
+                set_limit(limit, *value);
+            }
+            let result = replay(&ops);
+            for limit in Limit::ALL {
+                set_limit(limit, None);
+            }
+            if let Err(e) = result {
+                let set: Vec<_> = Limit::ALL.into_iter().zip(&values).collect();
+                prop_assert!(false, "limits {:?}\n{}", set, e);
+            }
         }
     }
 }
