@@ -2541,9 +2541,9 @@ mod tests {
             ("é(?i:b)", None),
             ("(?i:b)é", None),
             // Not every form of one letter: `ſ` and the Kelvin sign are.
-            ("[AB]x", None),
-            ("[Ss]x", None),
-            ("[Kk]x", None),
+            ("[AB](?i:x)", None),
+            ("[Ss](?i:x)", None),
+            ("[Kk](?i:x)", None),
         ] {
             let want = want.map(|(text, case): (&str, bool)| (text.to_string(), case));
             assert_eq!(exact(pattern), want, "{pattern:?}");
