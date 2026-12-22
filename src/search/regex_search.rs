@@ -2483,7 +2483,7 @@ mod tests {
         for (pattern, want) in [
             // Case variants, repeated or written as byte classes.
             ("(?i)(?:ab){2}", &[&["abab"][..]][..]),
-            ("(?-u:[Ff])oo", &[&["foo"]]),
+            ("(?i-u:foo)", &[&["foo"]]),
             // Every branch counts, unless one may match nothing.
             ("(abc)|def", &[&["abc", "def"]]),
             ("(?:abcx*)+|def", &[&["abc", "def"]]),
