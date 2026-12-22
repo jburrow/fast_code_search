@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::trigram::Trigram;
+use crate::faults::{self, Limit};
 use crate::symbols::extractor::PackedRef;
 use crate::symbols::PersistedSymbols;
 use crate::utils::normalize_path_for_comparison;
@@ -48,8 +49,34 @@ fn temp_prefix(path: &Path) -> std::path::PathBuf {
     name.into()
 }
 
+/// One file operation of a save of `path`, as a fault point (see
+/// `src/faults.rs`): called just before each of them.
+fn step(path: &Path) -> std::io::Result<()> {
+    crate::faults::io("save.step", path)
+}
+
+/// The temp file a save writes, with every write a [`step`].
+struct SaveFile<'a> {
+    file: &'a std::fs::File,
+    /// The index being saved.
+    path: &'a Path,
+}
+
+impl std::io::Write for &SaveFile<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        step(self.path)?;
+        let mut file = self.file;
+        file.write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        let mut file = self.file;
+        file.flush()
+    }
+}
+
 /// Move a finished temp file over the index.
 fn replace(tmp_path: &Path, path: &Path) -> std::io::Result<()> {
+    step(path)?;
     crate::faults::io("save.rename", path)?;
     std::fs::rename(tmp_path, path)
 }
@@ -215,31 +242,13 @@ impl Default for PersistedTrigramIndex {
     }
 }
 
-fn build_first_byte_offsets(dir: &[DirEntry]) -> [u32; 257] {
-    let mut offsets = [0u32; 257];
-    let mut byte = 0usize;
-    for (idx, e) in dir.iter().enumerate() {
-        let b0 = e.trigram.as_bytes()[0] as usize;
-        while byte <= b0 {
-            offsets[byte] = idx as u32;
-            byte += 1;
-        }
-    }
-    let total = dir.len() as u32;
-    while byte <= 256 {
-        offsets[byte] = total;
-        byte += 1;
-    }
-    offsets
-}
-
 impl PersistedTrigramIndex {
-    fn from_parts(
+    fn from_parts_with_offsets(
         dir: Vec<DirEntry>,
+        first_byte_offsets: [u32; 257],
         region: Option<Arc<memmap2::Mmap>>,
         region_start: usize,
     ) -> Self {
-        let first_byte_offsets = build_first_byte_offsets(&dir);
         Self {
             dir,
             first_byte_offsets,
@@ -508,6 +517,29 @@ fn array_or_bitmap_is_disjoint(body: &[u8], card: usize, lows: &[u16]) -> bool {
             lows.binary_search(&first).is_err()
         };
     }
+    #[cfg(target_arch = "x86_64")]
+    if (8..=16).contains(&n) && lows.len() <= 4 {
+        use std::arch::x86_64::*;
+        // SAFETY: SSE2 is baseline on x86_64; `n >= 8` guarantees `body.len() >= 16`.
+        unsafe {
+            let v0 = _mm_loadu_si128(bptr as *const __m128i);
+            let v1 = _mm_loadu_si128(bptr.add(2 * (n - 8)) as *const __m128i);
+            for &low in lows {
+                if low < first {
+                    continue;
+                }
+                if low > last {
+                    break;
+                }
+                let q = _mm_set1_epi16(low as i16);
+                let eq = _mm_or_si128(_mm_cmpeq_epi16(v0, q), _mm_cmpeq_epi16(v1, q));
+                if _mm_movemask_epi8(eq) != 0 {
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
     if n <= 16 {
         let mut a = 0usize;
         let mut b = 0usize;
@@ -575,6 +607,7 @@ fn array_or_bitmap_is_disjoint(body: &[u8], card: usize, lows: &[u16]) -> bool {
 /// Inspects only the matching containers directly in the mapped bytes without
 /// decoding or allocating a `RoaringBitmap`. Returns `None` if `bytes` is not
 /// a well-formed Roaring bitmap.
+#[inline]
 pub(crate) fn serialized_is_disjoint_grouped(
     bytes: &[u8],
     groups: &[(u16, Vec<u16>)],
@@ -1261,6 +1294,29 @@ pub fn crc32(bytes: &[u8]) -> u32 {
     crc32fast::hash(bytes)
 }
 
+/// Parallel IEEE CRC-32 for large contiguous buffers (e.g. mapped index
+/// verification on load). Combines per-chunk CRCs mathematically via
+/// `crc32fast::Hasher::combine`, producing the exact same digest as [`crc32`].
+/// Falls back directly to [`crc32`] on small buffers or single-threaded pools.
+fn crc32_parallel(bytes: &[u8]) -> u32 {
+    use rayon::prelude::*;
+    const MIN_CHUNK: usize = 2 * 1024 * 1024;
+    let threads = rayon::current_num_threads();
+    if bytes.len() < MIN_CHUNK * 2 || threads <= 1 {
+        return crc32fast::hash(bytes);
+    }
+    let chunk_size = (bytes.len() / (threads * 4)).max(MIN_CHUNK);
+    let partials: Vec<(u32, u64)> = bytes
+        .par_chunks(chunk_size)
+        .map(|chunk| (crc32fast::hash(chunk), chunk.len() as u64))
+        .collect();
+    let mut acc = crc32fast::Hasher::new();
+    for (part_crc, part_len) in partials {
+        acc.combine(&crc32fast::Hasher::new_with_initial_len(part_crc, part_len));
+    }
+    acc.finalize()
+}
+
 /// A writer that counts bytes and folds them into a CRC as they pass.
 struct CrcWriter<W: std::io::Write> {
     inner: W,
@@ -1591,6 +1647,7 @@ impl PersistedIndex {
         use std::io::{Seek, SeekFrom, Write};
 
         let mapped = {
+            step(path)?;
             // Readable too: the written file may be mapped below.
             let file = std::fs::OpenOptions::new()
                 .read(true)
@@ -1603,6 +1660,7 @@ impl PersistedIndex {
                 })?;
 
             // Acquire exclusive lock for writing
+            step(path)?;
             file.lock_exclusive().with_context(|| {
                 format!(
                     "Failed to acquire exclusive lock on: {}",
@@ -1649,24 +1707,13 @@ impl PersistedIndex {
                     entries.par_sort_unstable_by_key(|(t, _)| trigram_ord(t));
                 }
             }
-            let mut dir = Vec::with_capacity(entries.len());
-            let mut offset = 0u64;
-            for (t, bm) in &entries {
-                let len = bm.serialized_size();
-                dir.push(DirEntry {
-                    trigram: *t,
-                    offset,
-                    len: u32::try_from(len).context("posting list too large")?,
-                });
-                offset += len as u64;
-            }
-            let bitmaps_len = offset;
-
+            let dir_count = entries.len();
             let err = |what: &str| format!("Failed to write index {what}: {}", tmp_path.display());
 
             // Header placeholder; the real one is written once the body
             // length and CRC are known.
-            (&file)
+            let out = SaveFile { file: &file, path };
+            (&out)
                 .write_all(&[0u8; HEADER_LEN])
                 .with_context(|| err("header"))?;
 
@@ -1674,29 +1721,84 @@ impl PersistedIndex {
             // over whole buffers: the metadata is written a few bytes at a
             // time, and per write the CRC's set-up cost more than its work
             // (7% of a save's instructions, from B6's slicing-by-8 CRC).
-            let mut body = std::io::BufWriter::with_capacity(256 * 1024, CrcWriter::new(&file));
+            let mut body = std::io::BufWriter::with_capacity(256 * 1024, CrcWriter::new(&out));
             let meta_len = super::meta::write(self, &mut body).with_context(|| err("metadata"))?;
-            // Batch 256 × 16-byte directory entries per `write_all` call.
+
+            // Stream 16-byte directory entries directly from `entries` in a
+            // single pass, avoiding a ~5.6 MB `Vec<DirEntry>` allocation and
+            // extra pass when `map == false` (normal `save_index`). When
+            // `map == true` (`checkpoint_index`), build `dir` and
+            // `first_byte_offsets` simultaneously in the same pass.
+            let mut dir = Vec::new();
+            let mut first_byte_offsets = [0u32; 257];
+            let mut offset = 0u64;
             let mut dir_buf = [0u8; 256 * DIR_ENTRY_LEN];
             let mut used = 0usize;
-            for e in &dir {
-                let tb = e.trigram.as_bytes();
-                dir_buf[used] = tb[0];
-                dir_buf[used + 1] = tb[1];
-                dir_buf[used + 2] = tb[2];
-                dir_buf[used + 3] = 0;
-                dir_buf[used + 4..used + 12].copy_from_slice(&e.offset.to_le_bytes());
-                dir_buf[used + 12..used + 16].copy_from_slice(&e.len.to_le_bytes());
-                used += DIR_ENTRY_LEN;
-                if used == dir_buf.len() {
-                    body.write_all(&dir_buf).with_context(|| err("directory"))?;
-                    used = 0;
+            if map {
+                dir.reserve(dir_count);
+                let mut fbo_byte = 0usize;
+                for (idx, (t, bm)) in entries.iter().enumerate() {
+                    let len = bm.serialized_size();
+                    if len > u32::MAX as usize {
+                        anyhow::bail!("posting list too large");
+                    }
+                    let len_u32 = len as u32;
+                    let tb = t.as_bytes();
+                    dir_buf[used] = tb[0];
+                    dir_buf[used + 1] = tb[1];
+                    dir_buf[used + 2] = tb[2];
+                    dir_buf[used + 3] = 0;
+                    dir_buf[used + 4..used + 12].copy_from_slice(&offset.to_le_bytes());
+                    dir_buf[used + 12..used + 16].copy_from_slice(&len_u32.to_le_bytes());
+                    used += DIR_ENTRY_LEN;
+                    if used == dir_buf.len() {
+                        body.write_all(&dir_buf).with_context(|| err("directory"))?;
+                        used = 0;
+                    }
+                    let b0 = tb[0] as usize;
+                    while fbo_byte <= b0 {
+                        first_byte_offsets[fbo_byte] = idx as u32;
+                        fbo_byte += 1;
+                    }
+                    dir.push(DirEntry {
+                        trigram: *t,
+                        offset,
+                        len: len_u32,
+                    });
+                    offset += len as u64;
+                }
+                let total = dir_count as u32;
+                while fbo_byte <= 256 {
+                    first_byte_offsets[fbo_byte] = total;
+                    fbo_byte += 1;
+                }
+            } else {
+                for (t, bm) in &entries {
+                    let len = bm.serialized_size();
+                    if len > u32::MAX as usize {
+                        anyhow::bail!("posting list too large");
+                    }
+                    let len_u32 = len as u32;
+                    let tb = t.as_bytes();
+                    dir_buf[used] = tb[0];
+                    dir_buf[used + 1] = tb[1];
+                    dir_buf[used + 2] = tb[2];
+                    dir_buf[used + 3] = 0;
+                    dir_buf[used + 4..used + 12].copy_from_slice(&offset.to_le_bytes());
+                    dir_buf[used + 12..used + 16].copy_from_slice(&len_u32.to_le_bytes());
+                    used += DIR_ENTRY_LEN;
+                    if used == dir_buf.len() {
+                        body.write_all(&dir_buf).with_context(|| err("directory"))?;
+                        used = 0;
+                    }
+                    offset += len as u64;
                 }
             }
             if used > 0 {
                 body.write_all(&dir_buf[..used])
                     .with_context(|| err("directory"))?;
             }
+            let bitmaps_len = offset;
 
             let crc = if let Some(region) = mapped_region.filter(|r| !r.is_empty()) {
                 // Flush metadata + directory and coalesce consecutive
@@ -1707,7 +1809,9 @@ impl PersistedIndex {
                     .map_err(|e| e.into_error())
                     .with_context(|| err("directory"))?;
                 const STAGE_FLUSH_BYTES: usize = 256 * 1024;
+                let stage_flush = faults::limit(Limit::SaveStage, STAGE_FLUSH_BYTES);
                 const DIRECT_RUN_MIN_BYTES: usize = 64 * 1024;
+                let direct_run = faults::limit(Limit::SaveDirectRun, DIRECT_RUN_MIN_BYTES);
                 let r_start = region.as_ptr() as usize;
                 let r_end = r_start + region.len();
                 let mut stage: Vec<u8> = Vec::new();
@@ -1743,7 +1847,7 @@ impl PersistedIndex {
                             break;
                         }
                         let slice = &region[run_start..run_end];
-                        if slice.len() >= DIRECT_RUN_MIN_BYTES {
+                        if slice.len() >= direct_run {
                             if !stage.is_empty() {
                                 crc_writer
                                     .write_all_crc_first(&stage)
@@ -1754,7 +1858,7 @@ impl PersistedIndex {
                                 .write_all_crc_first(slice)
                                 .with_context(|| err("posting lists"))?;
                         } else {
-                            if stage.len() + slice.len() > STAGE_FLUSH_BYTES && !stage.is_empty() {
+                            if stage.len() + slice.len() > stage_flush && !stage.is_empty() {
                                 crc_writer
                                     .write_all_crc_first(&stage)
                                     .with_context(|| err("posting lists"))?;
@@ -1766,7 +1870,7 @@ impl PersistedIndex {
                             stage.extend_from_slice(slice);
                         }
                     } else {
-                        if stage.len() >= STAGE_FLUSH_BYTES {
+                        if stage.len() >= stage_flush {
                             crc_writer
                                 .write_all_crc_first(&stage)
                                 .with_context(|| err("posting lists"))?;
@@ -1806,19 +1910,23 @@ impl PersistedIndex {
                 body.crc()
             };
 
-            let mut header = Vec::with_capacity(HEADER_LEN);
-            header.extend_from_slice(INDEX_MAGIC);
-            header.extend_from_slice(&Self::CURRENT_VERSION.to_le_bytes());
-            header.extend_from_slice(&crc.to_le_bytes());
-            header.extend_from_slice(&meta_len.to_le_bytes());
-            header.extend_from_slice(&(dir.len() as u32).to_le_bytes());
-            header.extend_from_slice(&bitmaps_len.to_le_bytes());
-            let mut f = &file;
-            f.seek(SeekFrom::Start(0)).with_context(|| err("header"))?;
-            f.write_all(&header).with_context(|| err("header"))?;
+            let mut header = [0u8; HEADER_LEN];
+            header[0..8].copy_from_slice(INDEX_MAGIC);
+            header[8..12].copy_from_slice(&Self::CURRENT_VERSION.to_le_bytes());
+            header[12..16].copy_from_slice(&crc.to_le_bytes());
+            header[16..24].copy_from_slice(&meta_len.to_le_bytes());
+            header[24..28].copy_from_slice(&(dir_count as u32).to_le_bytes());
+            header[28..36].copy_from_slice(&bitmaps_len.to_le_bytes());
+            step(path)?;
+            (&file)
+                .seek(SeekFrom::Start(0))
+                .with_context(|| err("header"))?;
+            (&out).write_all(&header).with_context(|| err("header"))?;
+            step(path)?;
             file.sync_all()
                 .with_context(|| format!("Failed to fsync index: {}", tmp_path.display()))?;
             if map {
+                step(path)?;
                 // SAFETY: as in `load`: fcs replaces index files by rename
                 // and never rewrites one in place.
                 let mmap = unsafe { memmap2::Mmap::map(&file) }
@@ -1826,11 +1934,13 @@ impl PersistedIndex {
                 // A mapping keeps the open file, and with it the lock,
                 // alive: release the lock now, or every later load of the
                 // index waits for it.
+                step(path)?;
                 FileExt::unlock(&file)
                     .with_context(|| format!("Failed to unlock: {}", tmp_path.display()))?;
-                let region_start = HEADER_LEN + meta_len as usize + dir.len() * DIR_ENTRY_LEN;
-                Some(PersistedTrigramIndex::from_parts(
+                let region_start = HEADER_LEN + meta_len as usize + dir_count * DIR_ENTRY_LEN;
+                Some(PersistedTrigramIndex::from_parts_with_offsets(
                     dir,
+                    first_byte_offsets,
                     Some(Arc::new(mmap)),
                     region_start,
                 ))
@@ -1855,7 +1965,10 @@ impl PersistedIndex {
             }
             tracing::debug!(error = %e, "Direct rename failed; retrying with the old index moved aside");
             let aside = tmp_path.with_extension("old");
-            if std::fs::rename(path, &aside).is_err() {
+            if step(path)
+                .and_then(|()| std::fs::rename(path, &aside))
+                .is_err()
+            {
                 return Err(anyhow::Error::new(e).context(format!(
                     "Failed to atomically replace index file: {}",
                     path.display()
@@ -1947,13 +2060,59 @@ impl PersistedIndex {
         let mmap = unsafe { memmap2::Mmap::map(&file) }
             .with_context(|| format!("Failed to map index file: {}", path.display()))?;
         let body = &mmap[HEADER_LEN..];
-        if crc32(body) != crc {
+        if crc32_parallel(body) != crc {
             return Err(rebuilt("Index checksum mismatch".into()));
         }
 
         let meta_bytes = &body[..meta_len];
-        let mut index = super::meta::read(meta_bytes)
-            .map_err(|e| rebuilt(format!("Index metadata is corrupt ({e})")))?;
+        let dir_bytes = &body[meta_len..meta_len + dir_count * DIR_ENTRY_LEN];
+        let parse_dir = || -> std::result::Result<(Vec<DirEntry>, [u32; 257]), ()> {
+            let mut dir = Vec::with_capacity(dir_count);
+            let mut first_byte_offsets = [0u32; 257];
+            let mut fbo_byte = 0usize;
+            let mut prev_ord = 0u32;
+            let mut has_prev = false;
+            let bitmaps_len_u64 = bitmaps_len as u64;
+            for (idx, rec) in dir_bytes.as_chunks::<DIR_ENTRY_LEN>().0.iter().enumerate() {
+                let b0 = rec[0];
+                let b1 = rec[1];
+                let b2 = rec[2];
+                let ord = u32::from_be_bytes([0, b0, b1, b2]);
+                let offset = u64::from_le_bytes(rec[4..12].try_into().unwrap());
+                let len = u32::from_le_bytes(rec[12..16].try_into().unwrap());
+                let end = offset.saturating_add(len as u64);
+                if end > bitmaps_len_u64 || (has_prev && prev_ord >= ord) {
+                    return Err(());
+                }
+                prev_ord = ord;
+                has_prev = true;
+                let b0_idx = b0 as usize;
+                while fbo_byte <= b0_idx {
+                    first_byte_offsets[fbo_byte] = idx as u32;
+                    fbo_byte += 1;
+                }
+                dir.push(DirEntry {
+                    trigram: Trigram::new([b0, b1, b2]),
+                    offset,
+                    len,
+                });
+            }
+            let total = dir.len() as u32;
+            while fbo_byte <= 256 {
+                first_byte_offsets[fbo_byte] = total;
+                fbo_byte += 1;
+            }
+            Ok((dir, first_byte_offsets))
+        };
+
+        let (meta_res, dir_res) =
+            if meta_len >= 512 * 1024 && dir_count >= 16_384 && rayon::current_num_threads() > 1 {
+                rayon::join(|| super::meta::read(meta_bytes), parse_dir)
+            } else {
+                (super::meta::read(meta_bytes), parse_dir())
+            };
+        let mut index =
+            meta_res.map_err(|e| rebuilt(format!("Index metadata is corrupt ({e})")))?;
         if index.version != version {
             return Err(rebuilt(
                 "Index version mismatch between header and body".into(),
@@ -1962,27 +2121,11 @@ impl PersistedIndex {
         if !index.symbols.validate() {
             return Err(rebuilt("Index symbols are corrupt".into()));
         }
-
-        let dir_bytes = &body[meta_len..meta_len + dir_count * DIR_ENTRY_LEN];
-        let mut dir = Vec::with_capacity(dir_count);
-        let mut prev: Option<[u8; 3]> = None;
-        for rec in dir_bytes.as_chunks::<DIR_ENTRY_LEN>().0 {
-            let trigram = Trigram::new([rec[0], rec[1], rec[2]]);
-            let offset = u64::from_le_bytes(rec[4..12].try_into().unwrap());
-            let len = u32::from_le_bytes(rec[12..16].try_into().unwrap());
-            let end = offset.saturating_add(len as u64);
-            if end > bitmaps_len as u64 || prev.is_some_and(|p| p >= trigram.as_bytes()) {
-                return Err(rebuilt("Index trigram directory is corrupt".into()));
-            }
-            prev = Some(trigram.as_bytes());
-            dir.push(DirEntry {
-                trigram,
-                offset,
-                len,
-            });
-        }
-        index.trigram_index = PersistedTrigramIndex::from_parts(
+        let (dir, first_byte_offsets) =
+            dir_res.map_err(|()| rebuilt("Index trigram directory is corrupt".into()))?;
+        index.trigram_index = PersistedTrigramIndex::from_parts_with_offsets(
             dir,
+            first_byte_offsets,
             Some(Arc::new(mmap)),
             HEADER_LEN + meta_len + dir_count * DIR_ENTRY_LEN,
         );
@@ -2036,8 +2179,18 @@ impl PersistedIndex {
     }
 
     /// Deserialize the posting lists straight out of the mapped bitmap
-    /// region (in parallel) into a live map.
+    /// region (in parallel for large indexes) into a live map.
     pub fn restore_trigram_index(&self) -> Result<FxHashMap<Trigram, RoaringBitmap>> {
+        let ti = &self.trigram_index;
+        if ti.dir.len() < 1024 {
+            let mut map = FxHashMap::with_capacity_and_hasher(ti.dir.len(), Default::default());
+            for e in &ti.dir {
+                let bitmap = RoaringBitmap::deserialize_from(ti.bitmap_bytes(e))
+                    .with_context(|| format!("corrupt posting list for {:?}", e.trigram))?;
+                map.insert(e.trigram, bitmap);
+            }
+            return Ok(map);
+        }
         Ok(self.restore_posting_lists()?.into_iter().collect())
     }
 
@@ -2046,6 +2199,15 @@ impl PersistedIndex {
     pub fn restore_posting_lists(&self) -> Result<Vec<(Trigram, RoaringBitmap)>> {
         use rayon::prelude::*;
         let ti = &self.trigram_index;
+        if ti.dir.len() < 1024 {
+            let mut results = Vec::with_capacity(ti.dir.len());
+            for e in &ti.dir {
+                let bitmap = RoaringBitmap::deserialize_from(ti.bitmap_bytes(e))
+                    .with_context(|| format!("corrupt posting list for {:?}", e.trigram))?;
+                results.push((e.trigram, bitmap));
+            }
+            return Ok(results);
+        }
         let results: Result<Vec<_>> = ti
             .dir
             .par_iter()
@@ -2118,10 +2280,12 @@ pub fn batch_check_files(
         .enumerate()
         .map(|(idx, file_meta)| {
             // Check if file is from a removed path
-            if let Some(ref base) = file_meta.source_base_path {
-                let base_normalized = base.replace('\\', "/").to_lowercase();
-                if removed_normalized.contains(&base_normalized) {
-                    return (idx, FileStatus::Removed);
+            if !removed_normalized.is_empty() {
+                if let Some(ref base) = file_meta.source_base_path {
+                    let base_normalized = base.replace('\\', "/").to_lowercase();
+                    if removed_normalized.contains(&base_normalized) {
+                        return (idx, FileStatus::Removed);
+                    }
                 }
             }
 
@@ -2214,6 +2378,16 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn test_crc32_parallel_matches_serial() {
+        for &len in &[0usize, 17, 1024, 4 * 1024 * 1024 + 137, 9 * 1024 * 1024 + 3] {
+            let data: Vec<u8> = (0..len)
+                .map(|i| ((i.wrapping_mul(2654435761) >> 24) as u8) ^ (i as u8))
+                .collect();
+            assert_eq!(crc32_parallel(&data), crc32(&data), "len={len}");
+        }
+    }
 
     /// The standard CRC-32, the same whether a writer folds the bytes in
     /// in pieces or all at once.
@@ -3103,7 +3277,8 @@ mod stat_error_tests {
         .unwrap();
 
         // Build ~600 sorted base trigrams whose combined bitmap payload exceeds
-        // DIRECT_RUN_MIN_BYTES (8 KiB) so both direct-write and staged paths run.
+        // 8 KiB. Both the direct-write and the staged path run only with
+        // smaller limits: see `tests/lifecycle_model.rs`, `small_limits`.
         let mut base_entries: Vec<(Trigram, RoaringBitmap)> = Vec::new();
         for i in 0u32..600 {
             let b0 = b'a' + ((i / 25) % 25) as u8;

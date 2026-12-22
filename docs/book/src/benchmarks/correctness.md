@@ -52,6 +52,15 @@ cargo run --release --example rg_backtest -- bench-corpus/tokio bench-corpus/dja
     tests/fixtures/backtest --generate 500 --seed SEED
 ```
 
+The seed also orders the files when the index is filled by the watcher
+(`--history watch`): they are sorted, then shuffled with the seed, so a
+failing order replays the same on any machine. Add `--history watch` to
+the command above to rerun one. Seeds that once failed are listed in
+`benches/backtest_seeds.txt` (a `watch` line for a fill order) and replayed
+on every run. One such order found that a crate's own tests lost their
+graph edge to the crate when its `Cargo.toml` or `lib.rs` was indexed after
+them (#339).
+
 Its first runs found two whole-word bugs, both now fixed and in the query
 set: a combining mark (an Indic vowel sign, a decomposed accent) was not
 counted as a word character, and with MATCH CASE a match rejected by the
@@ -128,7 +137,7 @@ differences. File-name hits have no rg counterpart and are left out.
   changed mid-pattern, word boundaries next to punctuation, and matches that
   start on a newline.
 
-The query set, `benches/rg_backtest.toml`, has 153 queries. Each one says
+The query set, `benches/rg_backtest.toml`, has 154 queries. Each one says
 what it exercises (`why`). They cover literals, short terms, quotes, case
 and whole-word options, Unicode, path and language filters, phrases,
 leading dashes and regex.
@@ -184,7 +193,8 @@ The report appears in the job summary.
   ripgrep on purpose, mark the query `known = "…"` with the reason, and
   list it under "Known differences" in [Matching compared with grep and
   ripgrep](../reference/matching.md). The backtest still reports it and
-  says when it stops differing, so a stale `known` is noticed.
+  fails when it stops differing, so a stale `known`, or matches fcs has
+  stopped finding, is noticed.
 - **The oracle stays independent.** Never derive rg flags or globs from fcs
   code. Write them out in the query: the backtest refuses a query with
   operators that has no `rg_text`.

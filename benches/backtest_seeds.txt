@@ -1,4 +1,11 @@
 # Seeds whose generated queries (rg_backtest --generate/--generate-regex)
 # once failed on main. Workflow "ripgrep backtest" replays each one on
 # every run after the fix. One per line: seed, then what it found.
+# A line starting `watch <seed>` replays a watcher fill order instead
+# (rg_backtest --history watch): every hand-written query on an index filled
+# file by file in that seed's order (sorted, then shuffled, so the same on
+# every machine).
 49038612274 na\w+ matched the Latin-1 fixture (documented divergence); generated queries now skip that file (#292)
+51045585749 a query made up from the raw bytes of the UTF-16 fixture had a NUL, which rg cannot be given (#344)
+watch 4 spawn_blocking rdeps:tokio/src/runtime/blocking/pool.rs:* missed tokio/tests/task_builder.rs: `use tokio::...` was not retried when tokio's Cargo.toml or lib.rs arrived after it (#339)
+watch 6 the same miss in another fill order (#339)

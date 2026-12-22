@@ -369,7 +369,47 @@ test('noResultSuggestions for plain text offers regex only when it looks like on
     assert.deepEqual(H.noResultSuggestions('fn \\w+', false), [
         { label: 'Search as regex', query: 'fn \\w+', regex: true },
     ]);
-    assert.deepEqual(H.noResultSuggestions('fn main', false), []);
+    assert.deepEqual(H.noResultSuggestions('main', false), []);
+});
+
+test('noResultSuggestions offers a phrase as words in any order', () => {
+    assert.deepEqual(H.noResultSuggestions('filter queryset', false), [
+        { label: 'All the words on one line, in any order', query: 'filter.*queryset|queryset.*filter', regex: true },
+    ]);
+    const three = H.noResultSuggestions('a.b c d', false)[0].query;
+    assert.equal(three.split('|').length, 6);
+    assert.ok(three.startsWith('a\\.b.*c.*d|'), 'words are escaped');
+    // Four words would be 24 orders; operators mean nothing in a regex.
+    for (const q of ['a b c d', 'file:src/ fn main', 'branch:x fn main', 'kind:call size x']) {
+        assert.deepEqual(H.noResultSuggestions(q, false), [], q);
+    }
+});
+
+test('operatorFixes explains filters that did not apply', () => {
+    const fix = (q) => H.operatorFixes(q).map(f => [f.label, f.query]);
+    assert.deepEqual(fix('spawn lang:nosuch'), [['Without lang:nosuch', 'spawn']]);
+    assert.match(H.operatorFixes('x lang:nosuch')[0].note, /only matches files ending in \.nosuch/);
+    assert.deepEqual(fix('path:sync spawn'), [['Use file:', 'file:sync spawn']]);
+    assert.deepEqual(fix('spawn -path:tests'), [['Use -file:', 'spawn -file:tests']]);
+    assert.deepEqual(fix('ext:.rs spawn'), [['Use lang:', 'lang:rs spawn']]);
+    // Real operators, known languages and code with colons are left alone.
+    for (const q of ['lang:rust x', 'lang:C++ x', 'file:src/ x', 'std::path::Path', 'path: x', 'constructor:x', 'url=path:x']) {
+        assert.deepEqual(fix(q), [], q);
+    }
+});
+
+test('noResultNotes says that words are a phrase, and why a filter did nothing', () => {
+    assert.deepEqual(H.noResultNotes('spawn'), []);
+    assert.deepEqual(H.noResultNotes('lang:rust spawn'), []);
+    assert.deepEqual(H.noResultNotes('branch:x spawn'), []);
+    assert.match(H.noResultNotes('filter queryset')[0], /one phrase/);
+    assert.match(H.noResultNotes('path:sync spawn')[0], /path: is not a filter here/);
+});
+
+test('pageTitle names the open file, else the query as typed', () => {
+    assert.equal(H.pageTitle('', ''), 'Fast Code Search');
+    assert.equal(H.pageTitle('QuerySet', ''), 'QuerySet · Fast Code Search');
+    assert.equal(H.pageTitle('QuerySet', 'django/db/models/Query.py'), 'Query.py · Fast Code Search');
 });
 
 test('regexErrorSuggestions offers plain text and an escaped pattern', () => {
@@ -666,7 +706,7 @@ test('fileExtension: the extension exactly as written', () => {
 
 test('resultsCountLabel: path matches are counted next to content results', () => {
     const data = { total_matches: 1, files: [{ file_path: 'a' }, { file_path: 'b' }], total_files: 2 };
-    assert.equal(H.resultsCountLabel(data, 1).text, '2 files · 1 result');
+    assert.equal(H.resultsCountLabel(data, 1).text, '1 result · 2 paths match');
     assert.equal(H.resultsCountLabel({ total_matches: 3, files: [] }, 3).text, '3 results');
 });
 

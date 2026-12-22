@@ -251,6 +251,18 @@ fn watch_tree(
     (watched, failed)
 }
 
+/// What the OS watcher reports: creates, removes, renames and content or
+/// metadata changes, not opens and closes. notify's default also asks
+/// inotify for every open and close-after-write, which [`hints_for`]
+/// ignores, yet each one took a place in the kernel's event queue (16,384
+/// by default): a file save raised four events instead of two, and every
+/// file the server read to index it raised one more. Rewriting 40,000 files
+/// of a deep tree overflowed that queue and the server rescanned every
+/// root (the nightly deep-tree scoreboard, December 2026, #336).
+fn watch_config() -> notify::Config {
+    notify::Config::default().with_event_kinds(notify::EventKindMask::CORE)
+}
+
 /// The shortest time between two rescans asked for by watcher errors. An
 /// error from the OS watcher (its event stream failed to read) may have
 /// lost events, so the roots are reconciled; a rescan of a million files
@@ -293,95 +305,98 @@ impl FileWatcher {
         let skip: Arc<[PathBuf]> = config.skip.clone().into();
         let handler_skip = Arc::clone(&skip);
         let mut last_error_rescan: Option<Instant> = None;
-        let mut watcher = notify::recommended_watcher(move |result: notify::Result<Event>| {
-            match result {
-                Ok(event) => {
-                    if cfg!(feature = "failpoints")
-                        && event
-                            .paths
-                            .iter()
-                            .any(|p| crate::faults::fires("watch.overflow", p))
-                    {
-                        // As if the OS queue overflowed: this event is lost.
-                        warn!("File watcher lost events; the watched paths will be rescanned");
-                        handler_rescan.store(true, Ordering::Release);
-                        return;
-                    }
-                    if event.need_rescan() {
-                        warn!("File watcher lost events; the watched paths will be rescanned");
-                        handler_rescan.store(true, Ordering::Release);
-                    }
-                    // A save of a file whose change is still queued: skip
-                    // the disk checks and the exclude match as well (they
-                    // made this thread fall behind the OS queue during
-                    // bursts of saves).
-                    if is_content_write(&event)
-                        && repeats_queued_writes(&lock_queue(&handler_in_queue), &event.paths)
-                    {
-                        return;
-                    }
-                    for change in hints_for(&event, &handler_exclude)
-                        .into_iter()
-                        .filter(|c| !c.paths().iter().all(|p| is_skipped(&handler_skip, p)))
-                    {
-                        let paths: Vec<PathBuf> = change.paths().into_iter().cloned().collect();
-                        let last = change.single().map(|(_, kind)| kind);
-                        // Sent and counted under the lock, so the receiver
-                        // never takes it off the count before it is on it.
-                        let mut in_queue = lock_queue(&handler_in_queue);
-                        if repeats_queued(&in_queue, &change) {
-                            continue;
+        let mut watcher = RecommendedWatcher::new(
+            move |result: notify::Result<Event>| {
+                match result {
+                    Ok(event) => {
+                        if cfg!(feature = "failpoints")
+                            && event
+                                .paths
+                                .iter()
+                                .any(|p| crate::faults::fires("watch.overflow", p))
+                        {
+                            // As if the OS queue overflowed: this event is lost.
+                            warn!("File watcher lost events; the watched paths will be rescanned");
+                            handler_rescan.store(true, Ordering::Release);
+                            return;
                         }
-                        let sent = tx.try_send(change);
-                        if sent.is_ok() {
-                            for path in paths {
-                                let queued = in_queue.entry(path).or_insert(Queued {
-                                    events: 0,
-                                    last: None,
-                                });
-                                if queued.events == 0 {
-                                    handler_queued.fetch_add(1, Ordering::AcqRel);
-                                }
-                                queued.events += 1;
-                                queued.last = last;
+                        if event.need_rescan() {
+                            warn!("File watcher lost events; the watched paths will be rescanned");
+                            handler_rescan.store(true, Ordering::Release);
+                        }
+                        // A save of a file whose change is still queued: skip
+                        // the disk checks and the exclude match as well (they
+                        // made this thread fall behind the OS queue during
+                        // bursts of saves).
+                        if is_content_write(&event)
+                            && repeats_queued_writes(&lock_queue(&handler_in_queue), &event.paths)
+                        {
+                            return;
+                        }
+                        for change in hints_for(&event, &handler_exclude)
+                            .into_iter()
+                            .filter(|c| !c.paths().iter().all(|p| is_skipped(&handler_skip, p)))
+                        {
+                            let paths: Vec<PathBuf> = change.paths().into_iter().cloned().collect();
+                            let last = change.single().map(|(_, kind)| kind);
+                            // Sent and counted under the lock, so the receiver
+                            // never takes it off the count before it is on it.
+                            let mut in_queue = lock_queue(&handler_in_queue);
+                            if repeats_queued(&in_queue, &change) {
+                                continue;
                             }
-                        }
-                        drop(in_queue);
-                        match sent {
-                            Ok(()) => {}
-                            Err(mpsc::TrySendError::Full(_)) => {
-                                if !handler_rescan.swap(true, Ordering::AcqRel) {
-                                    warn!(
+                            let sent = tx.try_send(change);
+                            if sent.is_ok() {
+                                for path in paths {
+                                    let queued = in_queue.entry(path).or_insert(Queued {
+                                        events: 0,
+                                        last: None,
+                                    });
+                                    if queued.events == 0 {
+                                        handler_queued.fetch_add(1, Ordering::AcqRel);
+                                    }
+                                    queued.events += 1;
+                                    queued.last = last;
+                                }
+                            }
+                            drop(in_queue);
+                            match sent {
+                                Ok(()) => {}
+                                Err(mpsc::TrySendError::Full(_)) => {
+                                    if !handler_rescan.swap(true, Ordering::AcqRel) {
+                                        warn!(
                                         capacity = EVENT_QUEUE_CAPACITY,
                                         "File change queue full; the watched paths will be rescanned"
                                     );
+                                    }
                                 }
-                            }
-                            Err(mpsc::TrySendError::Disconnected(_)) => {
-                                debug!("File watcher channel closed");
-                                return;
+                                Err(mpsc::TrySendError::Disconnected(_)) => {
+                                    debug!("File watcher channel closed");
+                                    return;
+                                }
                             }
                         }
                     }
-                }
-                Err(error) => {
-                    // The OS watcher could not deliver events: some may be
-                    // lost, so reconcile the roots (this used to only log),
-                    // at most once per `ERROR_RESCAN_GAP`.
-                    let due = last_error_rescan.is_none_or(|t| t.elapsed() >= ERROR_RESCAN_GAP);
-                    if due {
-                        last_error_rescan = Some(Instant::now());
-                        error!(
-                            "File watcher error: {:?}; the watched paths will be rescanned",
-                            error
-                        );
-                        handler_rescan.store(true, Ordering::Release);
-                    } else {
-                        error!("File watcher error: {:?}", error);
+                    Err(error) => {
+                        // The OS watcher could not deliver events: some may be
+                        // lost, so reconcile the roots (this used to only log),
+                        // at most once per `ERROR_RESCAN_GAP`.
+                        let due = last_error_rescan.is_none_or(|t| t.elapsed() >= ERROR_RESCAN_GAP);
+                        if due {
+                            last_error_rescan = Some(Instant::now());
+                            error!(
+                                "File watcher error: {:?}; the watched paths will be rescanned",
+                                error
+                            );
+                            handler_rescan.store(true, Ordering::Release);
+                        } else {
+                            error!("File watcher error: {:?}", error);
+                        }
                     }
                 }
-            }
-        })?;
+            },
+            watch_config(),
+        )?;
 
         // Watch all configured paths; per-path failures are non-fatal so that a single
         // over-limit directory does not prevent watching the remaining paths.
@@ -588,6 +603,15 @@ pub fn should_exclude(path: &Path, exclude_filter: &PathFilter) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Opens and closes are ignored by [`hints_for`]; asked for, each
+    /// took a place in the kernel's event queue (#336).
+    #[test]
+    fn watches_only_the_events_it_uses() {
+        let kinds = watch_config().event_kinds();
+        assert_eq!(kinds, notify::EventKindMask::CORE);
+        assert!(!kinds.intersects(notify::EventKindMask::ALL_ACCESS));
+    }
 
     #[test]
     fn test_should_exclude() {

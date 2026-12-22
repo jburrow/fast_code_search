@@ -156,7 +156,7 @@ pub fn plan_changes(
         let dir = if is_dir {
             Some(path.clone())
         } else {
-            path.parent().map(Path::to_path_buf)
+            crate::utils::parent_fast(path).map(Path::to_path_buf)
         };
         (part, dir)
     };

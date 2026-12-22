@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 
 use super::persistence::{DirEntry, PersistedTrigramIndex, Posting};
+use crate::faults::{self, Limit};
 
 /// Maximum initial capacity for trigram sets.
 /// Limits memory pre-allocation for very large files.
@@ -1437,6 +1438,29 @@ impl TrigramIndex {
         *self.heap_only.get_mut() = UNCOUNTED;
         self.settle();
         self.void(docs.iter().map(|(id, _)| *id));
+        // Direct sequential path for small batches (single-file `index_file`,
+        // incremental watcher updates): avoids two Rayon barriers and
+        // allocating/dropping 64 per-shard scratch Vecs per file.
+        if docs.len() <= 4 {
+            let est_total: usize = docs
+                .iter()
+                .map(|(_, trigrams)| trigrams.into_iter().size_hint().0)
+                .sum();
+            if est_total < 8192 {
+                for (id, trigrams) in docs {
+                    let doc_id = *id;
+                    for &t in trigrams {
+                        self.shards[shard_of(&t)]
+                            .entry(t)
+                            .or_default()
+                            .insert(doc_id);
+                    }
+                    Self::insert_id(&mut self.shard_docs, doc_id);
+                    Self::insert_id(&mut self.all_docs, doc_id);
+                }
+                return;
+            }
+        }
         // A few chunks per thread, so a chunk of large files doesn't hold
         // up the rest. Chunks keep documents in order, so each list gets
         // its ids in the order given (ascending for new files: the fast
@@ -2067,39 +2091,41 @@ impl TrigramIndex {
         // Pre-group small void sets by high 16-bit container key so unchanged
         // mapped lists can be verified disjoint directly in the mmap without
         // decoding a `RoaringBitmap` onto the heap.
-        let void_groups: Option<Vec<(u16, Vec<u16>)>> =
-            if !base.void.is_empty() && base.void.len() <= 4096 {
-                let mut groups: Vec<(u16, Vec<u16>)> = Vec::new();
-                for id in &base.void {
-                    let hi = (id >> 16) as u16;
-                    let lo = id as u16;
-                    match groups.last_mut() {
-                        Some((h, lows)) if *h == hi => lows.push(lo),
-                        _ => groups.push((hi, vec![lo])),
-                    }
+        let void_groups: Option<Vec<(u16, Vec<u16>)>> = if !base.void.is_empty()
+            && base.void.len() <= faults::limit(Limit::SaveVoidGroups, 4096) as u64
+        {
+            let mut groups: Vec<(u16, Vec<u16>)> = Vec::new();
+            for id in &base.void {
+                let hi = (id >> 16) as u16;
+                let lo = id as u16;
+                match groups.last_mut() {
+                    Some((h, lows)) if *h == hi => lows.push(lo),
+                    _ => groups.push((hi, vec![lo])),
                 }
-                Some(groups)
-            } else {
-                None
-            };
+            }
+            Some(groups)
+        } else {
+            None
+        };
         let total_heap: usize = self.shards.iter().map(FxHashMap::len).sum();
         // When only a small delta sits on the heap (the normal incremental save
         // case: hundreds of heap trigrams vs 350k+ mapped entries), a 4 KB
         // L1-resident bitset filters out >98% of mapped entries in 2
         // instructions instead of probing `FxHashMap` 350k times.
-        let heap_bloom: Option<Box<[u64; 512]>> = if total_heap > 0 && total_heap <= 8192 {
-            let mut bloom = Box::new([0u64; 512]);
-            for m in self.shards.iter() {
-                for t in m.keys() {
-                    let h = t.as_u32().wrapping_mul(0x9E37_79B9);
-                    let bit = (h >> 17) as usize; // 15 bits -> 0..32768
-                    bloom[bit >> 6] |= 1u64 << (bit & 63);
+        let heap_bloom: Option<Box<[u64; 512]>> =
+            if total_heap > 0 && total_heap <= faults::limit(Limit::SaveHeapBloom, 8192) {
+                let mut bloom = Box::new([0u64; 512]);
+                for m in self.shards.iter() {
+                    for t in m.keys() {
+                        let h = t.as_u32().wrapping_mul(0x9E37_79B9);
+                        let bit = (h >> 17) as usize; // 15 bits -> 0..32768
+                        bloom[bit >> 6] |= 1u64 << (bit & 63);
+                    }
                 }
-            }
-            Some(bloom)
-        } else {
-            None
-        };
+                Some(bloom)
+            } else {
+                None
+            };
         let bloom_ref = heap_bloom.as_deref();
         let region = base.postings.region_bytes();
         let mapped = base.postings.entries().par_iter().map(|e| {

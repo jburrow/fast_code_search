@@ -19,6 +19,7 @@
 //! change after that is marked stale and always checked; when stale files
 //! pile up the dictionary is rebuilt.
 
+use crate::faults::{self, Limit};
 use crate::index::PersistedSymbolNames;
 use crate::search::fold::fold_char;
 use crate::symbols::{SymbolStore, SymbolType};
@@ -270,7 +271,10 @@ impl SymbolNameIndex {
         // every lookup reads the changed files' names one by one: with a
         // floor of 4,096, half of a 7,000-file tree could change before a
         // rebuild, and symbol lookups took four times as long by then.
-        self.stale.len() + added > (u64::from(self.built_live) / 16).max(STALE_FLOOR)
+        self.stale.len() + added > {
+            let floor = faults::limit(Limit::SymbolStaleFloor, STALE_FLOOR as usize) as u64;
+            (u64::from(self.built_live) / 16).max(floor)
+        }
     }
 
     /// How many files the dictionary covers (files from this id on are new).
@@ -286,29 +290,88 @@ impl SymbolNameIndex {
         if query_lower.is_empty() || query_lower.contains(SEP) {
             return None;
         }
+        let n_starts = self.starts.len();
+        if n_starts == 0 {
+            return Some(Vec::new());
+        }
+        let finder = memmem::Finder::new(query_lower.as_bytes());
+        let threads = rayon::current_num_threads();
+        if self.text.len() >= 256 * 1024 && n_starts >= 1024 && threads > 1 {
+            use rayon::prelude::*;
+            let num_chunks = (threads * 4).min(16);
+            let names_per_chunk = n_starts.div_ceil(num_chunks);
+            let chunks: Vec<Vec<NameHit<'_>>> = (0..num_chunks)
+                .into_par_iter()
+                .map(|c| {
+                    let s_lo = c * names_per_chunk;
+                    if s_lo >= n_starts {
+                        return Vec::new();
+                    }
+                    let s_hi = ((c + 1) * names_per_chunk).min(n_starts);
+                    let byte_lo = self.starts[s_lo] as usize;
+                    let byte_hi = if s_hi < n_starts {
+                        self.starts[s_hi] as usize
+                    } else {
+                        self.text.len()
+                    };
+                    self.scan_name_range(&finder, s_lo, s_hi, byte_lo, byte_hi)
+                })
+                .collect();
+            let total: usize = chunks.iter().map(Vec::len).sum();
+            let mut hits = Vec::with_capacity(total);
+            for mut part in chunks {
+                hits.append(&mut part);
+            }
+            return Some(hits);
+        }
+        Some(self.scan_name_range(&finder, 0, n_starts, 0, self.text.len()))
+    }
+
+    fn scan_name_range(
+        &self,
+        finder: &memmem::Finder<'_>,
+        s_lo: usize,
+        s_hi: usize,
+        byte_lo: usize,
+        byte_hi: usize,
+    ) -> Vec<NameHit<'_>> {
         // A match never spans SEP (the query has none), so each one lies in
         // the name that starts at or before it.
         let mut hits = Vec::new();
         let mut last = usize::MAX;
-        let mut lo = 0usize;
-        let n_starts = self.starts.len();
-        for pos in memmem::find_iter(self.text.as_bytes(), query_lower.as_bytes()) {
+        let mut lo = s_lo;
+        let starts = &self.starts;
+        for rel in finder.find_iter(&self.text.as_bytes()[byte_lo..byte_hi]) {
+            let pos = byte_lo + rel;
             // Fast path: match lies inside the same name as the previous hit.
-            if last != usize::MAX && (last + 1 >= n_starts || self.starts[last + 1] as usize > pos)
-            {
+            if last != usize::MAX && (last + 1 >= s_hi || starts[last + 1] as usize > pos) {
                 continue;
             }
-            let id = lo + self.starts[lo..].partition_point(|&s| s as usize <= pos) - 1;
+            // Galloping (exponential) search from `lo`: consecutive matches are
+            // often close in the 1.6M-name array, so checking small strides
+            // avoids a full 20-step binary search.
+            let id = if lo + 1 >= s_hi || starts[lo + 1] as usize > pos {
+                lo
+            } else {
+                let mut step = 1usize;
+                let mut hi = lo + 1;
+                while hi < s_hi && starts[hi] as usize <= pos {
+                    lo = hi;
+                    step <<= 1;
+                    hi = lo.saturating_add(step).min(s_hi);
+                }
+                lo + starts[lo..hi].partition_point(|&s| s as usize <= pos) - 1
+            };
             lo = id;
             last = id;
             let range = self.file_ranges[id] as usize..self.file_ranges[id + 1] as usize;
             hits.push(NameHit {
-                name: name_at(&self.text, &self.starts, id),
+                name: name_at(&self.text, starts, id),
                 files: &self.files[range.clone()],
                 kinds: &self.kinds[range],
             });
         }
-        Some(hits)
+        hits
     }
 
     /// Every name `keep` accepts (given folded), each once. Covers only the
@@ -695,5 +758,53 @@ mod tests {
             vec![12, 13]
         );
         assert!(SymbolNameIndex::default().to_persisted(&[], 0).is_none());
+    }
+
+    #[test]
+    fn matching_names_parallel_matches_serial() {
+        // Exceed the 256 KiB parallel threshold and 1,024-name threshold so
+        // `matching_names` exercises both chunk splitting and galloping search.
+        let mut syms = Vec::with_capacity(16_000);
+        for i in 0..16_000usize {
+            let name = if i % 13 == 0 {
+                format!("req_handler_with_suffix_{i:06}_req")
+            } else if i % 7 == 0 {
+                format!("prefix_error_type_{i:06}")
+            } else {
+                format!("unrelated_symbol_identifier_{i:06}")
+            };
+            syms.push(Symbol {
+                name,
+                symbol_type: SymbolType::Function,
+                line: i,
+                column: 0,
+                is_definition: true,
+                container: None,
+                span: None,
+            });
+        }
+        let idx = SymbolNameIndex::build(&store(&[syms]));
+        assert!(idx.text.len() >= 256 * 1024);
+        for q in [
+            "req",
+            "error",
+            "0042",
+            "unrelated_symbol_identifier_015999",
+            "zzz",
+        ] {
+            let par: Vec<&str> = idx
+                .matching_names(q)
+                .unwrap()
+                .into_iter()
+                .map(|h| h.name)
+                .collect();
+            let finder = memmem::Finder::new(q.as_bytes());
+            let ser: Vec<&str> = idx
+                .scan_name_range(&finder, 0, idx.starts.len(), 0, idx.text.len())
+                .into_iter()
+                .map(|h| h.name)
+                .collect();
+            assert_eq!(par, ser, "query={q}");
+        }
     }
 }

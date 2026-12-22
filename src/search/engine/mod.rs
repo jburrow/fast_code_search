@@ -1,4 +1,5 @@
 use crate::dependencies::DependencyIndex;
+use crate::faults::{self, Limit};
 use crate::index::{LazyFileStore, Trigram, TrigramIndex};
 use crate::search::fold::{ascii_fold_suffices, fold_char, fold_str};
 use crate::search::path_filter::PathFilter;
@@ -1786,7 +1787,7 @@ impl FileMetadata {
         // Bytes of UTF-8: a byte substring is a `str` substring.
         let stem = &self.stem[..self.stem_len as usize];
         let q = query_lower.as_bytes();
-        q.is_empty() || (q.len() <= stem.len() && stem.windows(q.len()).any(|w| w == q))
+        text::contains_bytes_fast(stem, q)
     }
 
     /// Heap bytes this entry owns (its path is the file store's).
@@ -1936,6 +1937,11 @@ pub struct SearchEngine {
     graph_settled: bool,
     /// Lowercased stems of files added since the last incremental resolution.
     recently_added_stems: Vec<String>,
+    /// `Cargo.toml` and `lib.rs` files added since the last incremental
+    /// resolution: `use tokio::task` names neither, so their stems do not
+    /// reach it, yet it resolves only once both are indexed. At resolution
+    /// each becomes its crate's library name, retried like a stem.
+    recently_added_crate_files: Vec<std::sync::Arc<Path>>,
     /// Recently compiled regexes (search-as-you-type resends the same pattern).
     regex_cache: std::sync::Mutex<RegexCache>,
     /// Bumped on every mutation (batch merge, update, removal, load) so
@@ -2014,6 +2020,7 @@ impl SearchEngine {
             dirty_importers: FxHashSet::default(),
             graph_settled: false,
             recently_added_stems: Vec::new(),
+            recently_added_crate_files: Vec::new(),
             regex_cache: std::sync::Mutex::new(RegexCache::new(64)),
             generation: 0,
             enable_symbols: true,
@@ -2377,11 +2384,13 @@ impl SearchEngine {
         // keeps its last version, as merging one by one did.
         let batch_len = batch.len();
         let mut trigrams: Vec<(u32, Vec<Trigram>)> = Vec::with_capacity(batch_len);
-        let mut slot: FxHashMap<u32, usize> = FxHashMap::default();
+        // Only populated if a batch re-indexes an existing file_id; initial
+        // builds assign strictly ascending fresh IDs with no duplicates.
+        let mut slot: Option<FxHashMap<u32, usize>> = None;
         let mut new_dep_files: Vec<(u32, std::sync::Arc<Path>)> = Vec::with_capacity(batch_len);
         let mut batch_symbols: Vec<(u32, Vec<Symbol>)> = Vec::with_capacity(batch_len);
         let mut batch_refs: Vec<(u32, Vec<SymbolRef>)> = Vec::with_capacity(batch_len);
-        let mut batch_imports: Vec<(u32, std::sync::Arc<Path>, Vec<String>)> =
+        let mut batch_imports: Vec<(u32, bool, std::sync::Arc<Path>, Vec<String>)> =
             Vec::with_capacity(batch_len);
 
         for pre_indexed in batch {
@@ -2425,6 +2434,7 @@ impl SearchEngine {
             // ancestor counts are aggregated once per folder.
             if let Some(canonical) = self.file_store.shared_path(file_id).cloned() {
                 self.note_added_rust_module(&canonical);
+                self.note_added_crate_file(&canonical);
                 if self.in_import_graph(&canonical) {
                     if reindexed {
                         self.dependency_index
@@ -2438,21 +2448,36 @@ impl SearchEngine {
                 self.add_import_edges(dependents.iter().map(|&from| (from, file_id)).collect());
             }
 
-            match slot.entry(file_id) {
-                std::collections::hash_map::Entry::Occupied(e) => {
-                    trigrams[*e.get()].1 = pre_indexed.trigrams;
+            if reindexed && slot.is_none() {
+                let mut map = FxHashMap::with_capacity_and_hasher(batch_len, Default::default());
+                for (idx, &(id, _)) in trigrams.iter().enumerate() {
+                    map.insert(id, idx);
                 }
-                std::collections::hash_map::Entry::Vacant(e) => {
-                    e.insert(trigrams.len());
-                    trigrams.push((file_id, pre_indexed.trigrams));
+                slot = Some(map);
+            }
+            if let Some(map) = slot.as_mut() {
+                match map.entry(file_id) {
+                    std::collections::hash_map::Entry::Occupied(e) => {
+                        trigrams[*e.get()].1 = pre_indexed.trigrams;
+                    }
+                    std::collections::hash_map::Entry::Vacant(e) => {
+                        e.insert(trigrams.len());
+                        trigrams.push((file_id, pre_indexed.trigrams));
+                    }
                 }
+            } else {
+                trigrams.push((file_id, pre_indexed.trigrams));
             }
 
             batch_symbols.push((file_id, pre_indexed.symbols));
-            batch_refs.push((file_id, pre_indexed.references));
+            if reindexed || !pre_indexed.references.is_empty() {
+                batch_refs.push((file_id, pre_indexed.references));
+            }
 
-            let path = self.interned_path(file_id, &pre_indexed.path);
-            batch_imports.push((file_id, path, pre_indexed.imports));
+            if reindexed || !pre_indexed.imports.is_empty() {
+                let path = self.interned_path(file_id, &pre_indexed.path);
+                batch_imports.push((file_id, reindexed, path, pre_indexed.imports));
+            }
 
             count += 1;
         }
@@ -2508,14 +2533,24 @@ impl SearchEngine {
                                     refs,
                                 );
                             }
-                            for (id, path, imports) in batch_imports {
-                                Self::record_import_specs_into(
-                                    import_specs,
-                                    spec_keys,
-                                    id,
-                                    &path,
-                                    &imports,
-                                );
+                            for (id, reindexed, path, imports) in batch_imports {
+                                if reindexed {
+                                    Self::record_import_specs_into(
+                                        import_specs,
+                                        spec_keys,
+                                        id,
+                                        &path,
+                                        &imports,
+                                    );
+                                } else {
+                                    Self::record_fresh_import_specs_into(
+                                        import_specs,
+                                        spec_keys,
+                                        id,
+                                        &path,
+                                        &imports,
+                                    );
+                                }
                                 if !imports.is_empty() {
                                     pending_imports.push((id, path, imports));
                                 }
@@ -2532,7 +2567,7 @@ impl SearchEngine {
             for (id, refs) in batch_refs {
                 self.store_references(id, refs);
             }
-            for (id, path, imports) in batch_imports {
+            for (id, _reindexed, path, imports) in batch_imports {
                 self.record_import_specs(id, &path, &imports);
                 if !imports.is_empty() {
                     self.pending_imports.push((id, path, imports));
@@ -2606,6 +2641,7 @@ impl SearchEngine {
             })
             .collect();
         self.recently_added_stems.clear();
+        self.recently_added_crate_files.clear();
         // Imports resolved while the build was still adding files may have
         // fallen back to a package whose module was indexed later; resolve
         // every importer once more against the complete file set, so the
@@ -2673,6 +2709,16 @@ impl SearchEngine {
         // written would otherwise keep the id (and a removed file's id)
         // for as long as the server runs.
         Self::forget_import_specs_into(import_specs, spec_keys, id);
+        Self::record_fresh_import_specs_into(import_specs, spec_keys, id, path, imports);
+    }
+
+    fn record_fresh_import_specs_into(
+        import_specs: &mut FxHashMap<u32, (std::sync::Arc<Path>, Vec<String>)>,
+        spec_keys: &mut FxHashMap<String, FxHashSet<u32>>,
+        id: u32,
+        path: &std::sync::Arc<Path>,
+        imports: &[String],
+    ) {
         if imports.is_empty() {
             return;
         }
@@ -2761,22 +2807,38 @@ impl SearchEngine {
             }
         }
         // Their parked imports are parked again below if still unresolved.
+        let track_touched = self.metadata_ready;
         let mut touched = Vec::new();
+        self.pending_imports.reserve(ids.len());
         for &id in &ids {
             self.clear_waiting_for(id);
-            touched.extend(self.dependency_index.remove_out_edges(id));
+            let old_targets = self.dependency_index.remove_out_edges(id);
+            if track_touched {
+                touched.extend(old_targets);
+            }
             if let Some((path, specs)) = self.import_specs.get(&id) {
                 self.pending_imports.push((id, path.clone(), specs.clone()));
             }
         }
+        // When every parked import was just cleared (the normal case during
+        // `resolve_imports()` at the end of a build), reset the waiting tables
+        // now so `resolve_pending_now` writes straight into clean tables and
+        // `compact_waiting_imports` does not rebuild all keys a second time.
+        if self.waiting_dead == self.waiting_imports.len() && !self.waiting_imports.is_empty() {
+            self.waiting_imports.clear();
+            self.waiting_dead = 0;
+            self.waiting_keys.clear();
+            self.waiting_by_file.clear();
+            self.waiting_local.clear();
+        }
         let added = self.resolve_pending_now();
         // In-edge counts feed the ranking metadata of old and new targets.
-        for &id in &ids {
-            touched.extend(self.dependency_index.get_dependencies(id));
-        }
-        touched.sort_unstable();
-        touched.dedup();
-        if self.metadata_ready {
+        if track_touched {
+            for &id in &ids {
+                touched.extend(self.dependency_index.get_dependencies(id));
+            }
+            touched.sort_unstable();
+            touched.dedup();
             for id in touched {
                 self.refresh_file_metadata(id);
             }
@@ -2852,7 +2914,7 @@ impl SearchEngine {
                                 &file_path,
                                 import_paths,
                                 py_hints_ref,
-                                has_python.then_some(py_cache),
+                                Some(py_cache),
                             );
                         ImportResolutionResult {
                             file_id,
@@ -2865,11 +2927,47 @@ impl SearchEngine {
                 .collect()
         };
 
-        let mut all_edges = Vec::new();
+        let mut total_edges = 0usize;
+        let mut total_unresolved = 0usize;
+        for r in &results {
+            total_edges += r.resolved_edges.len();
+            total_unresolved += r.unresolved_paths.len();
+        }
+        let mut all_edges = Vec::with_capacity(total_edges);
+        if total_unresolved > 0 {
+            self.waiting_imports.reserve(total_unresolved);
+            self.waiting_by_file.reserve(results.len());
+        }
         for result in results {
             all_edges.extend(result.resolved_edges);
-            for import in result.unresolved_paths {
-                self.park_import(result.file_id, result.file_path.clone(), import);
+            if !result.unresolved_paths.is_empty() {
+                let file_id = result.file_id;
+                let file_path = result.file_path;
+                let mut file_indices = Vec::with_capacity(result.unresolved_paths.len());
+                for import in result.unresolved_paths {
+                    let idx = self.waiting_imports.len();
+                    if crate::dependencies::is_local_spec(&import) {
+                        self.waiting_local.push(idx);
+                    }
+                    Self::for_each_import_key(&import, |key| {
+                        if let Some(list) = self.waiting_keys.get_mut(key) {
+                            list.push(idx);
+                        } else {
+                            self.waiting_keys.insert(key.to_string(), vec![idx]);
+                        }
+                    });
+                    self.waiting_imports
+                        .push(Some((file_id, file_path.clone(), import)));
+                    file_indices.push(idx);
+                }
+                match self.waiting_by_file.entry(file_id) {
+                    std::collections::hash_map::Entry::Vacant(e) => {
+                        e.insert(file_indices);
+                    }
+                    std::collections::hash_map::Entry::Occupied(mut e) => {
+                        e.get_mut().extend(file_indices);
+                    }
+                }
             }
         }
         let edge_count = all_edges.len();
@@ -2885,6 +2983,13 @@ impl SearchEngine {
     ///
     /// Returns the number of import edges resolved.
     pub fn resolve_imports_incremental(&mut self) -> usize {
+        // 0. A crate's manifest or library root that just arrived: the
+        //    imports naming the crate may resolve now.
+        for file in std::mem::take(&mut self.recently_added_crate_files) {
+            if let Some(name) = self.dependency_index.rust_crate_name(&file) {
+                self.recently_added_stems.push(name.to_ascii_lowercase());
+            }
+        }
         // 1. This batch's own imports.
         let mut edges = self.resolve_pending_now();
         // 2. Only the parked imports that could now resolve, i.e. whose path
@@ -2899,12 +3004,16 @@ impl SearchEngine {
                 return edges;
             }
             let mut affected = std::mem::take(&mut self.dirty_importers);
-            for stem in &self.recently_added_stems {
+            let mut stems = std::mem::take(&mut self.recently_added_stems);
+            if stems.len() > 1 {
+                stems.sort_unstable();
+                stems.dedup();
+            }
+            for stem in &stems {
                 if let Some(ids) = self.spec_keys.get(stem) {
                     affected.extend(ids.iter().copied());
                 }
             }
-            self.recently_added_stems.clear();
             edges += self.recompute_importers(affected);
             return edges;
         }
@@ -2960,6 +3069,17 @@ impl SearchEngine {
                     self.recently_added_stems.push(dir.to_ascii_lowercase());
                 }
             }
+        }
+    }
+
+    /// Remember a `Cargo.toml` or `lib.rs` just indexed; see
+    /// [`Self::recently_added_crate_files`].
+    fn note_added_crate_file(&mut self, canonical: &std::sync::Arc<Path>) {
+        if matches!(
+            crate::utils::file_name_fast(canonical).and_then(|s| s.to_str()),
+            Some("Cargo.toml" | "lib.rs")
+        ) {
+            self.recently_added_crate_files.push(canonical.clone());
         }
     }
 
@@ -3076,7 +3196,11 @@ impl SearchEngine {
     /// Parked imports whose keys match any recently added file stem
     /// (consumes the stem list). Returns waiting-list indices, deduplicated.
     fn take_retry_candidates(&mut self) -> Vec<usize> {
-        let stems = std::mem::take(&mut self.recently_added_stems);
+        let mut stems = std::mem::take(&mut self.recently_added_stems);
+        if stems.len() > 1 {
+            stems.sort_unstable();
+            stems.dedup();
+        }
         let mut seen = FxHashSet::default();
         let mut out = Vec::new();
         for stem in stems {
@@ -3106,7 +3230,7 @@ impl SearchEngine {
             })
             .collect();
         let dep_index = &self.dependency_index;
-        let has_python = attempts.len() >= 32
+        let has_python = attempts.len() >= faults::limit(Limit::ImportHints, 32)
             && attempts.iter().any(|(_, _, p, _)| {
                 crate::utils::extension_fast(p)
                     .and_then(|e| e.to_str())
@@ -3140,12 +3264,7 @@ impl SearchEngine {
                     crate::dependencies::PyResolveWorkerCache::default,
                     |py_cache, (i, from_id, path, import)| {
                         let edge = dep_index
-                            .resolve_import_to_id_cached(
-                                path,
-                                import,
-                                py_hints_ref,
-                                has_python.then_some(py_cache),
-                            )
+                            .resolve_import_to_id_cached(path, import, py_hints_ref, Some(py_cache))
                             .map(|to| (*from_id, to));
                         (*i, edge)
                     },
@@ -3198,7 +3317,7 @@ impl SearchEngine {
     /// Drop resolved slots and rebuild the key map (call occasionally, e.g.
     /// at finalize; parked entries are few relative to the file count).
     fn compact_waiting_imports(&mut self) {
-        if self.waiting_imports.iter().all(Option::is_some) {
+        if self.waiting_dead == 0 {
             return;
         }
         let live: Vec<(u32, std::sync::Arc<Path>, String)> =
@@ -3714,6 +3833,7 @@ impl SearchEngine {
                 self.dependency_index
                     .invalidate_config_if_needed(&canonical);
                 self.note_added_file(&canonical);
+                self.note_added_crate_file(&canonical);
             }
             if self.in_import_graph(&canonical) && self.dependency_index.path_of(id).is_none() {
                 self.dependency_index.register_canonical_file(id, canonical);
@@ -3829,19 +3949,36 @@ impl SearchEngine {
             if ids.is_empty() {
                 return Vec::new();
             }
+            if ids.len() <= 4 {
+                // For very small directories, stat each indexed file directly
+                // instead of listing and allocating every sibling name.
+                return ids
+                    .into_iter()
+                    .filter(|&id| {
+                        self.file_store
+                            .get_path(id)
+                            .is_some_and(|path| !path.exists())
+                    })
+                    .collect();
+            }
             // One directory listing instead of a stat per indexed file.
             let listed: Option<rustc_hash::FxHashSet<std::ffi::OsString>> =
                 std::fs::read_dir(prefix).ok().map(|entries| {
-                    entries
-                        .filter_map(|e| e.ok().map(|e| e.file_name()))
-                        .collect()
+                    let mut names = rustc_hash::FxHashSet::with_capacity_and_hasher(
+                        ids.len().saturating_add(8),
+                        Default::default(),
+                    );
+                    for entry in entries.flatten() {
+                        names.insert(entry.file_name());
+                    }
+                    names
                 });
             ids.into_iter()
                 .filter(|&id| {
                     let Some(path) = self.file_store.get_path(id) else {
                         return false;
                     };
-                    match (&listed, path.file_name()) {
+                    match (&listed, crate::utils::file_name_fast(path)) {
                         (Some(names), Some(name)) => !names.contains(name),
                         // Unlistable directory: ask about each file.
                         _ => !path.exists(),
@@ -4258,5 +4395,7 @@ impl Default for SearchEngine {
     }
 }
 
+#[cfg(test)]
+mod exact_buffers;
 #[cfg(test)]
 mod tests;

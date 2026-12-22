@@ -20,6 +20,7 @@ on:
       - "src/**"
       - "examples/rg_backtest.rs"
       - "tests/search_properties.rs"
+      - "tests/search_shapes.rs"
       - "tests/discovery_oracle.rs"
       - "benches/rg_backtest.toml"
       - "benches/backtest_seeds.txt"
@@ -144,8 +145,17 @@ jobs:
       # generated ones run.
       - name: Replay fixed seeds
         run: |
-          grep -v '^#' benches/backtest_seeds.txt | while read -r seed _; do
+          grep -v '^#' benches/backtest_seeds.txt | while read -r seed rest; do
             [ -n "$seed" ] || continue
+            if [ "$seed" = watch ]; then
+              # A watcher fill order that once failed: every hand-written
+              # query on an index filled in that seed's order.
+              seed=${rest%% *}
+              cargo run --release --example rg_backtest -- \
+                bench-corpus/tokio bench-corpus/django tests/fixtures/backtest \
+                --history watch --seed "$seed" --markdown "replay-watch-$seed.md"
+              continue
+            fi
             cargo run --release --example rg_backtest -- \
               bench-corpus/tokio bench-corpus/django tests/fixtures/backtest \
               --generate 500 --generate-regex 500 --seed "$seed" \
@@ -223,6 +233,30 @@ jobs:
         env:
           FCS_REQUIRE_RG: "1"
           PROPTEST_CASES: "2000"
+          PROPTEST_RNG_SEED: ${{ github.event.inputs.seed || (github.event_name == 'pull_request' && '1' || github.run_id) }}
+
+      # The hand-written regex and text scanners against the plain regex
+      # crate, in one process: 24,000 patterns and as many texts.
+      - name: Regex shortcuts against the regex crate
+        run: cargo test --release --test regex_shortcuts -- --nocapture
+        env:
+          FCS_SHORTCUT_ROUNDS: "600"
+          FCS_SEED: ${{ github.event.inputs.seed || (github.event_name == 'pull_request' && '1' || github.run_id) }}
+
+      # The regex crate's own test patterns and texts, against rg.
+      - name: Regex crate suite against ripgrep
+        run: cargo test --release --test regex_suite -- --nocapture
+        env:
+          FCS_REQUIRE_RG: "1"
+
+      # The same comparison on files long enough for the SIMD scanners and
+      # the compiled regex shapes, in five encodings and mixed line endings,
+      # on an index built, edited in place and loaded.
+      - name: Fast search paths against ripgrep
+        run: cargo test --release --test search_shapes
+        env:
+          FCS_REQUIRE_RG: "1"
+          PROPTEST_CASES: "1000"
           PROPTEST_RNG_SEED: ${{ github.event.inputs.seed || (github.event_name == 'pull_request' && '1' || github.run_id) }}
 
       - name: Report

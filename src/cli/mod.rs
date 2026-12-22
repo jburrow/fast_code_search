@@ -20,6 +20,7 @@
 
 pub mod format;
 pub mod mcp;
+mod plain_http;
 pub mod tools;
 
 use crate::config::Config;
@@ -781,43 +782,87 @@ impl Session {
         &self,
         req: &SearchRequest,
     ) -> std::result::Result<SearchResponse, ServerError> {
-        let client = self.client(req.timeout_ms).map_err(ServerError::Other)?;
+        let total = Duration::from_millis(req.timeout_ms.max(1)).max(Duration::from_secs(35));
         let url = format!("{}/api/search", self.server);
         let params = req.to_params();
         let mut attempt = 0;
+        let mut fallback_client: Option<reqwest::blocking::Client> = None;
         loop {
             attempt += 1;
-            let resp = client.get(&url).query(&params).send();
-            let resp = match resp {
-                Ok(r) => r,
-                Err(e)
-                    if e.is_connect() || e.is_timeout() && attempt == 1 && req.timeout_ms == 0 =>
-                {
-                    return Err(ServerError::Unreachable(e.to_string()));
-                }
-                Err(e) => return Err(ServerError::Other(anyhow!("request failed: {e}"))),
-            };
-            let status = resp.status();
-            if status.as_u16() == 503 && attempt < 3 {
+            let (status_code, status_display, retry_after, body) =
+                if let Some(client) = &fallback_client {
+                    let resp = client.get(&url).query(&params).send();
+                    let resp = match resp {
+                        Ok(r) => r,
+                        Err(e)
+                            if e.is_connect()
+                                || e.is_timeout() && attempt == 1 && req.timeout_ms == 0 =>
+                        {
+                            return Err(ServerError::Unreachable(e.to_string()));
+                        }
+                        Err(e) => return Err(ServerError::Other(anyhow!("request failed: {e}"))),
+                    };
+                    let status = resp.status();
+                    let retry_after = resp
+                        .headers()
+                        .get("retry-after")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|v| v.parse::<u64>().ok());
+                    let body = resp
+                        .text()
+                        .map_err(|e| ServerError::Other(anyhow!("reading response: {e}")))?;
+                    (status.as_u16(), status.to_string(), retry_after, body)
+                } else {
+                    match plain_http::get(
+                        &self.server,
+                        "/api/search",
+                        &params,
+                        TOKEN_ENV,
+                        Duration::from_secs(2),
+                        total,
+                    ) {
+                        plain_http::PlainGetOutcome::Response {
+                            status,
+                            retry_after,
+                            body,
+                        } => {
+                            let disp = reqwest::StatusCode::from_u16(status)
+                                .map(|s| s.to_string())
+                                .unwrap_or_else(|_| status.to_string());
+                            (status, disp, retry_after, body)
+                        }
+                        plain_http::PlainGetOutcome::Unreachable(e) => {
+                            return Err(ServerError::Unreachable(e));
+                        }
+                        plain_http::PlainGetOutcome::TimedOut(e) => {
+                            if attempt == 1 && req.timeout_ms == 0 {
+                                return Err(ServerError::Unreachable(e));
+                            }
+                            return Err(ServerError::Other(anyhow!("request failed: {e}")));
+                        }
+                        plain_http::PlainGetOutcome::Failed(e) => {
+                            return Err(ServerError::Other(e));
+                        }
+                        plain_http::PlainGetOutcome::Fallback => {
+                            fallback_client =
+                                Some(self.client(req.timeout_ms).map_err(ServerError::Other)?);
+                            attempt -= 1;
+                            continue;
+                        }
+                    }
+                };
+            if status_code == 503 && attempt < 3 {
                 // Index being updated: the server says how long to wait.
-                let wait = resp
-                    .headers()
-                    .get("retry-after")
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|v| v.parse::<u64>().ok())
-                    .unwrap_or(1);
+                let wait = retry_after.unwrap_or(1);
                 std::thread::sleep(Duration::from_secs(wait.min(5)));
                 continue;
             }
-            let body = resp
-                .text()
-                .map_err(|e| ServerError::Other(anyhow!("reading response: {e}")))?;
-            if !status.is_success() {
+            if !(200..300).contains(&status_code) {
                 let msg = serde_json::from_str::<ErrorResponse>(&body)
                     .map(|e| e.error)
                     .unwrap_or_else(|_| body.trim().to_string());
                 return Err(ServerError::Other(anyhow!(
-                    "server answered {status}: {msg}"
+                    "server answered {status_display}: {msg}"
                 )));
             }
             return serde_json::from_str(&body)

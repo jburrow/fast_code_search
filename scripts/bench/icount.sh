@@ -3,6 +3,7 @@
 # load, each query, the incremental updates), counted by callgrind.
 #
 #   scripts/bench/icount.sh [--json FILE] [--compare BASE.json]
+#                           [--lowest LOW.json] [--json-lowest FILE]
 #                           [--threshold PCT] [--accept NAMES]
 #                           [--markdown FILE] [DIR...]
 #
@@ -18,6 +19,16 @@
 #   Accept-instructions: index_build, text/common     (or: all)
 #
 # in the commit message, which the workflow passes as --accept.
+#
+# A rise under the threshold passes, and the next push is compared with the
+# higher count, so small rises add up: eight searches rose 3.1% to 4.8%
+# between 27 October and 4 December 2026 with no push over 3%. --lowest
+# holds each operation to the lowest count a passing run has had: over 4%
+# above it (12% for the symbol searches) fails too. An accepted rise is the
+# new lowest. Replayed over the 70 counts published until 22 December 2026,
+# that would have stopped the creep on 4 December and otherwise fails only
+# where the push gate already did. --json-lowest writes the updated
+# lowest counts, to publish with the others.
 # Instructions are not time (cache misses, I/O, parallelism are not in
 # them), so this catches added work, and the wall-clock A/B (ab.sh) stays
 # the measure a PR quotes.
@@ -31,12 +42,14 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-JSON=""; COMPARE=""; THRESHOLD=3; ACCEPT=""; MARKDOWN=""; DIRS=()
-usage="usage: $0 [--json FILE] [--compare BASE.json] [--threshold PCT] [--accept NAMES] [--markdown FILE] [DIR...]"
+JSON=""; COMPARE=""; LOWEST=""; JSON_LOWEST=""; THRESHOLD=3; ACCEPT=""; MARKDOWN=""; DIRS=()
+usage="usage: $0 [--json FILE] [--compare BASE.json] [--lowest LOW.json] [--json-lowest FILE] [--threshold PCT] [--accept NAMES] [--markdown FILE] [DIR...]"
 while [ $# -gt 0 ]; do
   case "$1" in
     --json) JSON="$2"; shift 2;;
     --compare) COMPARE="$2"; shift 2;;
+    --lowest) LOWEST="$2"; shift 2;;
+    --json-lowest) JSON_LOWEST="$2"; shift 2;;
     --threshold) THRESHOLD="$2"; shift 2;;
     --accept) ACCEPT="$2"; shift 2;;
     --markdown) MARKDOWN="$2"; shift 2;;
@@ -73,14 +86,15 @@ RAYON_NUM_THREADS=${ICOUNT_THREADS:-1} valgrind --tool=callgrind \
   --label icount >"$WORK/names.txt" 2>"$WORK/valgrind.log" || {
     tail -30 "$WORK/valgrind.log" >&2; exit 2; }
 
-python3 - "$WORK" "$JSON" "$COMPARE" "$THRESHOLD" "$MARKDOWN" "$(git rev-parse HEAD)" "$ACCEPT" <<'PY'
+python3 - "$WORK" "$JSON" "$COMPARE" "$THRESHOLD" "$MARKDOWN" "$(git rev-parse HEAD)" "$ACCEPT" \
+  "$LOWEST" "$JSON_LOWEST" <<'PY'
 import glob, json, os, re, sys
 
 def fail(message):
     print(message, file=sys.stderr)
     sys.exit(2)
 
-work, out, compare, threshold, markdown, commit, accept = sys.argv[1:]
+work, out, compare, threshold, markdown, commit, accept, lowest, lowest_out = sys.argv[1:]
 threshold = float(threshold)
 # Operations whose count moves more than the threshold between runs of the
 # same commit, with the threshold they get instead. Measured 2026-10-25 on
@@ -90,6 +104,8 @@ threshold = float(threshold)
 # not found yet (it is not threads); until it is, these two catch only
 # large increases.
 NOISY = {"symbol/exact": 10.0, "symbol/prefix": 10.0}
+# The same against the lowest count, which noise pulls down over time.
+CREEP, CREEP_NOISY = 4.0, 12.0
 accepted = {a.strip() for a in accept.replace(",", " ").split()}
 names = [l.split(" ", 1)[1].strip() for l in open(f"{work}/names.txt") if l.startswith("icount ")]
 
@@ -139,6 +155,22 @@ else:
         lines.append(f"| {n} | {b:,} | {c:,} | {change:+.1f}%{mark} |")
     noisy = ", ".join(f"{n} {t:g}%" for n, t in NOISY.items())
     lines += ["", f"**more** = over {threshold:g}% more instructions than the base ({noisy}, which vary more between runs)."]
+
+low = json.load(open(lowest))["instructions"] if lowest and os.path.exists(lowest) else {}
+new_low = {}
+for n, c in counts.items():
+    l = low.get(n, c)
+    rise = 100.0 * (c - l) / l
+    taken = n in accepted or "all" in accepted
+    limit = CREEP_NOISY if n in NOISY else CREEP
+    if rise > limit:
+        how = "accepted" if taken else "**crept up**"
+        lines += ["", f"{n}: {rise:+.1f}% over its lowest passing count ({l:,}), {how}."]
+        if not taken and n not in slower:
+            slower.append(n)
+    new_low[n] = c if taken and rise > limit else min(l, c)
+if lowest_out:
+    json.dump({"schema": 1, "commit": commit, "instructions": new_low}, open(lowest_out, "w"), indent=1)
 text = "\n".join(lines) + "\n"
 print(text, end="")
 if markdown:

@@ -11,11 +11,11 @@
 #![cfg(feature = "failpoints")]
 
 use fast_code_search::config::IndexerConfig;
-use fast_code_search::faults::{self, Action, Fault};
+use fast_code_search::faults::{self, Action, Fault, Limit};
 use fast_code_search::index::PersistedIndex;
 use fast_code_search::search::{
     create_progress_broadcaster, run_background_indexer, watch_loop, BackgroundIndexerConfig,
-    IndexingProgress, ReadFailures, SearchEngine, WatchLoopConfig,
+    FileChange, IndexingProgress, ReadFailures, SearchEngine, WatchLoopConfig,
 };
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -112,6 +112,8 @@ impl Rig {
                 action,
                 path_contains: Some(self.key(name)),
                 times,
+                skip: 0,
+                fired: false,
             },
         );
     }
@@ -128,6 +130,22 @@ impl Rig {
                 action,
                 path_contains: Some(self.index_path().to_string_lossy().to_string()),
                 times,
+                skip: 0,
+                fired: false,
+            },
+        );
+    }
+
+    /// Fail the save of this rig's index after `skip` file operations.
+    fn arm_save_after(&self, point: &str, skip: usize, times: Option<usize>) {
+        faults::set(
+            point,
+            Fault {
+                action: Action::IoError(std::io::ErrorKind::StorageFull),
+                path_contains: Some(self.index_path().to_string_lossy().to_string()),
+                times,
+                skip,
+                fired: false,
             },
         );
     }
@@ -665,6 +683,95 @@ fn failed_save_keeps_the_previous_index() {
     rig.disarm_save("save.rename");
     assert_eq!(rig.index_leftovers(), Vec::<String>::new());
     assert!(PersistedIndex::load(&rig.index_path()).is_ok());
+}
+
+/// Every file operation of a save fails in turn: the first, then the
+/// second, and so on until the save gets through, once with a single
+/// failure and once with every later operation failing too (SQLite's I/O
+/// error test). Whichever it is, the index on disk is a whole one, the old
+/// or the new, no other file is left beside it, the running engine still
+/// answers, and the next save works.
+#[test]
+fn a_save_that_fails_at_any_step_leaves_a_whole_index() {
+    // Many small writes instead of one: the path a large index takes.
+    faults::set_limit(Limit::SaveStage, Some(64));
+    let files: Vec<(String, String)> = (0..30)
+        .map(|i| (format!("f{i}.py"), format!("x{i} = 'common word{i}'\n")))
+        .collect();
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(n, t)| (n.as_str(), t.as_str()))
+        .collect();
+    // A full save; a checkpoint that copies unchanged lists straight from
+    // the old file; and one that stages them all.
+    for (checkpoint, direct_run) in [(false, None), (true, Some(64)), (true, None)] {
+        faults::set_limit(Limit::SaveDirectRun, direct_run);
+        for times in [Some(1), None] {
+            let what = format!("checkpoint {checkpoint}, direct {direct_run:?}, times {times:?}");
+            let rig = Rig::new(&files, false).saving(0);
+            rig.build();
+            // On Unix the engine now reads its lists from the file it saved,
+            // so the next save copies mapped ones and writes changed ones. On
+            // Windows it keeps them in memory: an index that is mapped cannot
+            // be replaced there.
+            rig.build();
+            rig.write("f0.py", "x0 = 'common changedword'\n");
+            watch_loop::apply_burst(
+                &rig.engine,
+                &[FileChange::Modified(rig.root.join("f0.py"))],
+                &rig.config,
+            )
+            .unwrap();
+            let mut old = std::fs::read(rig.index_path()).unwrap();
+            let save = || {
+                let engine = rig.engine.read().unwrap();
+                if checkpoint {
+                    engine.checkpoint_index(&rig.index_path(), &rig.config)
+                } else {
+                    engine.save_index(&rig.index_path(), &rig.config)
+                }
+            };
+            let mut failed = 0;
+            for step in 0.. {
+                assert!(step < 10_000, "{what}: the save never got through");
+                rig.arm_save_after("save.step", step, times);
+                let result = save();
+                let reached = faults::fired("save.step", &rig.index_path());
+                rig.disarm_save("save.step");
+                let at = format!("{what}, step {step}");
+                assert_eq!(rig.index_leftovers(), Vec::<String>::new(), "{at}");
+                if result.is_err() {
+                    failed += 1;
+                    assert!(reached, "{at}: failed by itself: {result:?}");
+                    assert!(
+                        std::fs::read(rig.index_path()).unwrap() == old,
+                        "{at}: a failed save changed the index"
+                    );
+                } else {
+                    PersistedIndex::load(&rig.index_path())
+                        .unwrap_or_else(|e| panic!("{at}: the saved index is broken: {e:#}"));
+                }
+                assert_eq!(rig.found_in("changedword"), ["f0.py"], "{at}");
+                assert_eq!(rig.found_in("common").len(), files.len(), "{at}");
+                if !reached {
+                    assert!(result.is_ok(), "{at}: {result:?}");
+                    break;
+                }
+                if result.is_ok() {
+                    // Saved in spite of the failure (a rename is tried
+                    // again): this is the index the next failure must keep.
+                    old = std::fs::read(rig.index_path()).unwrap();
+                }
+            }
+            // Windows: create, lock, header, body, the header again (seek
+            // and write), sync; and the rename, unless it is tried again.
+            // Elsewhere many body writes, map and unlock as well (22 or 23).
+            let least = if cfg!(windows) { 7 } else { 20 };
+            assert!(failed >= least, "{what}: only {failed} steps failed");
+        }
+    }
+    faults::set_limit(Limit::SaveStage, None);
+    faults::set_limit(Limit::SaveDirectRun, None);
 }
 
 /// Updates whose save failed still count: the next save (here, at

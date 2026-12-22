@@ -244,15 +244,7 @@ impl<'a> SymbolLines<'a> {
                     slice
                 }
             };
-            if memchr::memchr(0, raw).is_some() {
-                return None;
-            }
-            let line = if crate::index::lazy_file_store::is_ascii_fast(raw) {
-                // SAFETY: `is_ascii_fast` verified every byte is `< 0x80`.
-                unsafe { std::str::from_utf8_unchecked(raw) }
-            } else {
-                std::str::from_utf8(raw).ok()?
-            };
+            let line = validate_line_utf8(raw)?.0;
             lines.push((want, line));
         }
         Some(Self { lines })
@@ -465,7 +457,7 @@ impl LazyOrder {
         if end > self.sorted {
             let target = end
                 .max(self.sorted.saturating_mul(2))
-                .max(Self::MIN_STEP)
+                .max(faults::limit(Limit::OrderStep, Self::MIN_STEP))
                 .min(self.len);
             let rest = &mut self.scored[self.sorted..];
             let take = target - self.sorted;
@@ -489,12 +481,25 @@ impl SearchEngine {
         rank_mode: RankMode,
     ) -> (Vec<SearchMatch>, SearchRankingInfo) {
         let primary_lower = terms.term.1.as_str();
-        self.run_candidates(
+        let sym_ci =
+            if !candidates.is_empty() && primary_lower.is_ascii() && !primary_lower.is_empty() {
+                let ql_bytes = primary_lower.as_bytes();
+                let all_ascii = self.symbol_cache.names_all_ascii();
+                Some((
+                    AsciiCiNeedle::new(ql_bytes),
+                    !all_ascii && (ql_bytes.contains(&b's') || ql_bytes.contains(&b'k')),
+                ))
+            } else {
+                None
+            };
+        let sym_ci_ref = sym_ci.as_ref().map(|(n, sk)| (n, *sk));
+        self.run_candidates_ex(
             candidates,
             rank_mode,
             limits,
+            true,
             |_, meta| meta.query_score(primary_lower),
-            |doc_id, run| self.search_in_document_terms(doc_id, terms, run),
+            |doc_id, run| self.search_in_document_terms(doc_id, terms, sym_ci_ref, run),
         )
     }
 
@@ -668,50 +673,100 @@ impl SearchEngine {
                 let unindexed = self.symbol_names.unindexed(num_files);
                 let has_unindexed = !unindexed.is_empty();
                 let has_filter = !path_filter.is_empty();
+                let has_scope = limits.scope.is_some();
+                let simple_eligible = !has_unindexed && !has_filter && !has_scope;
                 let is_eligible = |id: u32| -> bool {
                     self.file_store.is_live(id)
                         && limits.scope.as_ref().is_none_or(|s| s.allows(id))
                         && (!has_filter || self.matches_path_filter(id, &path_filter))
                 };
-                // `(phase1_score, max_non_fn_name_x_kind, has_filename_hit)`
-                let mut best: FxHashMap<u32, (f32, f32, bool)> = FxHashMap::default();
-                for hit in hits {
+                let mut scored: Vec<(f32, u32, f32, bool)> = if hits.len() == 1 {
+                    let hit = &hits[0];
                     if opts.whole_word && hit.name != query_lower {
-                        continue;
+                        Vec::new()
+                    } else {
+                        let factor = name_factor(hit.name);
+                        let mut out = Vec::with_capacity(hit.files.len());
+                        for (&id, &kinds) in hit.files.iter().zip(hit.kinds) {
+                            let ok = if simple_eligible {
+                                self.file_store.is_live(id)
+                            } else {
+                                !(has_unindexed && unindexed.contains(id)) && is_eligible(id)
+                            };
+                            if !ok {
+                                continue;
+                            }
+                            let non_fn_kf = if kinds & symbol_names::KIND_OTHER != 0 {
+                                1.0
+                            } else if kinds & symbol_names::KIND_VALUE != 0 {
+                                w.symbol_value_kind
+                            } else {
+                                0.0
+                            };
+                            let has_fn = (kinds & symbol_names::KIND_FILE_NAME) != 0;
+                            let phase1_kf = if non_fn_kf > 0.0 {
+                                non_fn_kf
+                            } else {
+                                Self::FILENAME_ONLY_PREFILTER
+                            };
+                            let nk = (factor * non_fn_kf) as f32;
+                            let v = score(factor, phase1_kf, id);
+                            out.push((v, id, nk, has_fn));
+                        }
+                        out
                     }
-                    let factor = name_factor(hit.name);
-                    for (&id, &kinds) in hit.files.iter().zip(hit.kinds) {
-                        if (has_unindexed && unindexed.contains(id)) || !is_eligible(id) {
+                } else {
+                    // `(phase1_score, max_non_fn_name_x_kind, has_filename_hit)`
+                    let est_files = hits
+                        .iter()
+                        .filter(|h| !opts.whole_word || h.name == query_lower)
+                        .map(|h| h.files.len())
+                        .sum::<usize>()
+                        .min(num_files);
+                    let mut best: FxHashMap<u32, (f32, f32, bool)> =
+                        FxHashMap::with_capacity_and_hasher(est_files, Default::default());
+                    for hit in hits {
+                        if opts.whole_word && hit.name != query_lower {
                             continue;
                         }
-                        let non_fn_kf = if kinds & symbol_names::KIND_OTHER != 0 {
-                            1.0
-                        } else if kinds & symbol_names::KIND_VALUE != 0 {
-                            w.symbol_value_kind
-                        } else {
-                            0.0
-                        };
-                        let has_fn = (kinds & symbol_names::KIND_FILE_NAME) != 0;
-                        let phase1_kf = if non_fn_kf > 0.0 {
-                            non_fn_kf
-                        } else {
-                            Self::FILENAME_ONLY_PREFILTER
-                        };
-                        let nk = (factor * non_fn_kf) as f32;
-                        let v = score(factor, phase1_kf, id);
-                        best.entry(id)
-                            .and_modify(|e| {
-                                e.0 = e.0.max(v);
-                                e.1 = e.1.max(nk);
-                                e.2 |= has_fn;
-                            })
-                            .or_insert((v, nk, has_fn));
+                        let factor = name_factor(hit.name);
+                        for (&id, &kinds) in hit.files.iter().zip(hit.kinds) {
+                            let ok = if simple_eligible {
+                                self.file_store.is_live(id)
+                            } else {
+                                !(has_unindexed && unindexed.contains(id)) && is_eligible(id)
+                            };
+                            if !ok {
+                                continue;
+                            }
+                            let non_fn_kf = if kinds & symbol_names::KIND_OTHER != 0 {
+                                1.0
+                            } else if kinds & symbol_names::KIND_VALUE != 0 {
+                                w.symbol_value_kind
+                            } else {
+                                0.0
+                            };
+                            let has_fn = (kinds & symbol_names::KIND_FILE_NAME) != 0;
+                            let phase1_kf = if non_fn_kf > 0.0 {
+                                non_fn_kf
+                            } else {
+                                Self::FILENAME_ONLY_PREFILTER
+                            };
+                            let nk = (factor * non_fn_kf) as f32;
+                            let v = score(factor, phase1_kf, id);
+                            best.entry(id)
+                                .and_modify(|e| {
+                                    e.0 = e.0.max(v);
+                                    e.1 = e.1.max(nk);
+                                    e.2 |= has_fn;
+                                })
+                                .or_insert((v, nk, has_fn));
+                        }
                     }
-                }
-                let mut scored: Vec<(f32, u32, f32, bool)> = best
-                    .into_iter()
-                    .map(|(id, (v, nk, has_fn))| (v, id, nk, has_fn))
-                    .collect();
+                    best.into_iter()
+                        .map(|(id, (v, nk, has_fn))| (v, id, nk, has_fn))
+                        .collect()
+                };
                 if has_unindexed {
                     scored.extend(
                         unindexed
@@ -857,6 +912,9 @@ impl SearchEngine {
             let mut name_bits: Option<Option<Vec<u64>>> = None;
             let name_count = self.symbol_cache.name_count();
             let mut scanned_syms = 0usize;
+            let hoisted_needle =
+                (!opts.case_sensitive && !opts.whole_word && query_lower.is_ascii())
+                    .then(|| AsciiCiNeedle::new(query_lower.as_bytes()));
 
             'prune: while idx < upper_ranked.len() {
                 if name_bits.is_none()
@@ -903,6 +961,7 @@ impl SearchEngine {
                                 &query_lower,
                                 opts,
                                 name_bits_ref,
+                                hoisted_needle.as_ref(),
                                 &doc_run,
                             ),
                         )
@@ -1005,6 +1064,11 @@ impl SearchEngine {
             None
         };
         let name_bits_ref = name_bits.as_deref();
+        let hoisted_needle = (name_bits_ref.is_none()
+            && !opts.case_sensitive
+            && !opts.whole_word
+            && query_lower.is_ascii())
+        .then(|| AsciiCiNeedle::new(query_lower.as_bytes()));
 
         let selected: roaring::RoaringBitmap =
             scored.iter().take(keep).map(|&(_, id, _, _)| id).collect();
@@ -1030,6 +1094,7 @@ impl SearchEngine {
                     &query_lower,
                     opts,
                     name_bits_ref,
+                    hoisted_needle.as_ref(),
                     run,
                 )
             },
@@ -1070,7 +1135,23 @@ impl SearchEngine {
         per_doc: F,
     ) -> (Vec<SearchMatch>, SearchRankingInfo)
     where
-        S: Fn(u32, &FileMetadata) -> f32,
+        S: Fn(u32, &FileMetadata) -> f32 + Sync,
+        F: Fn(u32, &QueryRun) -> Option<DocHits> + Sync,
+    {
+        self.run_candidates_ex(candidates, rank_mode, limits, false, fast_score, per_doc)
+    }
+
+    pub(super) fn run_candidates_ex<S, F>(
+        &self,
+        candidates: &roaring::RoaringBitmap,
+        rank_mode: RankMode,
+        limits: SearchLimits,
+        parallel_score: bool,
+        fast_score: S,
+        per_doc: F,
+    ) -> (Vec<SearchMatch>, SearchRankingInfo)
+    where
+        S: Fn(u32, &FileMetadata) -> f32 + Sync,
         F: Fn(u32, &QueryRun) -> Option<DocHits> + Sync,
     {
         let scoped;
@@ -1104,16 +1185,35 @@ impl SearchEngine {
         // regex at 302,000 files, and the budget usually stops the scan a
         // few thousand files in.
         let mut doc_ids = if !self.file_metadata.is_empty() {
-            LazyOrder::new(
-                candidates
-                    .iter()
-                    .map(|id| {
-                        let score = fast_score(id, self.get_file_metadata(id));
-                        (id, score * boost(id) as f32)
-                    })
-                    .collect(),
-                file_cap,
-            )
+            let scored: Vec<(u32, f32)> =
+                if parallel_score && total_candidates >= 32_768 && rayon::current_num_threads() > 1
+                {
+                    let mut ids = Vec::with_capacity(total_candidates);
+                    ids.extend(candidates.iter());
+                    let has_scope = limits.scope.is_some();
+                    ids.par_iter()
+                        .map(|&id| {
+                            let s = fast_score(id, self.get_file_metadata(id));
+                            let score = if has_scope { s * boost(id) as f32 } else { s };
+                            (id, score)
+                        })
+                        .collect()
+                } else {
+                    let mut scored = Vec::with_capacity(total_candidates);
+                    if limits.scope.is_some() {
+                        for id in candidates.iter() {
+                            let score = fast_score(id, self.get_file_metadata(id));
+                            scored.push((id, score * boost(id) as f32));
+                        }
+                    } else {
+                        for id in candidates.iter() {
+                            let score = fast_score(id, self.get_file_metadata(id));
+                            scored.push((id, score));
+                        }
+                    }
+                    scored
+                };
+            LazyOrder::new(scored, file_cap)
         } else {
             // No metadata yet (freshly loaded index): discovery order.
             LazyOrder::in_order(candidates.iter().take(file_cap).collect())
@@ -1139,7 +1239,9 @@ impl SearchEngine {
         // Any prefix of `budget / base_cap` documents can emit at most `budget`
         // hits total, so starting at that width skips tiny initial Rayon barriers
         // without ever scanning past the match budget.
-        let safe_initial = (budget / base_cap.max(1)).clamp(threads, Self::SCAN_CHUNK_MAX);
+        let chunk_max = faults::limit(Limit::ScanChunk, Self::SCAN_CHUNK_MAX);
+        let threads = threads.min(chunk_max.max(1));
+        let safe_initial = (budget / base_cap.max(1)).clamp(threads, chunk_max.max(1));
         let (mut i, mut chunk) = (0usize, safe_initial);
         let (mut docs_read, mut hits_seen) = (0usize, 0usize);
         'scan: while i < doc_ids.len() {
@@ -1216,7 +1318,7 @@ impl SearchEngine {
                 .saturating_mul(docs_read)
                 .checked_div(hits_seen)
                 .map_or(grow, |n| n.saturating_add(1).min(grow));
-            chunk = wanted.clamp(threads, Self::SCAN_CHUNK_MAX);
+            chunk = wanted.clamp(threads, chunk_max.max(1));
         }
         if limits.scope.is_some() {
             for (doc_id, doc, _) in &mut file_groups {
@@ -1449,22 +1551,34 @@ impl SearchEngine {
         if path_filter.is_empty() {
             return candidates;
         }
+        let len = candidates.len() as usize;
+        if len >= 4096 && rayon::current_num_threads() > 1 {
+            let mut ids = Vec::with_capacity(len);
+            ids.extend(candidates.iter());
+            let chunks: Vec<Vec<u32>> = ids
+                .par_chunks(2048)
+                .map(|chunk| {
+                    let mut kept = Vec::new();
+                    for &doc_id in chunk {
+                        if self.matches_path_filter(doc_id, path_filter) {
+                            kept.push(doc_id);
+                        }
+                    }
+                    kept
+                })
+                .collect();
+            let result = roaring::RoaringBitmap::from_sorted_iter(chunks.into_iter().flatten())
+                .expect("candidates are strictly ascending");
+            return Cow::Owned(result);
+        }
         // Precomputed display paths (no allocation) when metadata exists for
         // the id; otherwise (fresh index before finalize) build it.
-        let mut result = roaring::RoaringBitmap::new();
-        for doc_id in candidates.iter() {
-            let keep = match self.file_metadata.get(doc_id as usize) {
-                Some(meta) if meta.is_computed() => path_filter.matches(meta.qualified_path()),
-                _ => self
-                    .file_store
-                    .get(doc_id)
-                    .map(|f| path_filter.matches(&self.root_qualified_path(&f.path)))
-                    .unwrap_or(false),
-            };
-            if keep {
-                result.insert(doc_id);
-            }
-        }
+        let result = roaring::RoaringBitmap::from_sorted_iter(
+            candidates
+                .iter()
+                .filter(|&doc_id| self.matches_path_filter(doc_id, path_filter)),
+        )
+        .expect("candidates are strictly ascending");
         Cow::Owned(result)
     }
 
@@ -1584,12 +1698,27 @@ impl SearchEngine {
             }
         };
         let candidates = self.apply_path_filter(candidate_docs, &path_filter);
+        let all_ascii = self.symbol_cache.names_all_ascii();
+        let exact_ci = match &analysis.fast_path {
+            Some(crate::search::regex_search::FastRegexPath::ExactAsciiCi { lower })
+                if !lower.is_empty() =>
+            {
+                let lb = lower.as_bytes();
+                Some((
+                    AsciiCiNeedle::new(lb),
+                    !all_ascii && (lb.contains(&b's') || lb.contains(&b'k')),
+                    lower.as_str(),
+                ))
+            }
+            _ => None,
+        };
+        let exact_ci_ref = exact_ci.as_ref().map(|(n, sk, lo)| (n, *sk, *lo));
         Ok(self.run_candidates(
             &candidates,
             rank_mode,
             limits,
             |_, meta| meta.base_score,
-            |doc_id, run| self.search_in_document_regex(doc_id, &analysis, run),
+            |doc_id, run| self.search_in_document_regex(doc_id, &analysis, exact_ci_ref, run),
         ))
     }
 
@@ -1841,6 +1970,7 @@ impl SearchEngine {
             query_lower,
             opts,
             None,
+            None,
             run,
         )
     }
@@ -1848,7 +1978,8 @@ impl SearchEngine {
     /// [`Self::search_symbols_in_document_opts`], optionally using a precomputed
     /// `name_bits` bitset (from [`crate::symbols::SymbolStore::matching_name_bits`])
     /// to test each [`crate::symbols::PackedSymbol::name`] in O(1) without
-    /// scanning symbol name text per file.
+    /// scanning symbol name text per file, or a hoisted [`AsciiCiNeedle`].
+    #[allow(clippy::too_many_arguments)]
     fn search_symbols_in_document_with_filter(
         &self,
         doc_id: u32,
@@ -1856,13 +1987,14 @@ impl SearchEngine {
         query_lower: &str,
         opts: SearchOptions,
         name_bits: Option<&[u64]>,
+        hoisted_needle: Option<&AsciiCiNeedle<'_>>,
         run: &QueryRun,
     ) -> Option<DocHits> {
         // Consult the symbol cache BEFORE touching file content: most
         // candidates have no matching symbol and must cost no I/O.
         let symbols = self.symbol_cache.get(doc_id)?;
         let packed = symbols.packed();
-        let mut matching_symbols: Vec<(&str, SymbolType, usize)> = Vec::new();
+        let mut matching_symbols: Vec<(&str, SymbolType, usize, usize)> = Vec::new();
         let mut wanted_lines: Vec<usize> = Vec::new();
         if let Some(bits) = name_bits {
             for s in packed {
@@ -1872,7 +2004,7 @@ impl SearchEngine {
                     let name = symbols.name(s.name);
                     let kind = SymbolType::from_index(s.kind());
                     let line = s.line as usize;
-                    matching_symbols.push((name, kind, line));
+                    matching_symbols.push((name, kind, line, s.column() as usize));
                     if kind != SymbolType::FileName && wanted_lines.last() != Some(&line) {
                         wanted_lines.push(line);
                     }
@@ -1882,15 +2014,25 @@ impl SearchEngine {
             let ql_bytes = query_lower.as_bytes();
             let oq_bytes = original_query.as_bytes();
             let query_is_ascii = query_lower.is_ascii() && !ql_bytes.is_empty();
-            let query_has_sk =
-                query_is_ascii && (ql_bytes.contains(&b's') || ql_bytes.contains(&b'k'));
-            let ascii_needle = AsciiCiNeedle::new(ql_bytes);
+            let all_ascii = self.symbol_cache.names_all_ascii();
+            let query_has_sk = !all_ascii
+                && query_is_ascii
+                && (ql_bytes.contains(&b's') || ql_bytes.contains(&b'k'));
+            let local_needle;
+            let ascii_needle = match hoisted_needle {
+                Some(n) => n,
+                None => {
+                    local_needle = AsciiCiNeedle::new(ql_bytes);
+                    &local_needle
+                }
+            };
             let name_matches = |name: &str| -> bool {
                 match (opts.case_sensitive, opts.whole_word) {
                     (true, true) => name == original_query,
                     (true, false) => contains_bytes_fast(name.as_bytes(), oq_bytes),
                     (false, true) => {
-                        name.eq_ignore_ascii_case(original_query) || *fold_str(name) == *query_lower
+                        name.eq_ignore_ascii_case(query_lower)
+                            || (!all_ascii && *fold_str(name) == *query_lower)
                     }
                     (false, false) => {
                         if query_is_ascii && (!query_has_sk || name.is_ascii()) {
@@ -1906,7 +2048,7 @@ impl SearchEngine {
                 if name_matches(name) {
                     let kind = SymbolType::from_index(s.kind());
                     let line = s.line as usize;
-                    matching_symbols.push((name, kind, line));
+                    matching_symbols.push((name, kind, line, s.column() as usize));
                     if kind != SymbolType::FileName && wanted_lines.last() != Some(&line) {
                         wanted_lines.push(line);
                     }
@@ -1936,7 +2078,7 @@ impl SearchEngine {
             let mut matches =
                 DocHits::with_capacity(matching_symbols.len(), matching_symbols.len() * 64);
 
-            for &(sym_name, sym_type, sym_line) in &matching_symbols {
+            for &(sym_name, sym_type, sym_line, sym_col) in &matching_symbols {
                 if !run.take_match() {
                     break;
                 }
@@ -1967,7 +2109,7 @@ impl SearchEngine {
                 // disk since (watching off, or not caught up), the recorded line
                 // may now hold something else: report the definition only while
                 // its name is still on that line, never an unrelated line.
-                if !contains_bytes_fast(line.as_bytes(), sym_name.as_bytes()) {
+                if !line_has_symbol_at_col(line.as_bytes(), sym_name.as_bytes(), sym_col) {
                     continue;
                 }
 
@@ -2121,6 +2263,7 @@ impl SearchEngine {
         &self,
         doc_id: u32,
         analysis: &RegexAnalysis,
+        exact_ci_matcher: Option<(&AsciiCiNeedle<'_>, bool, &str)>,
         run: &QueryRun,
     ) -> Option<DocHits> {
         use crate::search::regex_search::FastRegexPath;
@@ -2143,21 +2286,9 @@ impl SearchEngine {
         let dependency_boost = RankingWeights::DEFAULT.dependency_boost(dependency_count);
         let expected_size = self.expected_size_hint(doc_id);
 
-        // Pre-compute hoisted ASCII case-insensitive matcher once per document for ExactAsciiCi.
-        let exact_ci_matcher = match &analysis.fast_path {
-            Some(FastRegexPath::ExactAsciiCi { lower }) if !lower.is_empty() => {
-                let lb = lower.as_bytes();
-                Some((
-                    AsciiCiNeedle::new(lb),
-                    lb.contains(&b's') || lb.contains(&b'k'),
-                    lower.as_str(),
-                ))
-            }
-            _ => None,
-        };
         let exact_ci_matches = |name: &str| -> bool {
-            if let Some((needle, has_sk, lower)) = &exact_ci_matcher {
-                if !*has_sk || name.is_ascii() {
+            if let Some((needle, has_sk, lower)) = exact_ci_matcher {
+                if !has_sk || name.is_ascii() {
                     needle.contains_bytes(name.as_bytes())
                 } else {
                     contains_case_insensitive(name, lower)
@@ -2364,7 +2495,7 @@ impl SearchEngine {
         };
 
         let matches = if let Some(fast_path) = &analysis.fast_path {
-            use crate::search::regex_search::ChainMatch;
+            use crate::search::regex_search::{AsciiChain, ChainMatch};
             self.file_store
                 .with_utf8_or_raw_hint(
                     doc_id,
@@ -2452,6 +2583,12 @@ impl SearchEngine {
                                 })?;
                             }
                             FastRegexPath::ExactSensitive { literal, finder } => {
+                                // The bytes of `é` are not in a windows-1252
+                                // file that holds one: no hit on the raw
+                                // bytes says nothing until it is decoded.
+                                if !literal.is_ascii() && std::str::from_utf8(raw).is_err() {
+                                    return None;
+                                }
                                 let nlen = literal.len();
                                 let mut line_num = 0usize;
                                 let mut counted_upto = 0usize;
@@ -2583,6 +2720,9 @@ impl SearchEngine {
                                                     continue;
                                                 }
                                                 if adj == 2 {
+                                                    if AsciiChain::cr_ends_line(raw, tail) {
+                                                        continue;
+                                                    }
                                                     return None;
                                                 }
                                                 let m_end = match chain
@@ -2612,6 +2752,9 @@ impl SearchEngine {
                                                     continue;
                                                 }
                                                 if adj == 2 {
+                                                    if AsciiChain::cr_ends_line(raw, tail) {
+                                                        continue;
+                                                    }
                                                     return None;
                                                 }
                                                 let m_end = match chain
@@ -2650,6 +2793,10 @@ impl SearchEngine {
                                                     continue;
                                                 }
                                                 if adj == 2 {
+                                                    if AsciiChain::cr_ends_line(raw, tail) {
+                                                        search_from = p + 1;
+                                                        continue;
+                                                    }
                                                     return None;
                                                 }
                                                 let m_end = match chain
@@ -2904,6 +3051,7 @@ impl SearchEngine {
         &self,
         doc_id: u32,
         terms: &TermSet,
+        sym_ci: Option<(&AsciiCiNeedle<'_>, bool)>,
         run: &QueryRun,
     ) -> Option<DocHits> {
         let (original_query, query_lower) = (terms.term.0.as_str(), terms.term.1.as_str());
@@ -2948,18 +3096,9 @@ impl SearchEngine {
             }
         };
 
-        // Pre-compute hoisted ASCII case-insensitive matcher once per document so
-        // checking symbols on matching lines avoids re-running `select_rare_pair`.
-        let ql_bytes = query_lower.as_bytes();
-        let sym_ci = (query_lower.is_ascii() && !ql_bytes.is_empty()).then(|| {
-            (
-                AsciiCiNeedle::new(ql_bytes),
-                ql_bytes.contains(&b's') || ql_bytes.contains(&b'k'),
-            )
-        });
         let sym_name_matches = |n: &str| -> bool {
-            if let Some((needle, has_sk)) = &sym_ci {
-                if !*has_sk || n.is_ascii() {
+            if let Some((needle, has_sk)) = sym_ci {
+                if !has_sk || n.is_ascii() {
                     needle.contains_bytes(n.as_bytes())
                 } else {
                     contains_case_insensitive(n, query_lower)
@@ -2978,6 +3117,10 @@ impl SearchEngine {
             let mut maps = SymbolLineMaps::build(symbols);
             let mut seen = 0usize;
 
+            let use_ascii_ci = !opts.case_sensitive
+                && !opts.whole_word
+                && ascii_fold_suffices(content, query_lower);
+
             let mut process_hit = |LineHit {
                                        line_num,
                                        line,
@@ -2992,6 +3135,32 @@ impl SearchEngine {
                 let (is_src_lib, is_test_path) =
                     *path_signals.get_or_insert_with(|| self.path_signals_for(doc_id, &file.path));
 
+                let floor = top.floor();
+                if floor > 0.0 {
+                    let w = &RankingWeights::DEFAULT;
+                    let mut max_base = dependency_boost;
+                    if is_test_path {
+                        max_base *= w.test_path;
+                    }
+                    if is_src_lib {
+                        max_base *= w.src_lib_dir;
+                    }
+                    let line_len = line.len();
+                    let len_factor = if line_len <= 512 {
+                        RankingWeights::default_line_length_lut()[line_len]
+                    } else {
+                        w.line_length_factor(line_len)
+                    };
+                    let rem_max = w.symbol_definition
+                        * w.exact_case
+                        * w.public_definition
+                        * w.line_start
+                        * w.whole_word
+                        * (1.0 + 1e-12);
+                    if max_base * len_factor * rem_max <= floor {
+                        return true;
+                    }
+                }
                 let sym_slice = maps.line_slice(line_num);
                 let is_symbol_def = maps.is_definition_in_slice(sym_slice, line);
                 let score = calculate_score_inline_bounded(
@@ -3003,7 +3172,8 @@ impl SearchEngine {
                     is_src_lib,
                     is_test_path,
                     dependency_boost,
-                    top.floor(),
+                    floor,
+                    use_ascii_ci,
                 );
                 if !top.admits(score) {
                     return true;
@@ -3023,8 +3193,7 @@ impl SearchEngine {
 
             // Every hit line, in document order (the ASCII case-insensitive
             // streaming scan when no option is set).
-            if !opts.case_sensitive && !opts.whole_word && ascii_fold_suffices(content, query_lower)
-            {
+            if use_ascii_ci {
                 for_each_ascii_ci_line_hit(content, query_lower, process_hit);
             } else {
                 for hit in line_hits(content, original_query, query_lower, opts) {
@@ -3062,6 +3231,32 @@ impl SearchEngine {
                                 (hit.line_num, hit.line, hit.start, hit.end);
                             let (is_src_lib, is_test_path) = *path_signals
                                 .get_or_insert_with(|| self.path_signals_for(doc_id, &file.path));
+                            let floor = top.floor();
+                            if floor > 0.0 {
+                                let w = &RankingWeights::DEFAULT;
+                                let mut max_base = dependency_boost;
+                                if is_test_path {
+                                    max_base *= w.test_path;
+                                }
+                                if is_src_lib {
+                                    max_base *= w.src_lib_dir;
+                                }
+                                let line_len = line.len();
+                                let len_factor = if line_len <= 512 {
+                                    RankingWeights::default_line_length_lut()[line_len]
+                                } else {
+                                    w.line_length_factor(line_len)
+                                };
+                                let rem_max = w.symbol_definition
+                                    * w.exact_case
+                                    * w.public_definition
+                                    * w.line_start
+                                    * w.whole_word
+                                    * (1.0 + 1e-12);
+                                if max_base * len_factor * rem_max <= floor {
+                                    return true;
+                                }
+                            }
                             let sym_slice = maps.line_slice(line_num);
                             let is_symbol_def = maps.is_definition_in_slice(sym_slice, line);
                             let score = calculate_score_inline_bounded(
@@ -3073,7 +3268,8 @@ impl SearchEngine {
                                 is_src_lib,
                                 is_test_path,
                                 dependency_boost,
-                                top.floor(),
+                                floor,
+                                true,
                             );
                             if !top.admits(score) {
                                 return true;

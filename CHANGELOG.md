@@ -23,9 +23,83 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reach the returned page, skipping lines that cannot beat a file's
   current best hits, one pass over each file's bytes when indexing, and
   writing unchanged parts of the index straight from the old file on save.
+- **Symbol, regex and text searches do a little less work, with the same
+  results.** Counted in CPU instructions on tokio + Django, symbol prefix
+  search does 19% less work, regex searches with no literal text 13%
+  less, other text, regex and symbol searches 2-9% less, and an index
+  build 3% less. Measured on one machine against the previous code, symbol
+  searches on 302,000 files (Linux, LLVM, Rust, Kubernetes) took 7-16%
+  less time; every other timing, there and on tokio + Django, moved by
+  less than this machine's noise, and memory is unchanged.
+  Results, scores and the saved index file are byte-for-byte the same.
+  The savings come from checking short names several bytes at a time,
+  skipping Unicode case-folding when every symbol name is plain ASCII,
+  checking a symbol's recorded column before scanning its whole line, and
+  smaller tokens in the Python and Rust symbol parsers.
+- **Loading large indexes and searching large codebases are faster, with
+  the same results and slightly less memory.** Measured on one machine on
+  Rust + Kubernetes (74,000 files, 5 interleaved rounds): loading a saved
+  index takes 16% less time (and 7.5% fewer CPU instructions on tokio +
+  Django), symbol searches take 12-22% less time, short text searches
+  9% less, filtered searches on loaded indexes 5% less, and import
+  resolution during a build 18% less, while import-table memory drops 15%.
+  Every result and the saved index file are byte-for-byte the same. The
+  speed-ups come from checking index checksums and decoding independent
+  metadata sections across CPU cores, removing duplicate path copies and
+  hash-map rebuilds during index load, splitting large symbol-name and
+  path-filter scans across cores, caching Rust crate roots per worker,
+  and resetting cleared waiting-import tables before final resolution.
+- **`fcs` searches answer about 2.5 ms sooner.** Searches, symbol and
+  reference lookups against a plain `http://` server now skip the HTTP
+  library's start-up work (an async runtime and the system's certificate
+  bundle) and send the request directly: on tokio + Django a rare-word search
+  went from 6.0 to 3.5 ms and a common word from 12.2 to 9.9 ms, with the
+  same output. `https://` servers, proxies set in `HTTP_PROXY`/`ALL_PROXY`,
+  redirects and compressed answers still go through the full client.
+- **Re-indexing one edited file, and loading very small indexes, skip the
+  parallel set-up** they didn't need (the edit benchmark is about 15% faster;
+  larger builds and loads are unchanged, and the index files are identical).
+- The benchmark trends page now draws the per-structure memory charts in
+  bytes instead of under "Other measurements" in milliseconds.
 
 ### Fixed
 
+- **`fcs check` no longer stops on some code with UTF-16 files.** A query it
+  made up from such a file could contain a NUL byte, and the check ended with
+  "running rg (is ripgrep installed?)".
+- Web UI: the browser's Back button closes the file viewer and keeps the
+  search, with its results and scroll position as they were. It used to
+  clear the search and leave the file open on top of an empty page.
+- Web UI: the count above the results says "50 of 3,902 results · 7 paths
+  match". "7 files · 50 of 3,902 results" read as results in 7 files, when
+  it meant 7 files whose path matches.
+- Web UI: a search that finds nothing says why when a filter did not
+  apply (`lang:nosuch` is not a language name; `path:`, `ext:` and similar
+  are not filters here) and offers the working form. For two or three words
+  it says they are one phrase, and offers a search for them in any order
+  on one line when that finds something.
+- Web UI: a link to a search or a file no longer opens behind the
+  first-visit theme question, which waits for a plain visit.
+- Web UI: the browser tab is named after the query or the open file.
+- **A regex with an accented or other non-ASCII letter finds its matches in
+  windows-1252 and other non-UTF-8 files again.** `café` as a regex found
+  nothing in such a file, although text search and `(?i)café` did. Broken
+  since 0.25.0.
+- **Regexes find matches around a carriage return inside a line.** `\s` and
+  classes like `[^(]` match a stray `\r` (one that does not end a line) in
+  every regex; the fast paths skipped it, so `fn\s+main` could miss a
+  file that holds one. `\r\n` line endings are not affected.
+- **Whole-word symbol search ignores case for a query typed with the long
+  `ſ` or the Kelvin sign**, as every other search already did.
+- **`deps:` and `rdeps:` no longer depend on the order the watcher indexed
+  a Rust crate's files in.** A crate's tests and binaries import it by name
+  (`use tokio::task`), which resolves only once the crate's `Cargo.toml`
+  and `lib.rs` are both indexed. When those two arrived after the test, as
+  can happen when a server's watcher fills the index, the import was never
+  tried again, so `rdeps:tokio/src/runtime/blocking/pool.rs:*` left
+  `tokio/tests/task_builder.rs` out. It is now retried when either file
+  arrives. A restart or a full build was not affected. Found by the
+  ripgrep backtest on a watched index (#339) in about 1 file order in 30.
 - **Rewriting tens of thousands of files no longer makes the server
   rescan the whole tree.** The file watcher's queue (65,536 places) held
   every event, and Linux raises two or more for each saved file, so a
@@ -40,6 +114,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a mass rewrite is read in parts: rewriting 100,000 of 200,000 files
   peaks at about 2.0 GB instead of 2.15 GB and is searchable after 95 s
   instead of about 126 s (same machine).
+- **The operating system's own event queue no longer overflows on a busy
+  machine during a big rewrite.** That queue is short (16,384 events by
+  default on Linux), and the watcher was also handed every open and
+  every close after a write, which it ignored: a save cost four events
+  instead of two, and every file the server opened to index cost one
+  more. With the CPUs busy the queue overflowed and the server rescanned
+  the whole tree (the deep-tree scoreboard on 19 December). The watcher
+  now asks only for the events it uses. On a 4-core machine with 16 busy
+  threads, rewriting 40,000 files lost events in 6 of 6 runs before and in
+  0 of 6 after; on 2 cores, 7 of 16 before and 0 of 16 after.
 
 ## [0.26.1] - 2026-12-16
 

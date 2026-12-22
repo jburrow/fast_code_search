@@ -50,9 +50,10 @@ can load there with parts of its styling missing.
   finds the file even when no line mentions it. File names rank first;
   click a path to open the file. Five show at first, **Show more** lists
   up to fifty. Text and regex searches only. The count above the results
-  includes them ("2 FILES · 1 RESULT").
+  includes them ("1 RESULT · 2 PATHS MATCH").
 - The URL carries the query and modes, so a link reproduces a search; Back
-  returns to the previous one.
+  returns to the previous one. The browser tab is named after the query, or
+  after the file when one is open.
 
 **SYMBOLS** keeps only the lines that define the name; **REFERENCES**
 lists every place it is used:
@@ -66,9 +67,12 @@ lists every place it is used:
   case-sensitive, `{ ( . *` and friends need a `\` to match literally,
   spaces are exact).
 - When a search finds nothing, the page tries close variants (flexible
-  spacing, ignoring case, the same text without regex, or regex for a
-  plain query that looks like one) and offers the ones that find
-  something.
+  spacing, ignoring case, the same text without regex, regex for a
+  plain query that looks like one, or two or three words in any order on
+  one line) and offers the ones that find something. It also says when a
+  filter did not do what it looks like: `lang:nosuch` is not a language
+  name, so it only matches files ending in `.nosuch`, and `path:src` is
+  text here (use `file:src`).
 - An invalid regex shows where the pattern is wrong and offers to search
   the text literally or with its special characters escaped.
 
@@ -88,6 +92,8 @@ lists every place it is used:
   when you hover the file.
 - The file viewer and the preview mark every line the query matches in a
   strip beside the scrollbar; click the strip to jump to the nearest one.
+  The browser's Back button closes the viewer and keeps the results as they
+  were; Forward opens it again.
   Click a line number to select that line; **Copy link** copies a URL that
   reopens the search with the file at that line. Large files open in a
   window of lines with "Show more" at either end.
@@ -137,7 +143,8 @@ has the details.
 
 ## Themes
 
-The first time you open the UI it asks you to pick a theme; hover an option
+The first time you open the UI it asks you to pick a theme (not when you
+follow a link to a search or a file: it waits for a plain visit); hover an option
 to try it on the page (moving off it puts your theme back) and click it
 to use it. **Bold** (the default) has capitalised labels and
 hard edges; **Corporate** and **Corporate dark** are quieter, with sentence

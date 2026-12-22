@@ -94,6 +94,23 @@ jobs:
           fi
           exit "$status"
 
+      # The lifecycle model again with the sizes at which the code changes
+      # its way of working drawn at random near zero (`faults::Limit`), so
+      # small trees take the paths of large ones. Same build as above.
+      - name: Run the lifecycle model with small limits
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        env:
+          PROPTEST_RNG_SEED: ${{ github.event.inputs.seed || (github.event_name == 'pull_request' && '1' || github.run_id) }}
+        run: |
+          set -o pipefail
+          status=0
+          PROPTEST_CASES=150 cargo test --features failpoints --test lifecycle_model small_limits 2>&1 | tee test-limits.log || status=$?
+          if [ "$status" -ne 0 ]; then
+            bash .github/scripts/annotate-test-log.sh test-limits.log
+          fi
+          exit "$status"
+
       # The index lifecycle against a naive model (tests/lifecycle_model.rs)
       # runs 48 random sequences in the step above; more here, on one OS,
       # with a fixed seed on pull requests.
