@@ -2197,4 +2197,144 @@ mod tests {
             }
         }
     }
+
+    /// Every kind of chain step, first and later in the chain, against the
+    /// `regex` crate: not only whether a line matches, but where the match
+    /// ends (prefix chains) or starts (suffix chains). The steps are written
+    /// out once per kind, position and direction, so each copy needs its own
+    /// cases.
+    #[test]
+    fn chain_steps_find_the_bounds_the_regex_crate_finds() {
+        use rand::rngs::StdRng;
+        use rand::seq::IndexedRandom;
+        use rand::{RngExt, SeedableRng};
+
+        const ATOMS: &[&str] = &[
+            "_",
+            "_d",
+            "[a-c]+",
+            "[a-c]{2,}",
+            "[a-c9]+",
+            "[a-c9]{3,}",
+            r"\w+",
+            r"\w{2,}",
+            r"\s+",
+            r"\s{2,}",
+            "[a-c]{1,3}",
+            "[a-c9]{2,3}",
+            r"\w{1,3}",
+            r"\w{2,3}",
+            r"\s{1,2}",
+        ];
+        const PIECES: &[&str] = &[
+            "_", "_d", "a", "ab", "abca", "9", "c9a", "é", " ", "  ", "\r", "d", "#", "(",
+        ];
+
+        let mut rng = StdRng::seed_from_u64(1);
+        // Which step kinds each direction met first and later.
+        let mut kinds = std::collections::BTreeSet::new();
+        let mut check = |pattern: &str, rng: &mut StdRng| {
+            let analysis = RegexAnalysis::analyze(pattern).unwrap();
+            let (chain, prefix) = match &analysis.fast_path {
+                Some(FastRegexPath::PrefixChain(c)) => (c, true),
+                Some(FastRegexPath::SuffixChain(c)) => (c, false),
+                _ => return,
+            };
+            for (i, step) in chain.steps.iter().enumerate() {
+                let kind = format!("{step:?}");
+                let kind = kind.split([' ', '(']).next().unwrap().to_string();
+                kinds.insert((prefix, i > 0, kind));
+            }
+            let at_start = Regex::new(&format!(r"\A(?:{pattern})")).unwrap();
+            let whole = Regex::new(&format!(r"\A(?:{pattern})\z")).unwrap();
+            for _ in 0..300 {
+                let mut line = String::new();
+                for _ in 0..rng.random_range(0..7) {
+                    line.push_str(PIECES.choose(rng).unwrap());
+                }
+                // `#` starts every prefix chain here and `(` ends every
+                // suffix chain.
+                let anchor = if prefix {
+                    line.len().min(1)
+                } else {
+                    line.len()
+                };
+                if line.is_char_boundary(anchor) {
+                    line.insert(anchor, if prefix { '#' } else { '(' });
+                }
+                // The steps read a whole file: what follows the line must
+                // not take part. One `\r` before the line's end is part of
+                // the line end.
+                let end = ["", "\r", "\n_a", "\r\n_a", "\r\n  "].choose(rng).unwrap();
+                let file = format!("{line}{end}");
+                let bytes = file.as_bytes();
+                if !end.starts_with('\r') && line.ends_with('\r') {
+                    line.pop();
+                }
+                let needs_regex = !line.is_ascii() || line.contains('\r');
+                let what = |p: usize| format!("{pattern:?} at byte {p} of {line:?}");
+                for p in chain.anchor_finder.find_iter(line.as_bytes()) {
+                    let after = p + chain.anchor_len;
+                    let (got, want) = if prefix {
+                        let got = chain.match_forward_tail(bytes, after);
+                        if after < bytes.len() && chain.adj_table[bytes[after] as usize] == 1 {
+                            assert_eq!(
+                                chain.match_forward_tail_after_adj(bytes, after),
+                                got,
+                                "{}",
+                                what(p)
+                            );
+                        }
+                        (got, at_start.find(&line[p..]).map(|m| p + m.end()))
+                    } else {
+                        // A match may not start before `min_pos`.
+                        let min_pos = rng.random_range(0..=p);
+                        let got = chain.match_backward_head(bytes, min_pos, p);
+                        if p > 0 && chain.adj_table[bytes[p - 1] as usize] == 1 {
+                            assert_eq!(
+                                chain.match_backward_head_after_adj(bytes, min_pos, p),
+                                got,
+                                "{}",
+                                what(p)
+                            );
+                        }
+                        let start = (min_pos..p)
+                            .filter(|&s| line.is_char_boundary(s))
+                            .find(|&s| whole.is_match(&line[s..after]));
+                        (got, start)
+                    };
+                    match got {
+                        ChainMatch::Matched(at) => assert_eq!(Some(at), want, "{}", what(p)),
+                        ChainMatch::NoMatch => assert_eq!(None, want, "{}", what(p)),
+                        ChainMatch::NonAscii => {
+                            assert!(needs_regex, "{} gave up on plain ASCII", what(p))
+                        }
+                    }
+                }
+                if !line.ends_with('\r') {
+                    let path = analysis.fast_path.as_ref().unwrap();
+                    assert_eq!(
+                        path.is_match_str(&line, &analysis.regex),
+                        analysis.regex.is_match(&line),
+                        "{pattern:?} on {line:?}"
+                    );
+                }
+            }
+        };
+        for a in ATOMS {
+            check(&format!("#{a}"), &mut rng);
+            check(&format!(r"{a}\("), &mut rng);
+            for class in ["[a-c]+", "[a-c9]{1,2}", r"\w+"] {
+                check(&format!(r"\s+{a}{class}\("), &mut rng);
+                check(&format!(r"[0-9]{a}{class}\("), &mut rng);
+            }
+            for b in ATOMS {
+                check(&format!("#{a}{b}"), &mut rng);
+                check(&format!(r"{a}{b}\("), &mut rng);
+            }
+        }
+        // 5 kinds of class step first and later, and 2 kinds of literal step
+        // later (a literal next to the anchor is part of it), both ways.
+        assert_eq!(kinds.len(), 24, "{kinds:?}");
+    }
 }

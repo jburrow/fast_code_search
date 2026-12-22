@@ -2,7 +2,8 @@ name: Mutants
 
 # Mutation testing (cargo-mutants) on the code where a wrong answer is
 # silent: branch views, the FILES box (path search), query parsing, the
-# engine lock, the watch loop, the trigram index and symbol search.
+# engine lock, the watch loop, the trigram index, symbol search, and the
+# hand-written regex and text matching.
 # cargo-mutants changes the code one small way at a time (a `||` for a
 # `&&`, a deleted `!`, a function that returns a default) and runs the
 # tests named for that file; a change no test notices is "missed", which
@@ -18,8 +19,12 @@ name: Mutants
 # A group with no list yet is recorded, not judged (scripts/mutants/compare.py):
 # its first run prints the misses to review and commit as the list.
 #
-# Monthly and by hand: a group (or a shard of the trigram index) takes one
-# to three hours.
+# cargo-mutants leaves `unsafe fn` alone, so the AVX2 scanners are not
+# covered here; tests/regex_shortcuts.rs, tests/search_shapes.rs and the
+# exact-buffer tests compare those with plain engines.
+#
+# Monthly and by hand: a group (or one shard of a large file) takes one to
+# three hours.
 
 on:
   schedule:
@@ -34,6 +39,9 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # Fixed cases for the generated tests, so that a mutant is caught or missed
+  # the same way every month.
+  PROPTEST_RNG_SEED: "1"
 
 jobs:
   mutants:
@@ -62,14 +70,26 @@ jobs:
           - group: symbols
             file: src/search/engine/symbol_find.rs
             tests: --lib
-          # About 600 mutants: six shards, judged together by the job
-          # "Mutants (trigram, all shards)" below.
+          # 700 to 900 mutants each: six shards, judged together by the job
+          # "Mutants (<group>, all shards)" below.
           - { group: trigram, shard: 0/6, file: src/index/trigram.rs, tests: --lib --test lifecycle_model --test search_properties }
           - { group: trigram, shard: 1/6, file: src/index/trigram.rs, tests: --lib --test lifecycle_model --test search_properties }
           - { group: trigram, shard: 2/6, file: src/index/trigram.rs, tests: --lib --test lifecycle_model --test search_properties }
           - { group: trigram, shard: 3/6, file: src/index/trigram.rs, tests: --lib --test lifecycle_model --test search_properties }
           - { group: trigram, shard: 4/6, file: src/index/trigram.rs, tests: --lib --test lifecycle_model --test search_properties }
           - { group: trigram, shard: 5/6, file: src/index/trigram.rs, tests: --lib --test lifecycle_model --test search_properties }
+          - { group: regex, shard: 0/6, file: src/search/regex_search.rs, tests: --lib --test regex_shortcuts --test search_shapes --test regex_suite }
+          - { group: regex, shard: 1/6, file: src/search/regex_search.rs, tests: --lib --test regex_shortcuts --test search_shapes --test regex_suite }
+          - { group: regex, shard: 2/6, file: src/search/regex_search.rs, tests: --lib --test regex_shortcuts --test search_shapes --test regex_suite }
+          - { group: regex, shard: 3/6, file: src/search/regex_search.rs, tests: --lib --test regex_shortcuts --test search_shapes --test regex_suite }
+          - { group: regex, shard: 4/6, file: src/search/regex_search.rs, tests: --lib --test regex_shortcuts --test search_shapes --test regex_suite }
+          - { group: regex, shard: 5/6, file: src/search/regex_search.rs, tests: --lib --test regex_shortcuts --test search_shapes --test regex_suite }
+          - { group: text, shard: 0/6, file: src/search/engine/text.rs, tests: --lib --test regex_shortcuts --test search_shapes --test search_properties }
+          - { group: text, shard: 1/6, file: src/search/engine/text.rs, tests: --lib --test regex_shortcuts --test search_shapes --test search_properties }
+          - { group: text, shard: 2/6, file: src/search/engine/text.rs, tests: --lib --test regex_shortcuts --test search_shapes --test search_properties }
+          - { group: text, shard: 3/6, file: src/search/engine/text.rs, tests: --lib --test regex_shortcuts --test search_shapes --test search_properties }
+          - { group: text, shard: 4/6, file: src/search/engine/text.rs, tests: --lib --test regex_shortcuts --test search_shapes --test search_properties }
+          - { group: text, shard: 5/6, file: src/search/engine/text.rs, tests: --lib --test regex_shortcuts --test search_shapes --test search_properties }
     steps:
       - uses: actions/checkout@v7
 
@@ -92,11 +112,15 @@ jobs:
       - name: Run cargo-mutants
         env:
           FCS_REQUIRE_RG: "1"
+          # Each mutant is a small rebuild; the cache action turns
+          # incremental builds off.
+          CARGO_INCREMENTAL: "1"
+          CARGO_PROFILE_DEV_DEBUG: "0"
         run: |
           extra=""
           if [ -n "${{ matrix.shard }}" ]; then extra="--shard ${{ matrix.shard }}"; fi
           if [ "${{ github.event_name }}" = pull_request ]; then
-            # One plumbing check per group: the other trigram shards would
+            # One plumbing check per group: the other shards would
             # repeat the first.
             case "${{ matrix.shard }}" in
               ""|0/*) extra="--shard 0/20" ;;
@@ -128,23 +152,27 @@ jobs:
   # A sharded group's shards each check that no new mutant was missed; only
   # all of them together can say that a listed mutant is now caught.
   shards:
-    name: Mutants (trigram, all shards)
+    name: Mutants (${{ matrix.group }}, all shards)
     needs: mutants
     if: always() && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [trigram, regex, text]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          pattern: mutants-trigram-*
+          pattern: mutants-${{ matrix.group }}-*
           path: shards
       - name: Compare all shards with the accepted list
         run: |
           shopt -s nullglob
           dirs=(shards/*)
           if [ ${#dirs[@]} -ne 6 ]; then
-            echo "::error title=Mutants::expected 6 trigram shards, got ${#dirs[@]}"
+            echo "::error title=Mutants::expected 6 ${{ matrix.group }} shards, got ${#dirs[@]}"
             exit 1
           fi
-          python3 scripts/mutants/compare.py "${dirs[@]}" benches/mutants/trigram.txt \
+          python3 scripts/mutants/compare.py "${dirs[@]}" "benches/mutants/${{ matrix.group }}.txt" \
             --summary "$GITHUB_STEP_SUMMARY"
