@@ -1,6 +1,7 @@
 //! Split out of the search engine module; see `engine/mod.rs`.
 
 use super::*;
+use crate::search::turns::Turns;
 #[cfg(test)]
 use crate::symbols::SymbolView;
 use std::borrow::Cow;
@@ -916,6 +917,7 @@ impl SearchEngine {
                 (!opts.case_sensitive && !opts.whole_word && query_lower.is_ascii())
                     .then(|| AsciiCiNeedle::new(query_lower.as_bytes()));
 
+            let mut turns = Turns::new();
             'prune: while idx < upper_ranked.len() {
                 if name_bits.is_none()
                     && scanned_syms * NAME_BITS_PER_SYMBOL >= name_count
@@ -947,26 +949,29 @@ impl SearchEngine {
                         .map(|&(_, id)| self.symbol_cache.count(id))
                         .sum::<usize>();
                 }
-                let per: Vec<(u32, Option<DocHits>)> = upper_ranked[idx..end]
-                    .par_iter()
-                    .map(|&(_, doc_id)| {
-                        if doc_run.exhausted() {
-                            return (doc_id, None);
-                        }
-                        (
-                            doc_id,
-                            self.search_symbols_in_document_with_filter(
+                let step = || {
+                    upper_ranked[idx..end]
+                        .par_iter()
+                        .map(|&(_, doc_id)| {
+                            if doc_run.exhausted() {
+                                return (doc_id, None);
+                            }
+                            (
                                 doc_id,
-                                query,
-                                &query_lower,
-                                opts,
-                                name_bits_ref,
-                                hoisted_needle.as_ref(),
-                                &doc_run,
-                            ),
-                        )
-                    })
-                    .collect();
+                                self.search_symbols_in_document_with_filter(
+                                    doc_id,
+                                    query,
+                                    &query_lower,
+                                    opts,
+                                    name_bits_ref,
+                                    hoisted_needle.as_ref(),
+                                    &doc_run,
+                                ),
+                            )
+                        })
+                        .collect()
+                };
+                let per: Vec<(u32, Option<DocHits>)> = turns.step(step);
                 let stopped = doc_run.stopped_by();
                 if stopped & QueryRun::DEADLINE != 0 {
                     hit_limits.insert(SearchLimit::Deadline);
@@ -1184,6 +1189,7 @@ impl SearchEngine {
         // reads: sorting every candidate took 31 ms of a 112 ms full-scan
         // regex at 302,000 files, and the budget usually stops the scan a
         // few thousand files in.
+        let mut turns = Turns::new();
         let mut doc_ids = if !self.file_metadata.is_empty() {
             let scored: Vec<(u32, f32)> =
                 if parallel_score && total_candidates >= 32_768 && rayon::current_num_threads() > 1
@@ -1191,13 +1197,15 @@ impl SearchEngine {
                     let mut ids = Vec::with_capacity(total_candidates);
                     ids.extend(candidates.iter());
                     let has_scope = limits.scope.is_some();
-                    ids.par_iter()
-                        .map(|&id| {
-                            let s = fast_score(id, self.get_file_metadata(id));
-                            let score = if has_scope { s * boost(id) as f32 } else { s };
-                            (id, score)
-                        })
-                        .collect()
+                    turns.step(|| {
+                        ids.par_iter()
+                            .map(|&id| {
+                                let s = fast_score(id, self.get_file_metadata(id));
+                                let score = if has_scope { s * boost(id) as f32 } else { s };
+                                (id, score)
+                            })
+                            .collect()
+                    })
                 } else {
                     let mut scored = Vec::with_capacity(total_candidates);
                     if limits.scope.is_some() {
@@ -1265,15 +1273,17 @@ impl SearchEngine {
                 vec![(doc_id, per_doc(doc_id, &doc_run))]
             } else {
                 let slice = &doc_ids.upto(end)[i..end];
-                slice
-                    .par_iter()
-                    .map(|&(doc_id, _)| {
-                        if doc_run.exhausted() {
-                            return (doc_id, None);
-                        }
-                        (doc_id, per_doc(doc_id, &doc_run))
-                    })
-                    .collect()
+                turns.step(|| {
+                    slice
+                        .par_iter()
+                        .map(|&(doc_id, _)| {
+                            if doc_run.exhausted() {
+                                return (doc_id, None);
+                            }
+                            (doc_id, per_doc(doc_id, &doc_run))
+                        })
+                        .collect()
+                })
             };
             let stopped = doc_run.stopped_by();
             if stopped & QueryRun::DEADLINE != 0 {
@@ -1555,18 +1565,20 @@ impl SearchEngine {
         if len >= 4096 && rayon::current_num_threads() > 1 {
             let mut ids = Vec::with_capacity(len);
             ids.extend(candidates.iter());
-            let chunks: Vec<Vec<u32>> = ids
-                .par_chunks(2048)
-                .map(|chunk| {
-                    let mut kept = Vec::new();
-                    for &doc_id in chunk {
-                        if self.matches_path_filter(doc_id, path_filter) {
-                            kept.push(doc_id);
+            let filter = || {
+                ids.par_chunks(2048)
+                    .map(|chunk| {
+                        let mut kept = Vec::new();
+                        for &doc_id in chunk {
+                            if self.matches_path_filter(doc_id, path_filter) {
+                                kept.push(doc_id);
+                            }
                         }
-                    }
-                    kept
-                })
-                .collect();
+                        kept
+                    })
+                    .collect()
+            };
+            let chunks: Vec<Vec<u32>> = Turns::new().step(filter);
             let result = roaring::RoaringBitmap::from_sorted_iter(chunks.into_iter().flatten())
                 .expect("candidates are strictly ascending");
             return Cow::Owned(result);
@@ -1628,13 +1640,19 @@ impl SearchEngine {
     /// Returns `None` when the regex has no usable constraints (caller should fall
     /// back to a full scan). Otherwise returns the intersection across constraints
     /// of the union of each constraint's per-literal trigram matches.
-    pub(super) fn regex_candidate_docs(
+    ///
+    /// The second value is the literal to look for before running the regex
+    /// on a line: of those every matching line must hold, the one in the
+    /// fewest files. `None` when there is none, or when the
+    /// pattern starts with it, which the regex engine looks for by itself.
+    pub(super) fn regex_candidate_docs<'a>(
         &self,
-        analysis: &RegexAnalysis,
-    ) -> Option<roaring::RoaringBitmap> {
+        analysis: &'a RegexAnalysis,
+    ) -> (Option<roaring::RoaringBitmap>, Option<&'a str>) {
         if analysis.constraints.is_empty() {
-            return None;
+            return (None, None);
         }
+        let mut rarest: Option<(u64, &str)> = None;
         let mut result: Option<roaring::RoaringBitmap> = None;
         for group in &analysis.constraints {
             // Union of trigram matches for the alternatives in this constraint.
@@ -1642,6 +1660,12 @@ impl SearchEngine {
             for literal in group {
                 // Trigram index stores lowercased content.
                 group_docs |= &*self.text_candidates(literal);
+            }
+            if let [literal] = group.as_slice() {
+                let files = group_docs.len();
+                if analysis.lines_must_hold(literal) && rarest.is_none_or(|(n, _)| files < n) {
+                    rarest = Some((files, literal));
+                }
             }
             result = Some(match result {
                 Some(acc) => acc & group_docs,
@@ -1651,7 +1675,10 @@ impl SearchEngine {
                 break; // intersection already empty
             }
         }
-        result
+        let literal = rarest
+            .map(|(_, l)| l)
+            .filter(|l| !analysis.starts_with_literal(l));
+        (result, literal)
     }
 
     #[tracing::instrument(skip(self))]
@@ -1687,7 +1714,8 @@ impl SearchEngine {
         // The candidate set is the INTERSECTION across constraints, and the UNION
         // of the trigram matches within each constraint. This keeps alternations
         // correct (e.g. `hello|world` keeps files that contain only `world`).
-        let candidate_docs = match self.regex_candidate_docs(&analysis) {
+        let (accelerated, line_literal) = self.regex_candidate_docs(&analysis);
+        let candidate_docs = match accelerated {
             Some(docs) => {
                 tracing::debug!(pattern = %pattern, "Using trigram acceleration for regex");
                 Cow::Owned(docs)
@@ -1718,7 +1746,9 @@ impl SearchEngine {
             rank_mode,
             limits,
             |_, meta| meta.base_score,
-            |doc_id, run| self.search_in_document_regex(doc_id, &analysis, exact_ci_ref, run),
+            |doc_id, run| {
+                self.search_in_document_regex(doc_id, &analysis, exact_ci_ref, line_literal, run)
+            },
         ))
     }
 
@@ -2264,6 +2294,7 @@ impl SearchEngine {
         doc_id: u32,
         analysis: &RegexAnalysis,
         exact_ci_matcher: Option<(&AsciiCiNeedle<'_>, bool, &str)>,
+        line_literal: Option<&str>,
         run: &QueryRun,
     ) -> Option<DocHits> {
         use crate::search::regex_search::FastRegexPath;
@@ -2384,7 +2415,28 @@ impl SearchEngine {
                 };
 
                 let bytes = content.as_bytes();
-                if multiline {
+                // Lines without the literal cannot match, so the regex runs
+                // only on those that hold it. `None` (nothing emitted yet)
+                // when the file has a character that folds to an ASCII
+                // letter: the whole-content pass below handles it.
+                let by_literal = line_literal.and_then(|literal| {
+                    for_each_ascii_ci_line_hit_bytes(bytes, literal, |hit| {
+                        // A `\r` that ends the file is no part of its line.
+                        let line = hit.line.strip_suffix('\r').filter(|_| {
+                            std::ptr::eq(
+                                hit.line.as_bytes().as_ptr_range().end,
+                                bytes.as_ptr_range().end,
+                            )
+                        });
+                        let line = line.unwrap_or(hit.line);
+                        match analysis.find_in_line(line) {
+                            Some((start, end)) => emit(hit.line_num, line, start, end),
+                            None => true,
+                        }
+                    })
+                });
+                if by_literal.is_some() {
+                } else if multiline {
                     // Whole-content matching: each match is reported on the line
                     // where it starts (one result per line), with the in-line
                     // offsets clamped to that line.

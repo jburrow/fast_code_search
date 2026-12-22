@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Performance
 
+- **No search is left waiting while many people search at once.** Searches
+  now take turns on the search threads, and the next turn goes to the search
+  that has had the least time. On 302,000 files (Linux, LLVM, Rust,
+  Kubernetes) with 16 clients searching back to back on 4 cores, the slowest
+  answer took 1.4 s instead of 8.4 s. The machine does the same amount of work, so
+  the wait is shared out, not removed: the median answer in that test went
+  from 0.17 to 0.38 s. One search at a time is as fast as before.
+- **Regexes whose fixed text is not at the start are much faster.** For
+  patterns such as `\b\w+_probe\b`, fcs now finds the lines that hold the
+  fixed text (`_probe`) first and runs the regex only on those. On the same
+  302,000 files `\b\w+_probe\b` went from 1.8 s to 0.08 s and
+  `\w+_lock\(&\w+->\w+\)` from 0.24 to 0.05 s, with the same results.
+  Patterns with no fixed text of three letters or more still read every
+  file and are as slow as before.
 - **Searches, index saves and index loads are faster, with the same
   results.** Measured on one machine against 0.26.1's code (median of
   interleaved rounds): on tokio + Django (6,300 files), text and regex

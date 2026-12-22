@@ -300,23 +300,26 @@ impl SymbolNameIndex {
             use rayon::prelude::*;
             let num_chunks = (threads * 4).min(16);
             let names_per_chunk = n_starts.div_ceil(num_chunks);
-            let chunks: Vec<Vec<NameHit<'_>>> = (0..num_chunks)
-                .into_par_iter()
-                .map(|c| {
-                    let s_lo = c * names_per_chunk;
-                    if s_lo >= n_starts {
-                        return Vec::new();
-                    }
-                    let s_hi = ((c + 1) * names_per_chunk).min(n_starts);
-                    let byte_lo = self.starts[s_lo] as usize;
-                    let byte_hi = if s_hi < n_starts {
-                        self.starts[s_hi] as usize
-                    } else {
-                        self.text.len()
-                    };
-                    self.scan_name_range(&finder, s_lo, s_hi, byte_lo, byte_hi)
-                })
-                .collect();
+            let scan = || {
+                (0..num_chunks)
+                    .into_par_iter()
+                    .map(|c| {
+                        let s_lo = c * names_per_chunk;
+                        if s_lo >= n_starts {
+                            return Vec::new();
+                        }
+                        let s_hi = ((c + 1) * names_per_chunk).min(n_starts);
+                        let byte_lo = self.starts[s_lo] as usize;
+                        let byte_hi = if s_hi < n_starts {
+                            self.starts[s_hi] as usize
+                        } else {
+                            self.text.len()
+                        };
+                        self.scan_name_range(&finder, s_lo, s_hi, byte_lo, byte_hi)
+                    })
+                    .collect()
+            };
+            let chunks: Vec<Vec<NameHit<'_>>> = crate::search::turns::Turns::new().step(scan);
             let total: usize = chunks.iter().map(Vec::len).sum();
             let mut hits = Vec::with_capacity(total);
             for mut part in chunks {

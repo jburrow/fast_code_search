@@ -355,6 +355,53 @@ fn build(
     bytes
 }
 
+/// Searches from many clients at once, each sending the next as soon as it
+/// has an answer: how long a search waits for the others. The median and
+/// the slowest are metrics of their own; one search starved of threads
+/// moves only the second.
+fn concurrent_metrics(engine: &SearchEngine, page: usize) -> Vec<Metric> {
+    const CLIENTS: usize = 16;
+    const SECONDS: u64 = 5;
+    let until = Instant::now() + Duration::from_secs(SECONDS);
+    let mut times: Vec<Duration> = std::thread::scope(|s| {
+        let clients: Vec<_> = (0..CLIENTS)
+            .map(|client| {
+                s.spawn(move || {
+                    let mut times = Vec::new();
+                    let mut n = client;
+                    while Instant::now() < until {
+                        let (_, took) = timed(|| match n % 5 {
+                            0 => drop(engine.search("return", page)),
+                            1 => drop(engine.search("return error", page)),
+                            2 => drop(engine.search("Config", page)),
+                            3 => drop(engine.search_symbols("Error", "", "", page)),
+                            _ => drop(engine.search_regex(r"if .*error.*return", "", "", page)),
+                        });
+                        times.push(took);
+                        n += 1;
+                    }
+                    times
+                })
+            })
+            .collect();
+        clients
+            .into_iter()
+            .flat_map(|c| c.join().expect("client thread"))
+            .collect()
+    });
+    times.sort();
+    let detail = format!("{} searches, {CLIENTS} clients", times.len());
+    [("concurrent/median", 0.5), ("concurrent/slowest", 1.0)]
+        .into_iter()
+        .map(|(name, pct)| Metric {
+            name: name.to_string(),
+            detail: detail.clone(),
+            p50: percentile(&times, pct),
+            p95: percentile(&times, pct),
+        })
+        .collect()
+}
+
 /// The query set, timed on `engine`; metric names start with `prefix`.
 fn query_metrics(engine: &SearchEngine, n: usize, page: usize, prefix: &str) -> Vec<Metric> {
     let mut out = Vec::new();
@@ -387,12 +434,15 @@ fn query_metrics(engine: &SearchEngine, n: usize, page: usize, prefix: &str) -> 
         || engine.search_with_filter("return", "**/*.rs;**/*.py", "**/tests/**", page),
     ));
 
-    // Regex: accelerated by a literal, case-insensitive literal, and one
-    // with no usable literal (bounded full scan).
+    // Regex: accelerated by a literal, case-insensitive literal, one with
+    // no usable literal (bounded full scan), and one whose literal is not
+    // where a match starts.
     for (name, re) in [
         ("regex/literal", r"fn\s+\w+\("),
         ("regex/case_insensitive", r"(?i)unwrap\("),
         ("regex/no_literal", r"[a-z]+_[a-z]+_[a-z]+\("),
+        // The literal is not at the start, behind a Unicode word boundary.
+        ("regex/inner_literal", r"\b\w+_lock\b"),
     ] {
         out.push(measure(
             &format!("{prefix}{name}"),
@@ -521,6 +571,10 @@ fn main() -> Result<()> {
     let page = 50;
 
     metrics.extend(query_metrics(&engine, n, page, ""));
+    // Waiting is not instructions, so there is nothing to count.
+    if !args.icount {
+        metrics.extend(concurrent_metrics(&engine, page));
+    }
 
     // A server that keeps its index saves a checkpoint once the build is
     // done (`save_after_build`, on by default) and from then on reads the

@@ -744,3 +744,20 @@ why = "a match starting on the newline is reported on the line before"
 q = "^test123"
 mode = "regex"
 why = "rg #1163: rg strips a BOM, so `^` matches line 1"
+
+# ------------------------------- regexes run only on lines with the literal
+
+[[query]]
+q = "\\b\\w+_lock\\b"
+mode = "regex"
+why = "literal at the end behind `\\b\\w+`: only lines holding `_lock` are matched"
+
+[[query]]
+q = "\\b\\w+_\\w+\\(self, request\\b.*\\):$"
+mode = "regex"
+why = "the rarer of the pattern's required literals picks the lines"
+
+[[query]]
+q = "(?i)\\b\\w*task\\w*\\b.*->"
+mode = "regex"
+why = "a required literal with s and k, any case, in files with and without non-ASCII text"

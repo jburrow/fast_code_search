@@ -917,6 +917,19 @@ pub struct RegexAnalysis {
     /// Up to two mandatory exact ASCII bytes (when `constraints` is empty and
     /// `fast_path` is `None`) that must appear in any matching pure-ASCII file.
     pub required_bytes: Vec<u8>,
+    /// The pattern with ASCII classes and word boundaries, for lines of
+    /// plain ASCII, where it matches the same text. The regex engine's fast
+    /// matcher cannot decide a Unicode `\b` next to a non-ASCII byte and
+    /// falls back to one about 20 times slower for the rest of the text; an
+    /// ASCII `\b` it always can. `None` when the pattern has no `\b` or no
+    /// ASCII form (`\p{Greek}`).
+    ascii_regex: Option<regex::bytes::Regex>,
+    /// Whether a match depends on its own line alone: not for a multiline
+    /// pattern, nor for one with `\A` or `\z`, which look at the file.
+    line_local: bool,
+    /// The literals a match can start with, when they are few and each at
+    /// least 3 bytes: the regex engine then skips from one to the next.
+    prefixes: Vec<Vec<u8>>,
 }
 
 /// Does `pattern` ask to match across lines?
@@ -1059,7 +1072,27 @@ impl RegexAnalysis {
             Vec::new()
         };
 
+        let ascii_regex = if look.contains_word() {
+            regex::bytes::RegexBuilder::new(&effective)
+                .unicode(false)
+                .size_limit(REGEX_SIZE_LIMIT)
+                .dfa_size_limit(REGEX_DFA_SIZE_LIMIT)
+                .build()
+                .ok()
+        } else {
+            None
+        };
+        let prefixes = regex_syntax::hir::literal::Extractor::new()
+            .extract(&hir)
+            .literals()
+            .filter(|l| l.iter().all(|l| l.len() >= 3))
+            .map(|l| l.iter().map(|l| l.as_bytes().to_vec()).collect())
+            .unwrap_or_default();
+
         Ok(Self {
+            ascii_regex,
+            line_local: !multiline && !look.contains_anchor_haystack(),
+            prefixes,
             regex,
             constraints,
             is_accelerated,
@@ -1068,6 +1101,32 @@ impl RegexAnalysis {
             fast_path,
             required_bytes,
         })
+    }
+
+    /// Whether every line this pattern matches holds `literal` (one of
+    /// [`Self::constraints`], alone in its group) in ASCII, in any case.
+    pub fn lines_must_hold(&self, literal: &str) -> bool {
+        self.line_local && literal.is_ascii()
+    }
+
+    /// Whether every match starts with (the start of) `literal`.
+    pub fn starts_with_literal(&self, literal: &str) -> bool {
+        !self.prefixes.is_empty()
+            && self.prefixes.iter().all(|p| {
+                let n = p.len().min(literal.len());
+                p[..n].eq_ignore_ascii_case(&literal.as_bytes()[..n])
+            })
+    }
+
+    /// The leftmost match in one line (without its line ending) of a
+    /// pattern that is matched line by line.
+    pub fn find_in_line(&self, line: &str) -> Option<(usize, usize)> {
+        match &self.ascii_regex {
+            Some(ascii) if line.is_ascii() => {
+                ascii.find(line.as_bytes()).map(|m| (m.start(), m.end()))
+            }
+            _ => self.regex.find(line).map(|m| (m.start(), m.end())),
+        }
     }
 }
 

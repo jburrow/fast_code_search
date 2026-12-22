@@ -137,7 +137,7 @@ differences. File-name hits have no rg counterpart and are left out.
   changed mid-pattern, word boundaries next to punctuation, and matches that
   start on a newline.
 
-The query set, `benches/rg_backtest.toml`, has 154 queries. Each one says
+The query set, `benches/rg_backtest.toml`, has 157 queries. Each one says
 what it exercises (`why`). They cover literals, short terms, quotes, case
 and whole-word options, Unicode, path and language filters, phrases,
 leading dashes and regex.

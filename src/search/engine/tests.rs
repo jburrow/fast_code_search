@@ -2467,6 +2467,7 @@ fn test_regex_candidates_are_superset_of_matches() {
         let analysis = RegexAnalysis::analyze(pattern).unwrap();
         let candidates = engine
             .regex_candidate_docs(&analysis)
+            .0
             .unwrap_or_else(|| engine.trigram_index.all_documents().into_owned());
         if analysis.is_accelerated {
             accelerated += 1;
