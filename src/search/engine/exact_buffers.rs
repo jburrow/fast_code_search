@@ -17,7 +17,7 @@ use crate::index::lazy_file_store::is_ascii_fast;
 use crate::index::trigram::extract_unique_trigrams_lowercase_vec;
 use crate::search::fold::{fold_char, fold_str};
 use crate::search::regex_search::RegexAnalysis;
-use crate::utils::{inspect_file_bytes_fast, is_clean_unix_path, tree_sitter_safety_check};
+use crate::utils::{inspect_file_bytes_fast, tree_sitter_safety_check};
 use std::collections::BTreeSet;
 
 const LONGEST: usize = 200;
@@ -70,7 +70,8 @@ fn whole_buffer_checks_read_no_further_than_the_buffer() {
         assert!(!contains_long_s_or_kelvin(b), "{s:?}");
         // Compared with a reference in their own modules' tests.
         let _ = inspect_file_bytes_fast(b);
-        let _ = is_clean_unix_path(b);
+        #[cfg(unix)]
+        let _ = crate::utils::is_clean_unix_path(b);
         let _ = tree_sitter_safety_check(s);
     });
 }
