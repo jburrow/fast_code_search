@@ -861,8 +861,9 @@ fn display_path(root: &Path, path: &str) -> String {
     }
 }
 
-/// What the web page showed (scripts/e2e/web_walk.cjs).
-fn browser_walk(s: &Servers, q: &Query) -> Result<Option<Value>> {
+/// Run a script of scripts/e2e in node with playwright and parse the JSON
+/// it prints; `None` when there is no browser to run it in.
+fn browser_script(name: &str, args: &[&str]) -> Result<Option<Value>> {
     let node_path = {
         let global = Command::new("npm")
             .args(["root", "-g"])
@@ -887,20 +888,27 @@ fn browser_walk(s: &Servers, q: &Query) -> Result<Option<Value>> {
         eprintln!("node with playwright not found; skipping the web page leg");
         return Ok(None);
     }
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/e2e/web_walk.cjs");
-    let mut cmd = Command::new("node");
-    cmd.arg(script).arg(&s.web).arg(&q.text);
-    if !matches!(q.mode, SearchMode::Text) {
-        cmd.arg(q.mode_name());
-    }
-    let out = cmd.env("NODE_PATH", &node_path).output()?;
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("scripts/e2e")
+        .join(name);
+    let out = Command::new("node")
+        .arg(script)
+        .args(args)
+        .env("NODE_PATH", &node_path)
+        .output()?;
     if !out.status.success() {
-        bail!(
-            "the web walk failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        bail!("{name} failed: {}", String::from_utf8_lossy(&out.stderr));
     }
     Ok(Some(serde_json::from_slice(&out.stdout)?))
+}
+
+/// What the web page showed (scripts/e2e/web_walk.cjs).
+fn browser_walk(s: &Servers, q: &Query) -> Result<Option<Value>> {
+    let mut args = vec![s.web.as_str(), q.text.as_str()];
+    if !matches!(q.mode, SearchMode::Text) {
+        args.push(q.mode_name());
+    }
+    browser_script("web_walk.cjs", &args)
 }
 
 /// What the page should show for `items`: files in order of their best
@@ -1190,6 +1198,24 @@ async fn every_surface_shows_the_whole_list_in_order() -> Result<()> {
         problems.len(),
         problems.join("\n  ")
     );
+    Ok(())
+}
+
+/// Back, Forward and Escape around the file viewer, shared links, tab
+/// titles and the empty state's fixes, in the browser.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn back_from_the_file_viewer_keeps_the_search() -> Result<()> {
+    let s = start().await?;
+    let queries = queries();
+    let q = queries
+        .iter()
+        .find(|q| matches!(q.mode, SearchMode::Text) && !q.text.contains(':'))
+        .expect("a plain text query");
+    let ran =
+        tokio::task::block_in_place(|| browser_script("viewer_history.cjs", &[&s.web, &q.text]))?;
+    if let Some(shown) = ran {
+        assert_eq!(shown["problems"], serde_json::json!([]), "for {:?}", q.text);
+    }
     Ok(())
 }
 
