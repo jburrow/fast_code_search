@@ -117,13 +117,16 @@ jobs:
           CARGO_INCREMENTAL: "1"
           CARGO_PROFILE_DEV_DEBUG: "0"
         run: |
+          # A mutant that loops while it collects would eat the whole machine
+          # before the timeout, and the runner with it. This way it fails.
+          ulimit -v 12000000
           extra=""
           if [ -n "${{ matrix.shard }}" ]; then extra="--shard ${{ matrix.shard }}"; fi
           if [ "${{ github.event_name }}" = pull_request ]; then
             # One plumbing check per group: the other shards would
             # repeat the first.
             case "${{ matrix.group }} ${{ matrix.shard }}" in
-              regex*|text*) ;; # TEMPORARY: the whole file, to record the lists
+              "text 3/6") ;; # TEMPORARY: the shard whose runner died
               *" "|*" 0/"*) extra="--shard 0/20" ;;
               *) mkdir -p mutants.out && echo '{}' > mutants.out/outcomes.json && exit 0 ;;
             esac
