@@ -395,6 +395,8 @@ fn a_needle_over_a_line_break_is_found_where_it_starts() {
         ("\nab", "\nab", (0, "", 0, 0)),
         ("x\n\nab", "\nab", (1, "", 0, 0)),
         ("x\ny\nab", "\nab", (1, "y", 1, 1)),
+        ("\n", "\n", (0, "", 0, 0)),
+        ("ab\n", "\n", (0, "ab", 2, 2)),
         ("x\nya\nb", "a\nb", (1, "ya", 1, 2)),
     ] {
         let want = vec![(want.0, want.1.to_string(), want.2, want.3)];
