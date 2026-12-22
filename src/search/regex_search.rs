@@ -169,9 +169,23 @@ pub struct AsciiChain {
     /// Optional mandatory ASCII byte from `steps` distinct from `anchor_byte`
     /// (e.g. `b'_'` in `[a-z]+_[a-z]+_[a-z]+\(`) for upfront whole-file skip.
     pub required_byte: Option<u8>,
+    /// Whether a class of the chain also accepts `\r` (`\s`, `[^(]`). The
+    /// steps leave it out, which is right for the `\r\n` that ends a line
+    /// but not for a `\r` inside one: see [`Self::needs_full_regex`].
+    pub takes_cr: bool,
 }
 
 impl AsciiChain {
+    /// Whether the chain could miss a match in `raw`: a class accepts `\r`
+    /// and the text has one that does not end a line. Rare enough that the
+    /// file goes to the full regex.
+    #[inline]
+    pub fn needs_full_regex(&self, raw: &[u8]) -> bool {
+        self.takes_cr
+            && memchr::memchr_iter(b'\r', raw)
+                .any(|i| raw.get(i + 1).is_some_and(|&next| next != b'\n'))
+    }
+
     #[inline(always)]
     pub fn mask_has(mask: [u64; 2], b: u8) -> bool {
         if b >= 128 {
@@ -1221,8 +1235,8 @@ const MAX_CLASS_EXPANSION: usize = 32;
 
 /// If `hir` must match at least one character drawn from a small character
 /// class (at most [`MAX_CLASS_EXPANSION`] distinct case-folded characters),
-/// return those folded characters. In line mode (`!multiline`), `\n` and `\r`
-/// cannot appear in a line and are omitted.
+/// return those folded characters. In line mode (`!multiline`), `\n` cannot
+/// appear in a line and is omitted; a `\r` can, when no `\n` follows it.
 fn small_class_folded_chars(hir: &Hir, multiline: bool) -> Option<Vec<char>> {
     use crate::search::fold::fold_char;
     use regex_syntax::hir::Class;
@@ -1241,7 +1255,7 @@ fn small_class_folded_chars(hir: &Hir, multiline: bool) -> Option<Vec<char>> {
                             return None;
                         }
                         for c in r.start()..=r.end() {
-                            if !multiline && (c == '\n' || c == '\r') {
+                            if !multiline && c == '\n' {
                                 continue;
                             }
                             chars.push(fold_char(c));
@@ -1260,7 +1274,7 @@ fn small_class_folded_chars(hir: &Hir, multiline: bool) -> Option<Vec<char>> {
                         }
                         for byte in r.start()..=r.end() {
                             let c = byte as char;
-                            if !multiline && (c == '\n' || c == '\r') {
+                            if !multiline && c == '\n' {
                                 continue;
                             }
                             chars.push(fold_char(c));
@@ -1621,6 +1635,27 @@ fn literal_self_overlaps(lit: &[u8]) -> bool {
     (1..lit.len()).any(|k| lit[..k] == lit[lit.len() - k..])
 }
 
+/// Whether some class of `hir` accepts `\r`.
+fn accepts_carriage_return(hir: &Hir) -> bool {
+    use regex_syntax::hir::Class;
+    match hir.kind() {
+        HirKind::Class(Class::Unicode(u)) => u
+            .ranges()
+            .iter()
+            .any(|r| (r.start()..=r.end()).contains(&'\r')),
+        HirKind::Class(Class::Bytes(b)) => b
+            .ranges()
+            .iter()
+            .any(|r| (r.start()..=r.end()).contains(&b'\r')),
+        HirKind::Capture(c) => accepts_carriage_return(&c.sub),
+        HirKind::Repetition(rep) => accepts_carriage_return(&rep.sub),
+        HirKind::Concat(subs) | HirKind::Alternation(subs) => {
+            subs.iter().any(accepts_carriage_return)
+        }
+        _ => false,
+    }
+}
+
 fn try_compile_ascii_chain(hir: &Hir) -> Option<FastRegexPath> {
     let mut atoms: Vec<ChainAtom> = Vec::new();
     fn flatten(hir: &Hir, atoms: &mut Vec<ChainAtom>) -> Option<()> {
@@ -1688,6 +1723,7 @@ fn try_compile_ascii_chain(hir: &Hir) -> Option<FastRegexPath> {
     if atoms.len() < 2 {
         return None;
     }
+    let takes_cr = accepts_carriage_return(hir);
 
     // 1. Prefix-anchored chain: `atoms[0]` is a literal, and every variable-length
     //    `ClassRep` is disjoint from the start bytes of the following atom.
@@ -1723,6 +1759,7 @@ fn try_compile_ascii_chain(hir: &Hir) -> Option<FastRegexPath> {
                 adj_table,
                 adj_range,
                 required_byte,
+                takes_cr,
             }));
         }
     }
@@ -1770,6 +1807,7 @@ fn try_compile_ascii_chain(hir: &Hir) -> Option<FastRegexPath> {
                 adj_table,
                 adj_range,
                 required_byte,
+                takes_cr,
             }));
         }
     }

@@ -2029,7 +2029,7 @@ impl SearchEngine {
                     (true, true) => name == original_query,
                     (true, false) => contains_bytes_fast(name.as_bytes(), oq_bytes),
                     (false, true) => {
-                        name.eq_ignore_ascii_case(original_query)
+                        name.eq_ignore_ascii_case(query_lower)
                             || (!all_ascii && *fold_str(name) == *query_lower)
                     }
                     (false, false) => {
@@ -2499,6 +2499,13 @@ impl SearchEngine {
                     doc_id,
                     expected_size,
                     |raw| {
+                        if let FastRegexPath::PrefixChain(chain)
+                        | FastRegexPath::SuffixChain(chain) = fast_path
+                        {
+                            if chain.needs_full_regex(raw) {
+                                return None;
+                            }
+                        }
                         let mut top = TopHits::new(run.per_doc_cap());
                         let mut seen = 0usize;
                         let mut path_signals: Option<(bool, bool)> = None;
@@ -2581,6 +2588,12 @@ impl SearchEngine {
                                 })?;
                             }
                             FastRegexPath::ExactSensitive { literal, finder } => {
+                                // The bytes of `é` are not in a windows-1252
+                                // file that holds one: no hit on the raw
+                                // bytes says nothing until it is decoded.
+                                if !literal.is_ascii() && std::str::from_utf8(raw).is_err() {
+                                    return None;
+                                }
                                 let nlen = literal.len();
                                 let mut line_num = 0usize;
                                 let mut counted_upto = 0usize;
