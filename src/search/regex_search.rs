@@ -84,8 +84,11 @@ pub enum ChainAtom {
         mask: [u64; 2],
         min: usize,
         max: Option<usize>,
-        /// True when the original regex class matches ONLY ASCII (`<= 0x7F`).
+        /// True when the original regex class matches ONLY ASCII (`<= 0x7F`)
+        /// other than `\r`: no byte needs the full regex.
         ascii_only: bool,
+        /// True when the class also accepts `\r`, which `mask` leaves out.
+        takes_cr: bool,
     },
 }
 
@@ -172,6 +175,14 @@ pub struct AsciiChain {
 }
 
 impl AsciiChain {
+    /// Whether `bytes[pos]` is the `\r` of a line ending. A class that
+    /// accepts `\r` stops there; any other `\r` is text, and like a
+    /// non-ASCII byte sends the file to the full regex.
+    #[inline]
+    pub fn cr_ends_line(bytes: &[u8], pos: usize) -> bool {
+        bytes[pos] == b'\r' && bytes.get(pos + 1).is_none_or(|&next| next == b'\n')
+    }
+
     #[inline(always)]
     pub fn mask_has(mask: [u64; 2], b: u8) -> bool {
         if b >= 128 {
@@ -202,7 +213,7 @@ impl AsciiChain {
         }
     }
 
-    fn build_class_table(mask: [u64; 2], ascii_only: bool) -> Box<[u8; 256]> {
+    fn build_class_table(mask: [u64; 2], ascii_only: bool, takes_cr: bool) -> Box<[u8; 256]> {
         let mut table = Box::new([0u8; 256]);
         for b in 0..128u8 {
             if Self::mask_has(mask, b) {
@@ -213,6 +224,9 @@ impl AsciiChain {
             for slot in &mut table[128..256] {
                 *slot = 2;
             }
+        }
+        if takes_cr {
+            table[b'\r' as usize] = 2;
         }
         table
     }
@@ -232,6 +246,7 @@ impl AsciiChain {
                 min,
                 max: None,
                 ascii_only: true,
+                ..
             } => {
                 if let Some((lo, span)) = Self::contiguous_ascii_range(*mask) {
                     ChainStep::ClassPlusRange {
@@ -241,7 +256,7 @@ impl AsciiChain {
                     }
                 } else {
                     ChainStep::ClassPlusAscii {
-                        table: Self::build_class_table(*mask, true),
+                        table: Self::build_class_table(*mask, true, false),
                         min: *min,
                     }
                 }
@@ -251,8 +266,9 @@ impl AsciiChain {
                 min,
                 max: None,
                 ascii_only: false,
+                takes_cr,
             } => ChainStep::ClassPlusUnicode {
-                table: Self::build_class_table(*mask, false),
+                table: Self::build_class_table(*mask, false, *takes_cr),
                 min: *min,
             },
             ChainAtom::ClassRep {
@@ -260,8 +276,9 @@ impl AsciiChain {
                 min,
                 max: Some(max),
                 ascii_only: true,
+                ..
             } => ChainStep::ClassBoundedAscii {
-                table: Self::build_class_table(*mask, true),
+                table: Self::build_class_table(*mask, true, false),
                 min: *min,
                 max: *max,
             },
@@ -270,8 +287,9 @@ impl AsciiChain {
                 min,
                 max: Some(max),
                 ascii_only: false,
+                takes_cr,
             } => ChainStep::ClassBoundedUnicode {
-                table: Self::build_class_table(*mask, false),
+                table: Self::build_class_table(*mask, false, *takes_cr),
                 min: *min,
                 max: *max,
             },
@@ -297,8 +315,11 @@ impl AsciiChain {
         match atom {
             ChainAtom::Literal(lit) => Self::build_byte_table(lit[0]),
             ChainAtom::ClassRep {
-                mask, ascii_only, ..
-            } => Self::build_class_table(*mask, *ascii_only),
+                mask,
+                ascii_only,
+                takes_cr,
+                ..
+            } => Self::build_class_table(*mask, *ascii_only, *takes_cr),
         }
     }
 
@@ -306,8 +327,11 @@ impl AsciiChain {
         match atom {
             ChainAtom::Literal(lit) => Self::build_byte_table(*lit.last().expect("non-empty")),
             ChainAtom::ClassRep {
-                mask, ascii_only, ..
-            } => Self::build_class_table(*mask, *ascii_only),
+                mask,
+                ascii_only,
+                takes_cr,
+                ..
+            } => Self::build_class_table(*mask, *ascii_only, *takes_cr),
         }
     }
 
@@ -346,7 +370,7 @@ impl AsciiChain {
         // SAFETY: `min_other_len >= 1` and `pos + min_other_len <= len`, so `pos < len`.
         let adj = self.adj_table[unsafe { *bytes.get_unchecked(pos) } as usize];
         if adj != 1 {
-            return if adj == 2 {
+            return if adj == 2 && !Self::cr_ends_line(bytes, pos) {
                 ChainMatch::NonAscii
             } else {
                 ChainMatch::NoMatch
@@ -417,6 +441,9 @@ impl AsciiChain {
                     if code == 1 {
                         pos += 1;
                     } else if code == 2 {
+                        if Self::cr_ends_line(bytes, pos) {
+                            break;
+                        }
                         return ChainMatch::NonAscii;
                     } else {
                         break;
@@ -452,6 +479,9 @@ impl AsciiChain {
                     if code == 1 {
                         pos += 1;
                     } else if code == 2 {
+                        if Self::cr_ends_line(bytes, pos) {
+                            break;
+                        }
                         return ChainMatch::NonAscii;
                     } else {
                         break;
@@ -515,6 +545,9 @@ impl AsciiChain {
                         if code == 1 {
                             pos += 1;
                         } else if code == 2 {
+                            if Self::cr_ends_line(bytes, pos) {
+                                break;
+                            }
                             return ChainMatch::NonAscii;
                         } else {
                             break;
@@ -548,6 +581,9 @@ impl AsciiChain {
                         if code == 1 {
                             pos += 1;
                         } else if code == 2 {
+                            if Self::cr_ends_line(bytes, pos) {
+                                break;
+                            }
                             return ChainMatch::NonAscii;
                         } else {
                             break;
@@ -1221,8 +1257,8 @@ const MAX_CLASS_EXPANSION: usize = 32;
 
 /// If `hir` must match at least one character drawn from a small character
 /// class (at most [`MAX_CLASS_EXPANSION`] distinct case-folded characters),
-/// return those folded characters. In line mode (`!multiline`), `\n` and `\r`
-/// cannot appear in a line and are omitted.
+/// return those folded characters. In line mode (`!multiline`), `\n` cannot
+/// appear in a line and is omitted; a `\r` can, when no `\n` follows it.
 fn small_class_folded_chars(hir: &Hir, multiline: bool) -> Option<Vec<char>> {
     use crate::search::fold::fold_char;
     use regex_syntax::hir::Class;
@@ -1241,7 +1277,7 @@ fn small_class_folded_chars(hir: &Hir, multiline: bool) -> Option<Vec<char>> {
                             return None;
                         }
                         for c in r.start()..=r.end() {
-                            if !multiline && (c == '\n' || c == '\r') {
+                            if !multiline && c == '\n' {
                                 continue;
                             }
                             chars.push(fold_char(c));
@@ -1260,7 +1296,7 @@ fn small_class_folded_chars(hir: &Hir, multiline: bool) -> Option<Vec<char>> {
                         }
                         for byte in r.start()..=r.end() {
                             let c = byte as char;
-                            if !multiline && (c == '\n' || c == '\r') {
+                            if !multiline && c == '\n' {
                                 continue;
                             }
                             chars.push(fold_char(c));
@@ -1538,11 +1574,14 @@ fn exact_unicode_ascii_ci_letter(class: &regex_syntax::hir::Class) -> Option<u8>
 /// Build a 128-bit ASCII byte membership mask from a character class, excluding
 /// `\n` and `\r` (line-mode semantics). Also returns `ascii_only` (`true` when
 /// the class cannot match any code point `>= 0x80`). Returns `None` if no ASCII
-/// byte matches.
-fn class_ascii_mask_line_mode(class: &regex_syntax::hir::Class) -> Option<([u64; 2], bool)> {
+/// byte matches. The third value says whether the class accepts `\r`; then
+/// `ascii_only` is false, since a `\r` inside a line needs the full regex.
+fn class_ascii_mask_line_mode(class: &regex_syntax::hir::Class) -> Option<([u64; 2], bool, bool)> {
     use regex_syntax::hir::Class;
     let mut mask = [0u64; 2];
+    let mut takes_cr = false;
     let mut set = |b: u8| {
+        takes_cr |= b == b'\r';
         if b < 128 && b != b'\n' && b != b'\r' {
             mask[(b >> 6) as usize] |= 1u64 << (b & 63);
         }
@@ -1577,7 +1616,7 @@ fn class_ascii_mask_line_mode(class: &regex_syntax::hir::Class) -> Option<([u64;
     if mask == [0, 0] {
         None
     } else {
-        Some((mask, ascii_only))
+        Some((mask, ascii_only && !takes_cr, takes_cr))
     }
 }
 
@@ -1645,12 +1684,13 @@ fn try_compile_ascii_chain(hir: &Hir) -> Option<FastRegexPath> {
                 Some(())
             }
             HirKind::Class(class) => {
-                let (mask, ascii_only) = class_ascii_mask_line_mode(class)?;
+                let (mask, ascii_only, takes_cr) = class_ascii_mask_line_mode(class)?;
                 atoms.push(ChainAtom::ClassRep {
                     mask,
                     min: 1,
                     max: Some(1),
                     ascii_only,
+                    takes_cr,
                 });
                 Some(())
             }
@@ -1658,7 +1698,7 @@ fn try_compile_ascii_chain(hir: &Hir) -> Option<FastRegexPath> {
                 if !rep.greedy || rep.min == 0 {
                     return None;
                 }
-                let (mask, ascii_only) = match rep.sub.kind() {
+                let (mask, ascii_only, takes_cr) = match rep.sub.kind() {
                     HirKind::Class(class) => class_ascii_mask_line_mode(class)?,
                     HirKind::Literal(lit)
                         if lit.0.len() == 1
@@ -1669,7 +1709,7 @@ fn try_compile_ascii_chain(hir: &Hir) -> Option<FastRegexPath> {
                         let b = lit.0[0];
                         let mut m = [0u64; 2];
                         m[(b >> 6) as usize] |= 1u64 << (b & 63);
-                        (m, true)
+                        (m, true, false)
                     }
                     _ => return None,
                 };
@@ -1678,6 +1718,7 @@ fn try_compile_ascii_chain(hir: &Hir) -> Option<FastRegexPath> {
                     min: rep.min as usize,
                     max: rep.max.map(|m| m as usize),
                     ascii_only,
+                    takes_cr,
                 });
                 Some(())
             }

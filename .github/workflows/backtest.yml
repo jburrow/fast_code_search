@@ -20,6 +20,7 @@ on:
       - "src/**"
       - "examples/rg_backtest.rs"
       - "tests/search_properties.rs"
+      - "tests/search_shapes.rs"
       - "tests/discovery_oracle.rs"
       - "benches/rg_backtest.toml"
       - "benches/backtest_seeds.txt"
@@ -232,6 +233,16 @@ jobs:
         env:
           FCS_REQUIRE_RG: "1"
           PROPTEST_CASES: "2000"
+          PROPTEST_RNG_SEED: ${{ github.event.inputs.seed || (github.event_name == 'pull_request' && '1' || github.run_id) }}
+
+      # The same comparison on files long enough for the SIMD scanners and
+      # the compiled regex shapes, in five encodings and mixed line endings,
+      # on an index built, edited in place and loaded.
+      - name: Fast search paths against ripgrep
+        run: cargo test --release --test search_shapes
+        env:
+          FCS_REQUIRE_RG: "1"
+          PROPTEST_CASES: "1000"
           PROPTEST_RNG_SEED: ${{ github.event.inputs.seed || (github.event_name == 'pull_request' && '1' || github.run_id) }}
 
       - name: Report

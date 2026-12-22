@@ -5897,3 +5897,288 @@ fn import_tables_stay_bounded_under_edits() {
     let ids: usize = engine.spec_keys.values().map(|s| s.len()).sum();
     assert!(ids < 20, "key map holds {ids} ids");
 }
+
+/// A file is searched on its raw bytes first and decoded only when those
+/// ask for it. The bytes of `é` in UTF-8 are not in a windows-1252 file, so
+/// a regex literal that has one found nothing there and never decoded it.
+/// The index is loaded again, because a file's encoding is not known then.
+#[test]
+fn regex_literal_with_an_accent_is_found_in_a_windows_1252_file() {
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("menu.txt");
+    fs::write(
+        &path,
+        b"le menu du jour\nun caf\xE9 cr\xE8me, s'il vous pla\xEEt\n",
+    )
+    .unwrap();
+    let mut engine = SearchEngine::new();
+    engine.index_file(&path).unwrap();
+    engine.finalize();
+    for pattern in ["café", "é c", "caf(é) cr", "(?i)CAFÉ", r"caf\w \w+"] {
+        let hits = engine.search_regex(pattern, "", "", 10).unwrap();
+        assert_eq!(hits.len(), 1, "{pattern}");
+        assert_eq!(hits[0].line_number, 2, "{pattern}");
+    }
+}
+
+/// A `\r` that ends no line is a character like any other: the trigram
+/// filter and the compiled chains leave it out of `\s` and `[^x]`, and must
+/// send such a file to the full regex. One before `\n` stays part of the
+/// line ending.
+#[test]
+fn regex_classes_match_a_carriage_return_inside_a_line() {
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("old.txt");
+    let filler = "z".repeat(100);
+    fs::write(&path, format!("{filler}\nfn\rmain(\r\nfn\r\nxy\r\n")).unwrap();
+    let mut engine = SearchEngine::new();
+    engine.index_file(&path).unwrap();
+    engine.finalize();
+    for pattern in [
+        r"fn\s+\w+\(",
+        r"fn\smain",
+        r"fn\s+?m",
+        r"fn[^x]main",
+        r"[^x]main\(",
+        r"[a-z]+\s[a-z]+\(",
+    ] {
+        let hits = engine.search_regex(pattern, "", "", 10).unwrap();
+        let lines: Vec<usize> = hits.iter().map(|h| h.line_number).collect();
+        assert_eq!(lines, [2], "{pattern}");
+    }
+}
+
+/// Symbol search against a plain walk over every symbol, for substrings of
+/// real names with and without match case and whole word. There are more
+/// files than one batch, so the pruned walk, the name dictionary and the
+/// name bitset (built after 64 files) all run; tests with a few files reach
+/// none of them.
+#[test]
+fn symbol_search_finds_what_a_walk_over_every_symbol_finds() {
+    let temp = TempDir::new().unwrap();
+    let words = [
+        "spawn",
+        "Spawn",
+        "SPAWN",
+        "task",
+        "Task",
+        "ſpawn",
+        "\u{212A}ind",
+        "kind",
+        "Error",
+        "io",
+        "café",
+        "CAFÉ",
+        "x",
+        "get",
+        "Get",
+    ];
+    let mut state = 0x2545_F491_4F6C_DD1Du64;
+    let mut next = |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    for non_ascii in [false, true] {
+        let dir = temp.path().join(non_ascii.to_string());
+        fs::create_dir(&dir).unwrap();
+        let mut engine = SearchEngine::new();
+        for f in 0..400 {
+            let mut text = String::new();
+            for _ in 0..next(8) {
+                let name: Vec<&str> = (0..1 + next(3))
+                    .map(|_| words[next(words.len())])
+                    .filter(|w| non_ascii || w.is_ascii())
+                    .collect();
+                text.push_str(&format!("def {}():\n    pass\n", name.join("_")));
+            }
+            let path = dir.join(format!("m{f}.py"));
+            fs::write(&path, text.replace("def ():", "def y():")).unwrap();
+            engine.index_file(&path).unwrap();
+        }
+        engine.finalize();
+        for query in [
+            "spawn",
+            "Spawn",
+            "ſpawn",
+            "task",
+            "k",
+            "\u{212A}ind",
+            "Error_io",
+            "wn_t",
+            "café",
+            "CAFÉ",
+            "get",
+            "x",
+            "_",
+            "nothing",
+        ] {
+            for (case, word) in [(false, false), (true, false), (false, true), (true, true)] {
+                let folded = fold_str(query).into_owned();
+                let mut want = std::collections::BTreeSet::new();
+                for id in 0..400u32 {
+                    let syms = engine.symbol_cache.of(id);
+                    for s in syms.packed() {
+                        if s.kind() == SymbolType::FileName.index() {
+                            continue;
+                        }
+                        let name = syms.name(s.name);
+                        let ok = match (case, word) {
+                            (true, true) => name == query,
+                            (true, false) => name.contains(query),
+                            (false, true) => fold_str(name) == folded.as_str(),
+                            (false, false) => fold_str(name).contains(folded.as_str()),
+                        };
+                        if ok {
+                            want.insert((id, s.line as usize + 1));
+                        }
+                    }
+                }
+                let parsed = ParsedQuery {
+                    text: query.to_string(),
+                    options: SearchOptions {
+                        case_sensitive: case,
+                        whole_word: word,
+                    },
+                    ..Default::default()
+                };
+                let (hits, _) = engine
+                    .search_symbols_parsed(&parsed, "", "", SearchLimits::new(100_000))
+                    .unwrap();
+                let got: std::collections::BTreeSet<_> = hits
+                    .iter()
+                    .filter(|h| h.line_number > 0)
+                    .map(|h| (h.file_id, h.line_number))
+                    .collect();
+                assert_eq!(got, want, "{query:?} case={case} word={word}");
+            }
+        }
+    }
+}
+
+/// Shortcuts that skip a line or a file because its score cannot reach the
+/// page (the floor of a full per-file list, the upper bound of an unopened
+/// file in symbol search) must not change what is shown: the hits kept
+/// under a cap are the first ones of the uncapped ranking.
+#[test]
+fn capped_searches_keep_the_best_hits_of_the_full_ranking() {
+    let temp = TempDir::new().unwrap();
+    let mut state = 0x9E37_79B9_7F4A_7C15u64;
+    let mut next = |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    let lines = [
+        "pub fn spawn() {}",
+        "fn spawn() {}",
+        "    pub fn spawn_blocking(task: Task) {}",
+        "fn respawn() {}",
+        "const SPAWN: u8 = 1;",
+        "pub struct Spawn;",
+        "impl Spawn {}",
+        "// spawn a task, then spawn another",
+        "    let x = spawn(Task::new());",
+        "    respawner.Spawn(1);",
+        "spawn();",
+        "// café spawn",
+        "mod other;",
+        "",
+    ];
+    let mut engine = SearchEngine::new();
+    for f in 0..200 {
+        let dir = ["src", "tests", "lib/deep", "tools"][next(4)];
+        let dir = temp.path().join(dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut text = String::new();
+        for _ in 0..next(40) {
+            text.push_str(lines[next(lines.len())]);
+            text.push_str(&" ".repeat(if next(4) == 0 { next(300) } else { 0 }));
+            text.push('\n');
+        }
+        let path = dir.join(format!("m{f}.rs"));
+        fs::write(&path, text).unwrap();
+        engine.index_file(&path).unwrap();
+    }
+    engine.finalize();
+
+    type Hit = (u32, usize, u64, usize, usize);
+    let key = |hits: Vec<SearchMatch>| -> Vec<Hit> {
+        hits.iter()
+            .map(|h| {
+                (
+                    h.file_id,
+                    h.line_number,
+                    h.score.to_bits(),
+                    h.match_start,
+                    h.match_end,
+                )
+            })
+            .collect()
+    };
+    let all = || SearchLimits::new(100_000);
+
+    // Symbols: a page read with the upper-bound walk (`search_symbols`)
+    // against the ranking that opens every file.
+    for query in ["spawn", "Spawn", "SPAWN", "respawn", "sp", "p", "pub"] {
+        let (full, _) = engine
+            .search_symbols_with_limits(query, "", "", all())
+            .unwrap();
+        let full = key(full);
+        for n in [1, 5, 30, 200] {
+            let page = key(engine.search_symbols(query, "", "", n).unwrap());
+            assert_eq!(page, full[..full.len().min(n)], "symbols {query:?} top {n}");
+        }
+    }
+
+    // Text and regex: each file's `cap` hits are its first ones without a cap.
+    let run = |query: &str, regex: bool, limits: SearchLimits| {
+        let (hits, _) = if regex {
+            engine.search_regex_with_limits(query, "", "", limits, RankMode::Full)
+        } else {
+            engine.search_parsed(
+                &crate::search::parse_query(query),
+                "",
+                "",
+                limits,
+                RankMode::Full,
+            )
+        }
+        .unwrap();
+        key(hits)
+    };
+    for (query, regex) in [
+        ("spawn", false),
+        ("Spawn", false),
+        ("spawn case:yes", false),
+        ("spawn word:yes", false),
+        ("café", false),
+        ("spawn", true),
+        ("(?i)spawn", true),
+        (r"fn\s+\w+\(", true),
+        (r"[a-z]+_[a-z]+\(", true),
+        (r"^\s*pub", true),
+        (r"\bspawn\b", true),
+    ] {
+        let mut full: std::collections::BTreeMap<u32, Vec<Hit>> = Default::default();
+        for hit in run(query, regex, all()) {
+            full.entry(hit.0).or_default().push(hit);
+        }
+        assert!(!full.is_empty(), "{query}");
+        for cap in [1, 2, 5] {
+            let mut capped: std::collections::BTreeMap<u32, Vec<Hit>> = Default::default();
+            for hit in run(query, regex, all().with_per_doc_cap(cap)) {
+                capped.entry(hit.0).or_default().push(hit);
+            }
+            for (file, hits) in &full {
+                assert_eq!(
+                    capped.get(file).map(Vec::as_slice),
+                    Some(&hits[..hits.len().min(cap)]),
+                    "{query:?} regex={regex} cap {cap}, file {file}"
+                );
+            }
+        }
+    }
+}
