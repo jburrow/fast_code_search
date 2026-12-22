@@ -126,7 +126,7 @@ jobs:
             # One plumbing check per group: the other shards would
             # repeat the first.
             case "${{ matrix.group }} ${{ matrix.shard }}" in
-              "text 3/6") ;; # TEMPORARY: the shard whose runner died
+              regex*|text*) ;; # TEMPORARY: the whole file, to record the lists
               *" "|*" 0/"*) extra="--shard 0/20" ;;
               *) mkdir -p mutants.out && echo '{}' > mutants.out/outcomes.json && exit 0 ;;
             esac
