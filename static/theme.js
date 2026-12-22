@@ -11,8 +11,8 @@
 // wrong colours. The colours themselves are the token blocks in app.css.
 //
 // The person's choice is kept in this browser (localStorage). With no choice
-// saved, the page follows the server's `default_theme`. The first visit shows
-// a picker unless the server sets `theme_picker = false`; dismissing it keeps
+// saved, the page follows the server's `default_theme`. The first visit that
+// does not open a search or a file (a shared link) shows a picker unless the server sets `theme_picker = false`; dismissing it keeps
 // the server default and the picker is not shown again.
 (function () {
     'use strict';
@@ -204,7 +204,10 @@
 
     window.fcsTheme = { themes: THEMES, current, choose, openMenu, openPicker };
 
-    if (config.theme_picker !== false && !read(ASKED_KEY) && !saved()) {
+    // A link to a search, a file or a graph is about what it shows: the
+    // question waits for a visit that has nothing else to show.
+    const plainVisit = !location.search && !location.hash;
+    if (plainVisit && config.theme_picker !== false && !read(ASKED_KEY) && !saved()) {
         if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', openPicker);
         else openPicker();
     }

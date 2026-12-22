@@ -64,6 +64,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Web UI: the browser's Back button closes the file viewer and keeps the
+  search, with its results and scroll position as they were. It used to
+  clear the search and leave the file open on top of an empty page.
+- Web UI: the count above the results says "50 of 3,902 results · 7 paths
+  match". "7 files · 50 of 3,902 results" read as results in 7 files, when
+  it meant 7 files whose path matches.
+- Web UI: a search that finds nothing says why when a filter did not
+  apply (`lang:nosuch` is not a language name; `path:`, `ext:` and similar
+  are not filters here) and offers the working form. For two or three words
+  it says they are one phrase, and offers a search for them in any order
+  on one line when that finds something.
+- Web UI: a link to a search or a file no longer opens behind the
+  first-visit theme question, which waits for a plain visit.
+- Web UI: the browser tab is named after the query or the open file.
 - **A regex with an accented or other non-ASCII letter finds its matches in
   windows-1252 and other non-UTF-8 files again.** `café` as a regex found
   nothing in such a file, although text search and `(?i)café` did. Broken
