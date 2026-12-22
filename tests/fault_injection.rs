@@ -710,8 +710,10 @@ fn a_save_that_fails_at_any_step_leaves_a_whole_index() {
             let what = format!("checkpoint {checkpoint}, direct {direct_run:?}, times {times:?}");
             let rig = Rig::new(&files, false).saving(0);
             rig.build();
-            // Start from the saved index, so the save copies mapped posting
-            // lists as well as writing changed ones.
+            // On Unix the engine now reads its lists from the file it saved,
+            // so the next save copies mapped ones and writes changed ones. On
+            // Windows it keeps them in memory: an index that is mapped cannot
+            // be replaced there.
             rig.build();
             rig.write("f0.py", "x0 = 'common changedword'\n");
             watch_loop::apply_burst(
@@ -761,8 +763,11 @@ fn a_save_that_fails_at_any_step_leaves_a_whole_index() {
                     old = std::fs::read(rig.index_path()).unwrap();
                 }
             }
-            // Create, lock, header, body, sync, rename at the least.
-            assert!(failed >= 8, "{what}: only {failed} steps failed");
+            // Windows: create, lock, header, body, the header again (seek
+            // and write), sync; and the rename, unless it is tried again.
+            // Elsewhere many body writes, map and unlock as well (22 or 23).
+            let least = if cfg!(windows) { 7 } else { 20 };
+            assert!(failed >= least, "{what}: only {failed} steps failed");
         }
     }
     faults::set_limit(Limit::SaveStage, None);
