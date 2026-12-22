@@ -64,6 +64,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`fcs check` no longer stops on some code with UTF-16 files.** A query it
+  made up from such a file could contain a NUL byte, and the check ended with
+  "running rg (is ripgrep installed?)".
 - Web UI: the browser's Back button closes the file viewer and keeps the
   search, with its results and scroll position as they were. It used to
   clear the search and leave the file open on top of an empty page.
