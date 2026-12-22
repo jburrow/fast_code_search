@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-5fc37cff.js";
+            window.path_to_searchindex_js = "../searchindex-6848ccb7.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-a766537b.js"></script>
@@ -243,6 +243,16 @@ bytes instead of under “Other measurements” in milliseconds.</li>
 </ul>
 <h3 id="fixed"><a class="header" href="#fixed">Fixed</a></h3>
 <ul>
+<li><strong>A regex with an accented or other non-ASCII letter finds its matches in
+windows-1252 and other non-UTF-8 files again.</strong> <code>café</code> as a regex found
+nothing in such a file, although text search and <code>(?i)café</code> did. Broken
+since 0.25.0.</li>
+<li><strong>Regexes find matches around a carriage return inside a line.</strong> <code>\s</code> and
+classes like <code>[^(]</code> match a stray <code>\r</code> (one that does not end a line) in
+every regex; the fast paths skipped it, so <code>fn\s+main</code> could miss a
+file that holds one. <code>\r\n</code> line endings are not affected.</li>
+<li><strong>Whole-word symbol search ignores case for a query typed with the long
+<code>ſ</code> or the Kelvin sign</strong>, as every other search already did.</li>
 <li><strong><code>deps:</code> and <code>rdeps:</code> no longer depend on the order the watcher indexed
 a Rust crate’s files in.</strong> A crate’s tests and binaries import it by name
 (<code>use tokio::task</code>), which resolves only once the crate’s <code>Cargo.toml</code>

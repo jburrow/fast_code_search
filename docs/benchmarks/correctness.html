@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-5fc37cff.js";
+            window.path_to_searchindex_js = "../searchindex-6848ccb7.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-a766537b.js"></script>
@@ -305,7 +305,7 @@ files, optional groups and <code>{0}</code> repeats, character classes, flags
 changed mid-pattern, word boundaries next to punctuation, and matches that
 start on a newline.</li>
 </ul>
-<p>The query set, <code>benches/rg_backtest.toml</code>, has 153 queries. Each one says
+<p>The query set, <code>benches/rg_backtest.toml</code>, has 154 queries. Each one says
 what it exercises (<code>why</code>). They cover literals, short terms, quotes, case
 and whole-word options, Unicode, path and language filters, phrases,
 leading dashes and regex.</p>
@@ -355,7 +355,8 @@ file if the corpora do not already contain the case. Then it stays fixed.</li>
 ripgrep on purpose, mark the query <code>known = "…"</code> with the reason, and
 list it under “Known differences” in <a href="../reference/matching.html">Matching compared with grep and
 ripgrep</a>. The backtest still reports it and
-says when it stops differing, so a stale <code>known</code> is noticed.</li>
+fails when it stops differing, so a stale <code>known</code>, or matches fcs has
+stopped finding, is noticed.</li>
 <li><strong>The oracle stays independent.</strong> Never derive rg flags or globs from fcs
 code. Write them out in the query: the backtest refuses a query with
 operators that has no <code>rg_text</code>.</li>
