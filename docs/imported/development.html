@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-6848ccb7.js";
+            window.path_to_searchindex_js = "../searchindex-01517ec2.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-a766537b.js"></script>
@@ -565,7 +565,7 @@ ms_print massif.out.&lt;pid&gt;
 so they measure fixed overhead well and large-corpus behaviour poorly
 (roadmap 6.5). CI no longer runs them: on every push to <code>main</code> the Benchmarks
 workflow counts instructions per operation instead (<code>scripts/bench/icount.sh</code>,
-needs valgrind) and fails on 3% more than the last passing push. If a change
+needs valgrind) and fails on 3% more than the last passing push, or 4% more than the lowest passing count. If a change
 adds instructions on purpose, say so in the squash commit message with a line
 <code>Accept-instructions: &lt;operation&gt;, ...</code> (or <code>all</code>); see the book’s
 benchmark methodology page.</p>

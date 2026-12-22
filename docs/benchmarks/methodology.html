@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-6848ccb7.js";
+            window.path_to_searchindex_js = "../searchindex-01517ec2.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-a766537b.js"></script>
@@ -224,6 +224,11 @@ the squash commit message of the change that adds it:</p>
 </code></pre>
 <p>(<code>all</code> accepts every operation.) The workflow passes those names to
 <code>icount.sh --accept</code>, the run passes, and its counts become the new base.</p>
+<p>A rise under 3% passes and becomes the base for the next push, so small
+rises can add up. Each operation is therefore also held to the lowest count
+it has had in a passing run (<code>icount_lowest.json</code>, published beside the
+others): more than 4% above it fails, 12% for the two noisy symbol searches
+below. An accepted rise that size becomes the new lowest.</p>
 <p>What counts do not see: cache misses, memory bandwidth, I/O, lock waits and
 how well work spreads over cores. A change that makes code faster by doing
 the same work in parallel (B2 did) shows no gain here, and one that makes it
