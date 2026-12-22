@@ -2925,6 +2925,9 @@ pub(super) fn calculate_score_regex_inline(
 }
 
 #[cfg(test)]
+mod parity;
+
+#[cfg(test)]
 mod fast_scan_tests {
     use super::*;
 
