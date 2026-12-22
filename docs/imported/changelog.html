@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-01517ec2.js";
+            window.path_to_searchindex_js = "../searchindex-76684207.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-a766537b.js"></script>
@@ -243,6 +243,20 @@ bytes instead of under “Other measurements” in milliseconds.</li>
 </ul>
 <h3 id="fixed"><a class="header" href="#fixed">Fixed</a></h3>
 <ul>
+<li>Web UI: the browser’s Back button closes the file viewer and keeps the
+search, with its results and scroll position as they were. It used to
+clear the search and leave the file open on top of an empty page.</li>
+<li>Web UI: the count above the results says “50 of 3,902 results · 7 paths
+match”. “7 files · 50 of 3,902 results” read as results in 7 files, when
+it meant 7 files whose path matches.</li>
+<li>Web UI: a search that finds nothing says why when a filter did not
+apply (<code>lang:nosuch</code> is not a language name; <code>path:</code>, <code>ext:</code> and similar
+are not filters here) and offers the working form. For two or three words
+it says they are one phrase, and offers a search for them in any order
+on one line when that finds something.</li>
+<li>Web UI: a link to a search or a file no longer opens behind the
+first-visit theme question, which waits for a plain visit.</li>
+<li>Web UI: the browser tab is named after the query or the open file.</li>
 <li><strong>A regex with an accented or other non-ASCII letter finds its matches in
 windows-1252 and other non-UTF-8 files again.</strong> <code>café</code> as a regex found
 nothing in such a file, although text search and <code>(?i)café</code> did. Broken

@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-01517ec2.js";
+            window.path_to_searchindex_js = "../searchindex-76684207.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-a766537b.js"></script>
@@ -289,7 +289,9 @@ failed there. Locally, with a nightly compiler:</p>
   cargo +nightly test --target x86_64-unknown-linux-gnu --lib --test regex_shortcuts
 </code></pre>
 <h2 id="the-web-page"><a class="header" href="#the-web-page">The web page</a></h2>
-<p>The contract walk’s browser leg runs <code>scripts/e2e/web_walk.cjs</code> with
+<p>The contract walk’s browser leg runs <code>scripts/e2e/web_walk.cjs</code> (and
+<code>viewer_history.cjs</code>: Back, Forward and Escape around the file viewer, and
+shared links) with
 Playwright. Locally:</p>
 <pre><code class="language-text">npm install --no-save --prefix /tmp/pw playwright@1.65.1
 /tmp/pw/node_modules/.bin/playwright install chromium
