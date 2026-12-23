@@ -78,6 +78,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Searches no longer freeze just after a server restarts from its saved
+  index.** At the end of startup the server rebuilds the list of symbol
+  names that symbol search filters by. It should do so while searches go
+  on, but a server that had loaded a saved index forgot that setting:
+  every search waited for the rebuild (about 0.75 s at 200,000 files,
+  even when no file had changed), and again each time enough files
+  changed later. Searches now go on during the rebuild, and a restart
+  that finds no changed files skips it.
 - **`fcs check` no longer stops on some code with UTF-16 files.** A query it
   made up from such a file could contain a NUL byte, and the check ended with
   "running rg (is ripgrep installed?)".

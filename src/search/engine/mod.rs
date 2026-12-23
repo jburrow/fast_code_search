@@ -2060,7 +2060,8 @@ impl SearchEngine {
 
     /// Take over the index `loaded` holds (files, postings, symbols, graph,
     /// freshness times), keeping this engine's live state: whether it is
-    /// building or watching, and the watcher's backlog counters. Loading a
+    /// building or watching, the watcher's backlog counters, and whether
+    /// the symbol name dictionary is rebuilt off the write lock. Loading a
     /// saved index takes seconds on a large tree; loading it into a side
     /// engine and adopting it under one short write lock keeps searches
     /// answered meanwhile (they see the index being built, and say so).
@@ -2068,6 +2069,7 @@ impl SearchEngine {
         loaded.building = self.building;
         loaded.watching = self.watching;
         loaded.watch_backlog = std::mem::take(&mut self.watch_backlog);
+        loaded.defer_symbol_names = self.defer_symbol_names;
         *self = loaded;
     }
 
@@ -3366,7 +3368,10 @@ impl SearchEngine {
 
         if self.defer_symbol_names {
             self.trigram_index.finalize();
-            self.symbol_names_due = true;
+            // A restart that found nothing changed keeps the saved one.
+            if !self.symbol_names.is_current() {
+                self.symbol_names_due = true;
+            }
         } else {
             let trigram_index = &mut self.trigram_index;
             let symbol_cache = &self.symbol_cache;

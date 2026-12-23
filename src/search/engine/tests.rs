@@ -5546,6 +5546,57 @@ fn test_symbol_names_rebuilt_off_the_write_lock() {
     assert!(!engine.finish_symbol_names_rebuild(Some(built)));
 }
 
+/// A server that loaded a saved index still rebuilds the dictionary off the
+/// write lock. The loaded engine used to bring its own setting (off), so
+/// every search waited for the rebuild at the end of each restart, and at
+/// each rebuild while watching after it.
+#[test]
+fn test_adopting_a_loaded_index_keeps_symbol_names_off_the_write_lock() {
+    let temp_dir = TempDir::new().unwrap();
+    let a = temp_dir.path().join("a.rs");
+    fs::write(&a, "pub fn alphabet() {}\n").unwrap();
+    age_files(temp_dir.path());
+    let index = temp_dir.path().join("index.bin");
+    let config = crate::config::IndexerConfig {
+        paths: vec![temp_dir.path().to_string_lossy().into_owned()],
+        ..Default::default()
+    };
+    let mut built = SearchEngine::new();
+    built.add_root_path(temp_dir.path());
+    built.index_file(&a).unwrap();
+    built.finalize();
+    built.save_index(&index, &config).unwrap();
+
+    let mut engine = SearchEngine::new();
+    engine.add_root_path(temp_dir.path());
+    engine.set_defer_symbol_names(true);
+    let mut loaded = engine.empty_with_settings();
+    loaded
+        .load_index_with_progress(&index, &config, |_, _, _, _| {})
+        .unwrap();
+    engine.adopt_index(loaded);
+    let found = |e: &SearchEngine| e.search_symbols("alpha", "", "", 50).unwrap().len();
+    assert_eq!(found(&engine), 1);
+    engine.finalize();
+    assert!(
+        !engine.symbol_names_due(),
+        "nothing changed: the saved dictionary is kept"
+    );
+    let b = temp_dir.path().join("b.rs");
+    fs::write(&b, "pub fn alphanumeric() {}\n").unwrap();
+    engine.index_file(&b).unwrap();
+    engine.finalize();
+    assert!(
+        engine.symbol_names_due(),
+        "finalize rebuilt the dictionary under the write lock"
+    );
+    let lock = std::sync::RwLock::new(engine);
+    assert!(SearchEngine::rebuild_symbol_names_if_due(&lock));
+    let engine = lock.into_inner().unwrap();
+    assert_eq!(found(&engine), 2);
+    assert!(engine.symbol_names.is_current());
+}
+
 // ------------------------------------------------------------ branch layout
 
 /// main/ is the base; branches/ holds one folder per branch with only the
