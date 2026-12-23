@@ -174,6 +174,15 @@ pub fn run(mut watcher: FileWatcher, cfg: WatchLoopConfig) {
             Some(first) => gather_burst(&watcher, first, cfg.batch_window, &applying, &mut seen),
             None => Vec::new(),
         };
+        if cfg!(feature = "failpoints") {
+            let before = changes.len();
+            changes.retain(|c| {
+                !change_paths(c)
+                    .iter()
+                    .any(|p| crate::faults::fires("watch.lose", p))
+            });
+            applied(&applying, before - changes.len());
+        }
         // Events were lost: reconcile the watched roots with the disk.
         let rescan: Vec<FileChange> = watcher
             .take_rescan()
@@ -241,15 +250,6 @@ pub fn run(mut watcher: FileWatcher, cfg: WatchLoopConfig) {
                 Vec::new()
             }
         };
-        if cfg!(feature = "failpoints") {
-            let before = changes.len();
-            changes.retain(|c| {
-                !change_paths(c)
-                    .iter()
-                    .any(|p| crate::faults::fires("watch.lose", p))
-            });
-            applied(&applying, before - changes.len());
-        }
         check_racy_files(&cfg.engine);
         if changes.is_empty() && retrying.is_empty() {
             continue;
