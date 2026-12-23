@@ -1,7 +1,7 @@
 //! Diagnostics and self-test module for Fast Code Search
 //!
 //! Provides health checks, self-tests, and rich diagnostics information
-//! for both keyword and semantic search servers.
+//! for the search server.
 
 pub mod capture;
 
@@ -350,77 +350,6 @@ impl TestSummary {
 /// Format bytes as human-readable string.
 /// Re-exported from `crate::utils::format_bytes` to avoid duplication.
 pub use crate::utils::format_bytes;
-
-// ============================================================================
-// Semantic Search Diagnostics
-// ============================================================================
-
-/// Diagnostics response for semantic search server
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SemanticDiagnosticsResponse {
-    /// Overall health status
-    pub status: HealthStatus,
-    /// Server version
-    pub version: String,
-    /// Server uptime in seconds
-    pub uptime_secs: u64,
-    /// Human-readable uptime
-    pub uptime_human: String,
-    /// Timestamp when diagnostics were generated
-    pub generated_at: String,
-    /// Configuration summary
-    pub config: ConfigSummary,
-    /// Semantic index statistics
-    pub index: SemanticIndexDiagnostics,
-    /// Embedding model information
-    pub model: ModelDiagnostics,
-    /// Self-test results
-    pub self_tests: Vec<TestResult>,
-    /// Overall test summary
-    pub test_summary: TestSummary,
-}
-
-/// Semantic index diagnostics
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SemanticIndexDiagnostics {
-    /// Number of indexed files
-    pub num_files: usize,
-    /// Number of code chunks
-    pub num_chunks: usize,
-    /// Embedding dimension
-    pub embedding_dim: usize,
-    /// Query cache size
-    pub cache_size: usize,
-    /// Cache hit rate (if available)
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cache_hit_rate: Option<f64>,
-    /// Breakdown by chunk type
-    pub chunks_by_type: ChunkTypeBreakdown,
-    /// Sample of indexed file paths (for verification)
-    pub sample_files: Vec<String>,
-}
-
-/// Breakdown of chunks by type
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct ChunkTypeBreakdown {
-    pub functions: usize,
-    pub classes: usize,
-    pub modules: usize,
-    pub fixed: usize,
-}
-
-/// Embedding model diagnostics
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ModelDiagnostics {
-    /// Model name/type
-    pub name: String,
-    /// Whether the model is loaded and functional
-    pub loaded: bool,
-    /// Embedding dimension
-    pub embedding_dim: usize,
-    /// Model type (ONNX, TF-IDF, etc.)
-    pub model_type: String,
-}
 
 /// Get current timestamp as ISO 8601 string
 pub fn get_timestamp() -> String {

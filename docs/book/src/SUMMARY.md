@@ -67,5 +67,4 @@
 - [Code of conduct](imported/code-of-conduct.md)
 - [Prior art](imported/prior-art.md)
 - [Glossary](imported/glossary.md)
-- [Semantic search (experimental)](imported/semantic.md)
 - [Engineering notes](project/engineering-notes.md)

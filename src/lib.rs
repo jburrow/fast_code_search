@@ -9,12 +9,6 @@ pub mod impact;
 pub mod index;
 pub mod index_lock;
 pub mod search;
-#[cfg(feature = "semantic")]
-pub mod semantic;
-#[cfg(feature = "semantic")]
-pub mod semantic_server;
-#[cfg(feature = "semantic")]
-pub mod semantic_web;
 pub mod server;
 pub mod sim;
 pub mod storage;

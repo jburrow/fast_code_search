@@ -4,8 +4,8 @@
 //! - A `fmt` layer for human-readable console output (always active)
 //! - An OpenTelemetry tracing layer exporting spans via OTLP/gRPC (when enabled)
 //!
-//! Configuration is driven by the `TelemetryConfig` / `SemanticTelemetryConfig`
-//! structs (loaded from TOML), with standard OTel environment variable overrides.
+//! Configuration is driven by the `TelemetryConfig` struct (loaded from
+//! TOML), with standard OTel environment variable overrides.
 
 use anyhow::{Context, Result};
 use opentelemetry::trace::TracerProvider as _;

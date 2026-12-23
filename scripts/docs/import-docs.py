@@ -26,7 +26,6 @@ IMPORTS = {
     "docs/DEVELOPMENT.md": "development.md",
     "docs/design/PRIOR_ART.md": "prior-art.md",
     "docs/GLOSSARY.md": "glossary.md",
-    "docs/semantic/SEMANTIC_SEARCH_README.md": "semantic.md",
     "CHANGELOG.md": "changelog.md",
     "CONTRIBUTING.md": "contributing.md",
     "SECURITY.md": "security.md",

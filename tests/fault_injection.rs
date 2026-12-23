@@ -442,13 +442,13 @@ fn scrub_finds_and_fixes_a_lost_change() {
             )
         }
     });
+    // Left on until the end: an event can take longer to arrive than any
+    // fixed wait (macOS), and one let through would index the file before
+    // the scrub does. The scrub's own queue does not go through this fault.
     rig.arm("watch.lose", "a.py", Action::Panic, None);
     // Not the same second as the build, so the change shows in the mtime.
     std::thread::sleep(Duration::from_millis(1100));
     rig.write("a.py", "x = 'newword'\n");
-    std::thread::sleep(Duration::from_millis(500));
-    assert!(rig.found_in("newword").is_empty(), "the change was lost");
-    rig.disarm("watch.lose", "a.py");
     rig.wait_for("the scrub to index the file again", |r| {
         r.found_in("newword") == ["a.py"]
     });

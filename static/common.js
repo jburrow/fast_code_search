@@ -112,23 +112,6 @@ function toggleElement(elementId, show, display = 'flex') {
 }
 
 /**
- * Set loading state in a container
- * @param {string} containerId - DOM container ID
- * @param {string} message - Loading message
- */
-function showLoading(containerId, message = 'Loading...') {
-    const container = document.getElementById(containerId);
-    if (container) {
-        container.innerHTML = `
-            <div class="loading">
-                <div class="loading-spinner"></div>
-                <p style="margin-top: 0.75rem;">${escapeHtml(message)}</p>
-            </div>
-        `;
-    }
-}
-
-/**
  * Show error state in a container
  * @param {string} containerId - DOM container ID
  * @param {string} message - Error message
@@ -341,11 +324,9 @@ class SearchReadinessManager {
         });
         
         // Show loading message in results if not ready and results is empty.
-        // Keyword results are .result-group, semantic results .result-item;
-        // both pages mark "no results" with .no-results. Matching only
-        // .result-item wiped keyword results on every not-ready transition.
+        // Results are .result-group; "no results" is .no-results.
         if (!this.isReady && resultsContainer && this.lastStatus) {
-            const hasContent = resultsContainer.querySelector('.result-group, .result-item, .no-results');
+            const hasContent = resultsContainer.querySelector('.result-group, .no-results');
             if (!hasContent) {
                 const msg = this.getStatusMessage(this.lastStatus);
                 const pct = this.lastStatus.progress_percent || 0;
@@ -383,35 +364,6 @@ class SearchReadinessManager {
             searchInput.dataset.defaultPlaceholder = searchInput.placeholder;
         }
     }
-}
-
-/**
- * Create a result summary header
- * @param {number} count - Number of results
- * @param {number} latencyMs - Search latency in ms
- * @returns {string} HTML string
- */
-function createResultsSummary(count, latencyMs) {
-    return `
-        <div style="margin-bottom: 0.5rem; color: var(--text-2); text-align: center; font-size: 0.85rem;">
-            Found <strong style="color: var(--accent-ink);">${count}</strong> results 
-            in <strong style="color: var(--info);">${latencyMs}ms</strong>
-        </div>
-    `;
-}
-
-/**
- * Format code with line numbers
- * @param {string} content - Code content
- * @param {number} startLine - Starting line number
- * @returns {string} HTML string with line numbers
- */
-function formatCodeWithLineNumbers(content, startLine = 1) {
-    const lines = content.split('\n');
-    return lines.map((line, i) => {
-        const lineNum = startLine + i;
-        return `<span class="line-number">${lineNum}</span>${escapeHtml(line)}`;
-    }).join('\n');
 }
 
 // ============================================
@@ -543,77 +495,6 @@ class ProgressWebSocket {
     }
 }
 
-// ============================================
-// URL STATE HELPERS (used by semantic.js; keyword.js has its own
-// applyUrlState/writeUrlState with history support)
-// ============================================
-
-/**
- * Load search state from URL query parameters into form fields.
- *
- * @param {Array<{param: string, setter: Function, defaultValue?: *}>} fields
- *   Each field descriptor:
- *     - param: URL parameter name
- *     - setter: function(value: string) that applies the value to the UI
- *     - defaultValue: (optional) default value; used to determine whether a field is
- *       non-default for auto-expand logic
- * @param {Function} [onNonDefault] - called once if any non-default value was loaded
- *   (e.g., to expand an "Advanced Options" panel)
- * @returns {boolean} true if at least one non-default value was loaded from the URL
- */
-function loadStateFromUrl(fields, onNonDefault) {
-    const params = new URLSearchParams(window.location.search);
-    let hasNonDefault = false;
-
-    fields.forEach(({ param, setter, defaultValue }) => {
-        if (params.has(param)) {
-            const value = params.get(param);
-            setter(value);
-            // A value is "non-default" when no defaultValue was specified, or when the
-            // URL value differs from the default (e.g. '50' vs '10').  An explicit empty
-            // string in the URL (?q=) still matches defaultValue='' and is therefore
-            // treated as default, so it never triggers the onNonDefault callback.
-            if (defaultValue === undefined || String(value) !== String(defaultValue)) {
-                hasNonDefault = true;
-            }
-        }
-    });
-
-    if (hasNonDefault && typeof onNonDefault === 'function') {
-        onNonDefault();
-    }
-
-    return hasNonDefault;
-}
-
-/**
- * Sync current form state to the URL query string via history.replaceState.
- * Parameters whose current value equals their default are omitted to keep URLs short.
- *
- * @param {Array<{param: string, getter: Function, defaultValue?: *}>} fields
- *   Each field descriptor:
- *     - param: URL parameter name
- *     - getter: function() that returns the current value as a string
- *     - defaultValue: (optional) default value; omitted from URL when the current value matches
- */
-function syncUrlFromState(fields) {
-    const params = new URLSearchParams();
-
-    fields.forEach(({ param, getter, defaultValue }) => {
-        const value = getter();
-        // Skip empty values unconditionally — we never write empty strings to the URL.
-        // Also skip when the value equals the declared default to keep URLs short.
-        if (value !== undefined && value !== null && value !== '' &&
-                (defaultValue === undefined || String(value) !== String(defaultValue))) {
-            params.set(param, String(value));
-        }
-    });
-
-    const search = params.toString();
-    const url = search ? `${window.location.pathname}?${search}` : window.location.pathname;
-    history.replaceState(null, '', url);
-}
-
 /**
  * The extension of a path's file name exactly as written ("rs", "YML"), or ''
  * when the name has none ("Makefile", ".gitignore"). File names are never
@@ -627,7 +508,6 @@ function fileExtension(filePath) {
 
 /**
  * Map a file path's extension to a CSS class suffix for language badge colouring.
- * Used by both keyword and semantic search result rendering.
  * Returns null for unknown/generic extensions.
  */
 function langClassForPath(filePath) {
@@ -657,22 +537,6 @@ function loadSearchHistory(storageKey) {
         const raw = localStorage.getItem(storageKey);
         return raw ? JSON.parse(raw) : [];
     } catch (_) { return []; }
-}
-
-/**
- * Save a query to search history.
- * @param {string} storageKey - localStorage key
- * @param {string} query - Query to save
- * @param {number} maxSize - Max history size (default: 50)
- */
-function saveSearchHistory(storageKey, query, maxSize = 50) {
-    if (!query || query.length < 2) return;
-    try {
-        let history = loadSearchHistory(storageKey).filter(q => q !== query);
-        history.unshift(query);
-        if (history.length > maxSize) history = history.slice(0, maxSize);
-        localStorage.setItem(storageKey, JSON.stringify(history));
-    } catch (_) { /* storage unavailable */ }
 }
 
 /**
@@ -770,14 +634,9 @@ if (typeof module !== 'undefined' && module.exports) {
         debounce,
         updateStat,
         toggleElement,
-        showLoading,
         showError,
-        createResultsSummary,
-        formatCodeWithLineNumbers,
         ProgressWebSocket,
         SearchReadinessManager,
-        loadStateFromUrl,
-        syncUrlFromState,
         langClassForPath,
         fileExtension,
     };
