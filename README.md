@@ -222,23 +222,23 @@ measurement per commit with an explanation of what each chart means. The
 page says what is deliberately not claimed.
 
 <!-- bench:readme-run -->
-The numbers below are from [run 49436176282](https://github.com/jburrow/fast_code_search/actions/runs/49436176282)
-on commit `675770d` (2026-12-15, version 0.25.0), GitHub-hosted `ubuntu-latest` (AMD EPYC 9V45, 4 vCPU, Ubuntu 26.04):
+The numbers below are from [run 51342488398](https://github.com/jburrow/fast_code_search/actions/runs/51342488398)
+on commit `68f471d` (2026-12-23, version 0.26.1), GitHub-hosted `ubuntu-latest` (AMD EPYC 9V74, 4 vCPU, Ubuntu 26.04):
 6,268 files, 41.4 MB of text, 390k symbol references.
 <!-- /bench:readme-run -->
 
 <!-- bench:readme-table -->
 | Measure | Value |
 |---------|-------|
-| Full build (read, trigrams, symbols, imports, merge) | 262 ms (23,947 files/s) |
-| Resident memory after build | 133 MB |
-| Index save / reconciling load | 103 ms / 26.8 ms (25.0 MB on disk) |
-| Text search, common word, p50 / p95 | 5.61 ms / 6.54 ms |
-| Text search, identifier, p50 | 1.50 ms |
-| Regex with literal / case-insensitive / no literal, p50 | 1.51 ms / 593 µs / 8.70 ms |
-| Symbol search, p50 | 309 µs |
-| Reference search, p50 | 418 µs |
-| Incremental update of one file, p50 / p95 | 126 µs / 528 µs |
+| Full build (read, trigrams, symbols, imports, merge) | 237 ms (26,440 files/s) |
+| Resident memory after build | 132 MB |
+| Index save / reconciling load | 98.0 ms / 25.8 ms (25.0 MB on disk) |
+| Text search, common word, p50 / p95 | 5.47 ms / 6.03 ms |
+| Text search, identifier, p50 | 1.62 ms |
+| Regex with literal / case-insensitive / no literal, p50 | 1.58 ms / 669 µs / 7.69 ms |
+| Symbol search, p50 | 377 µs |
+| Reference search, p50 | 468 µs |
+| Incremental update of one file, p50 / p95 | 136 µs / 533 µs |
 <!-- /bench:readme-table -->
 
 A common word costs the most of any query because fcs ranks the matches it
