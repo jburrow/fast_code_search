@@ -3,8 +3,7 @@
  *
  * Registers:
  *   - TextSearchProvider    (keyword search — native VSCode search integration)
- *   - AITextSearchProvider  (semantic search — shows in "AI Results" section)
- *   - Status bar item        (shows current mode: Keyword | Semantic)
+ *   - Status bar item        (shows whether symbols-only is on)
  *   - Commands
  *       fastCodeSearch.toggleSymbolsOnly   – restrict search to symbols
  *       fastCodeSearch.showServerStatus    – display server health in output channel
@@ -16,9 +15,7 @@
 
 import * as vscode from "vscode";
 import { KeywordSearchClient } from "./api/keywordClient.js";
-import { SemanticSearchClient } from "./api/semanticClient.js";
 import { FastCodeSearchProvider } from "./providers/textSearchProvider.js";
-import { SemanticSearchProvider } from "./providers/semanticSearchProvider.js";
 import { ServerManager } from "./server/serverManager.js";
 
 // ---------------------------------------------------------------------------
@@ -36,10 +33,6 @@ export function activate(context: vscode.ExtensionContext): void {
   const keywordClient = new KeywordSearchClient(
     cfg.get("keywordServer.host", "localhost"),
     cfg.get("keywordServer.port", 8080)
-  );
-  const semanticClient = new SemanticSearchClient(
-    cfg.get("semanticServer.host", "localhost"),
-    cfg.get("semanticServer.port", 8081)
   );
 
   // Server lifecycle manager
@@ -60,21 +53,6 @@ export function activate(context: vscode.ExtensionContext): void {
     );
   }
 
-  // Register the AITextSearchProvider for the "file" scheme so that VSCode
-  // shows semantic results in the dedicated "AI Results" section of the
-  // Search panel when the semantic server is enabled.
-  // Guard against VS Code builds where this proposed API is not yet available.
-  const semanticProvider = new SemanticSearchProvider(semanticClient);
-  if (typeof (vscode.workspace as any).registerAITextSearchProvider === "function") {
-    context.subscriptions.push(
-      (vscode.workspace as any).registerAITextSearchProvider("file", semanticProvider)
-    );
-  } else {
-    outputChannel.appendLine(
-      "Warning: vscode.workspace.registerAITextSearchProvider is not available in this VS Code build."
-    );
-  }
-
   // Re-initialise clients when settings change
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((event) => {
@@ -83,10 +61,6 @@ export function activate(context: vscode.ExtensionContext): void {
         keywordClient.updateAddress(
           updated.get("keywordServer.host", "localhost"),
           updated.get("keywordServer.port", 8080)
-        );
-        semanticClient.updateAddress(
-          updated.get("semanticServer.host", "localhost"),
-          updated.get("semanticServer.port", 8081)
         );
         updateStatusBar(statusBar, serverManager);
         outputChannel.appendLine("Configuration updated.");
@@ -166,37 +140,6 @@ export function activate(context: vscode.ExtensionContext): void {
           outputChannel.appendLine(
             `  ERROR: ${err instanceof Error ? err.message : String(err)}`
           );
-        }
-
-        const semanticEnabled = vscode.workspace
-          .getConfiguration("fastCodeSearch")
-          .get("semanticServer.enabled", false);
-        if (semanticEnabled) {
-          const sHost = vscode.workspace
-            .getConfiguration("fastCodeSearch")
-            .get("semanticServer.host", "localhost");
-          const sPort = vscode.workspace
-            .getConfiguration("fastCodeSearch")
-            .get("semanticServer.port", 8081);
-          outputChannel.appendLine(
-            `Semantic server: http://${sHost}:${sPort}`
-          );
-          try {
-            const health = await semanticClient.health();
-            outputChannel.appendLine(
-              `  status: ${health.status}  version: ${health.version}`
-            );
-            const stats = await semanticClient.stats();
-            outputChannel.appendLine(
-              `  files: ${stats.num_files}  chunks: ${stats.num_chunks}`
-            );
-          } catch (err) {
-            outputChannel.appendLine(
-              `  ERROR: ${err instanceof Error ? err.message : String(err)}`
-            );
-          }
-        } else {
-          outputChannel.appendLine("Semantic server: disabled");
         }
 
         outputChannel.appendLine(

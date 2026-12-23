@@ -64,7 +64,6 @@
   --text-link:     #58a6ff;
   --accent:        #f78166;   /* coral / rust */
   --accent2:       #3fb950;   /* green */
-  --accent3:       #d2a8ff;   /* purple / semantic */
   --badge-bg:      #21262d;
   --hero-glow:     rgba(247, 129, 102, 0.15);
   --shadow:        0 4px 24px rgba(0,0,0,.4);
@@ -81,7 +80,6 @@
   --text-link:     #0969da;
   --accent:        #cf222e;
   --accent2:       #116329;
-  --accent3:       #7c2d12;
   --badge-bg:      #f6f8fa;
   --hero-glow:     rgba(207, 34, 46, 0.08);
   --shadow:        0 4px 24px rgba(0,0,0,.12);
@@ -270,7 +268,6 @@ code, pre {
 }
 .engine-card:hover { transform: translateY(-4px); }
 .engine-keyword { border-top: 3px solid var(--accent); }
-.engine-semantic { border-top: 3px solid var(--accent3); }
 .engine-icon { font-size: 2rem; margin-bottom: 12px; }
 .engine-card h3 { font-size: 1.4rem; font-weight: 700; margin-bottom: 4px; }
 .engine-meta {

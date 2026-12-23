@@ -9,7 +9,6 @@ A VSCode extension that integrates the [fast_code_search](https://github.com/jbu
 | Feature | Description |
 |---------|-------------|
 | **Keyword Search** | Trigram-indexed, near-instant full-text search across millions of files |
-| **Semantic Search** | Natural-language code search powered by ML embeddings — results appear in the dedicated **"AI Results"** section of the Search panel (requires semantic server) |
 | **Symbols-Only Mode** | Restrict results to function / class definitions |
 | **Auto-Download** | On first use the extension downloads and starts the correct server binary for your platform automatically |
 | **Server Status** | Inspect server health and index statistics from the output channel |
@@ -80,7 +79,7 @@ code --install-extension fast-code-search-0.1.0.vsix
 | Stop server | – | `Fast Code Search: Stop Server` |
 | Restart server | – | `Fast Code Search: Restart Server` |
 
-Keyword search results appear in the standard search panel. When the semantic server is enabled (`fastCodeSearch.semanticServer.enabled: true`), semantic results appear automatically in the **"AI Results"** section of the same panel — no mode-switching needed.
+Keyword search results appear in the standard search panel.
 
 ---
 
@@ -95,9 +94,6 @@ All settings are available in **File → Preferences → Settings** under **"Fas
 | `fastCodeSearch.serverBinaryPath` | `""` | Absolute path to a pre-installed binary. Overrides auto-download when set |
 | `fastCodeSearch.keywordServer.host` | `localhost` | Keyword server hostname |
 | `fastCodeSearch.keywordServer.port` | `8080` | Keyword server port |
-| `fastCodeSearch.semanticServer.enabled` | `false` | Enable semantic server (AI Results) |
-| `fastCodeSearch.semanticServer.host` | `localhost` | Semantic server hostname |
-| `fastCodeSearch.semanticServer.port` | `8081` | Semantic server port |
 | `fastCodeSearch.maxResults` | `100` | Maximum results per search |
 | `fastCodeSearch.symbolsOnly` | `false` | Search only in symbol definitions |
 
@@ -107,8 +103,6 @@ All settings are available in **File → Preferences → Settings** under **"Fas
 {
   "fastCodeSearch.keywordServer.host": "localhost",
   "fastCodeSearch.keywordServer.port": 8080,
-  "fastCodeSearch.semanticServer.enabled": true,
-  "fastCodeSearch.semanticServer.port": 8081,
   "fastCodeSearch.maxResults": 200
 }
 ```
@@ -120,11 +114,8 @@ All settings are available in **File → Preferences → Settings** under **"Fas
 ```
 VSCode Search UI
       │
-      ├─► FastCodeSearchProvider (TextSearchProvider)
-      │         └─► KeywordSearchClient  →  GET http://localhost:8080/api/search
-      │
-      └─► SemanticSearchProvider (AITextSearchProvider)   ← "AI Results" section
-                └─► SemanticSearchClient →  GET http://localhost:8081/api/search
+      └─► FastCodeSearchProvider (TextSearchProvider)
+                └─► KeywordSearchClient  →  GET http://localhost:8080/api/search
 
 ServerManager
       ├─► detect platform → Rust target triple
@@ -132,14 +123,10 @@ ServerManager
       └─► spawn / supervise fast_code_search_server process
 ```
 
-The extension registers two providers for the `file:` URI scheme:
+The extension registers one provider for the `file:` URI scheme:
 
 - **`FastCodeSearchProvider`** implements `TextSearchProvider` and routes all
   standard workspace searches to the keyword (trigram-indexed) server.
-- **`SemanticSearchProvider`** implements `AITextSearchProvider` and routes searches
-  to the semantic (ML-embedding) server. Its results appear in the dedicated
-  **"AI Results"** section of VSCode's Search panel whenever
-  `fastCodeSearch.semanticServer.enabled` is `true`.
 - **`ServerManager`** handles downloading the platform-specific binary from GitHub
   Releases, caching it in the extension's global storage directory, and managing
   the server process lifecycle.
@@ -156,9 +143,6 @@ The extension registers two providers for the `file:` URI scheme:
   - No internet access / firewall blocking GitHub.
   - Platform not in the supported list above.  
   Set `fastCodeSearch.serverBinaryPath` to a manually-downloaded binary as a workaround.
-
-**Semantic search not working**  
-→ Ensure `fastCodeSearch.semanticServer.enabled` is `true` and the semantic server is running on the configured port.
 
 **Results appear for wrong files**  
 → The server must be indexing the same workspace root. Use **Fast Code Search: Restart Server** to re-index.

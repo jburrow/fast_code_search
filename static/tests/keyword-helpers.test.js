@@ -5,8 +5,8 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 
 const H = require(path.join(__dirname, '..', 'lib', 'keyword-helpers.js'));
-// escapeHtml / formatBytes stay in common.js (semantic.html loads only that
-// file); they are tested here from there.
+// escapeHtml / formatBytes stay in common.js, which every page loads; they
+// are tested here from there.
 const C = require(path.join(__dirname, '..', 'common.js'));
 
 // ---------- path matches ----------

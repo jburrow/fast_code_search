@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- **The experimental semantic search is gone.** It was off by default and was
+  never part of the release archives or the container image, so if you run
+  `fast_code_search_server` and `fcs`, nothing changes: no setting of theirs
+  is affected, your config file and saved index keep working, and there is
+  nothing to do. For anyone who built it from source:
+  - `cargo build --features semantic` (or `ml-models`) now fails, since the
+    features no longer exist. The `fast_code_search_semantic` program, its
+    gRPC service and its scripts are gone too.
+  - Its config file was separate from the server's and is no longer read by
+    anything. The server still refuses to start on a section it does not
+    know, as before, so do not copy a `[semantic]` section into its config.
+  - `/semantic.html` and `/diagnostics-semantic.html` return 404.
+  - The VS Code extension no longer has the "AI Results" provider; its
+    `fastCodeSearch.semanticServer.*` settings are ignored.
+
+  Files that the semantic server saved can be deleted. 0.26.1 is the last
+  version whose source has it.
+
 ### Performance
 
 - **No search is left waiting while many people search at once.** Searches

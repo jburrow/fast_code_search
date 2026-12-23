@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Removed
+- Semantic search: the "AI Results" provider and the `fastCodeSearch.semanticServer.*` and `fastCodeSearch.preferSemanticSearch` settings. The semantic server it talked to no longer exists.
+
 ### Added
 - **Auto-download**: on first use the extension downloads the correct `fast_code_search_server` binary for the current platform (Linux x86-64, as the static musl build that runs on any distribution; macOS x86-64/arm64, Windows x86-64) from GitHub Releases.
 - **Auto-start**: the server process is automatically started against the open workspace folders when a workspace is opened.

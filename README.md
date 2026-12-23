@@ -176,9 +176,6 @@ cover Rust, Python and JavaScript/TypeScript; search covers every language.
 - **MCP for coding agents** at `/mcp`: search, read files and walk the import
   graph from Claude Code or any MCP client; see
   [For coding agents](#for-coding-agents-mcp).
-- **Semantic search** (optional, experimental, behind the `semantic` feature):
-  natural-language queries over TF-IDF or embedding vectors on its own ports; see
-  [docs/semantic/SEMANTIC_SEARCH_README.md](docs/semantic/SEMANTIC_SEARCH_README.md).
 
 ## A quick tour
 

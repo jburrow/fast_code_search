@@ -166,19 +166,6 @@ jobs:
           fi
           exit "$status"
 
-      - name: Run tests (semantic feature)
-        shell: bash
-        run: |
-          # GitHub runs bash steps with -e, so the failing pipeline must be
-          # caught here or the annotation script below never runs.
-          set -o pipefail
-          status=0
-          cargo test --verbose --features semantic --lib --no-fail-fast 2>&1 | tee test-semantic.log || status=$?
-          if [ "$status" -ne 0 ]; then
-            bash .github/scripts/annotate-test-log.sh test-semantic.log
-          fi
-          exit "$status"
-
   lint:
     name: Lint
     runs-on: ubuntu-latest
@@ -201,7 +188,7 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Syntax-check the web UI scripts
-        run: node --check static/keyword.js && node --check static/common.js && node --check static/semantic.js && node --check static/lib/keyword-helpers.js && node --check static/lib/graph-helpers.js && node --check static/graph.js
+        run: node --check static/keyword.js && node --check static/common.js && node --check static/lib/keyword-helpers.js && node --check static/lib/graph-helpers.js && node --check static/graph.js
 
       - name: Generated reference pages are up to date
         run: |

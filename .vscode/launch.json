@@ -15,19 +15,6 @@
       }
     },
     {
-      "name": "Rust: Semantic Server",
-      "type": "lldb",
-      "request": "launch",
-      "program": "${workspaceFolder}/target/debug/fast_code_search_semantic",
-      "args": [],
-      "cwd": "${workspaceFolder}",
-      "preLaunchTask": "cargo: build (debug)",
-      "env": {
-        "RUST_LOG": "info",
-        "ORT_DYLIB_PATH": "${workspaceFolder}/onnxruntime/onnxruntime-win-x64-1.22.0/lib/onnxruntime.dll"
-      }
-    },
-    {
       "name": "Rust: Validator",
       "type": "lldb",
       "request": "launch",
@@ -48,13 +35,6 @@
       "outFiles": ["${workspaceFolder}/vscode-extension/dist/**/*.js"],
       "preLaunchTask": "npm: build:dev",
       "cwd": "${workspaceFolder}/vscode-extension"
-    }
-  ],
-  "compounds": [
-    {
-      "name": "Both Servers",
-      "configurations": ["Rust: Keyword Server", "Rust: Semantic Server"],
-      "stopAll": true
     }
   ]
 }

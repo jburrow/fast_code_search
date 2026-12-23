@@ -4,13 +4,7 @@ all-features = true
 
 [advisories]
 version = 2
-ignore = [
-    # bincode 1.x (unmaintained) is only in the optional, frozen `semantic`
-    # feature, for its own engine files. The keyword index stopped using it in
-    # format v16 (src/index/meta.rs), so the default build has no bincode.
-    # This graph checks all features, hence the ignore stays.
-    { id = "RUSTSEC-2025-0141", reason = "bincode 1.x only in the optional, frozen semantic feature; the default build no longer depends on it" },
-]
+ignore = []
 
 [licenses]
 version = 2

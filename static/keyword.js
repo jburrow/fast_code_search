@@ -452,16 +452,10 @@ const searchReadiness = new SearchReadinessManager({
 let keywordAvailable = false;
 
 /**
- * Check that the keyword backend is serving this page and probe the semantic
- * backend for the status badge.  Updates the banner and sets keywordAvailable.
+ * Check that the server behind this page answers.  Updates the banner and
+ * sets keywordAvailable.
  */
 async function checkBackendHealth() {
-    const hostname = window.location.hostname;
-
-    // Probe the server serving this page.
-    // If it responds OK we consider the keyword backend available regardless of
-    // whether the server_type field is present (older binaries omit it).
-    let currentServerType = null;
     let healthOk = false;
     let serverProblems = 0;
     try {
@@ -469,60 +463,23 @@ async function checkBackendHealth() {
         if (resp.ok) {
             healthOk = true;
             const data = await resp.json();
-            currentServerType = data.server_type ?? null;
             serverProblems = Number(data.problems) || 0;
         }
     } catch (e) { /* offline */ }
 
-    // Available if health OK and not explicitly identified as a different server type
-    keywordAvailable = healthOk && currentServerType !== 'semantic';
-
+    keywordAvailable = healthOk;
     if (!keywordAvailable) {
         searchReadiness.setOffline(true);
     }
 
-    // Check semantic backend for the badge (non-blocking side-info).
-    // Use the page's own protocol so this works under https (mixed-content
-    // requests to http:// are blocked). The port is overridable via
-    // window.SEMANTIC_PORT for non-default deployments.
-    // The browser logs a connection error for a refused probe that no
-    // script can suppress, so the probe only runs where a semantic server
-    // is expected (see semanticEnabled()).
-    let semanticUp = false;
-    if (semanticEnabled()) {
-        try {
-            const semanticPort = window.SEMANTIC_PORT || 8081;
-            const resp = await fetch(`${window.location.protocol}//${hostname}:${semanticPort}/api/health`, { signal: AbortSignal.timeout(2000) });
-            semanticUp = resp.ok;
-        } catch (e) { /* offline */ }
-    }
-
-    renderBackendStatus(keywordAvailable, semanticUp, serverProblems);
+    renderBackendStatus(keywordAvailable, serverProblems);
 }
 
-/**
- * Whether this deployment runs the semantic server on port 8081, i.e.
- * whether to probe it for the status badge. In order of precedence:
- * `window.SEMANTIC_ENABLED`, a `<meta name="fcs-semantic-enabled">` tag,
- * then the presence of the SEMANTIC nav link. index.html ships the meta
- * set to false so a keyword-only install stays silent; the nav link keeps
- * working regardless (semantic.html probes for itself).
- */
-function semanticEnabled() {
-    if (typeof window.SEMANTIC_ENABLED === 'boolean') return window.SEMANTIC_ENABLED;
-    const meta = document.querySelector('meta[name="fcs-semantic-enabled"]');
-    if (meta) return ['true', '1', 'yes'].includes((meta.content || '').trim().toLowerCase());
-    return !!document.querySelector('a[href="/semantic.html"]');
-}
-
-function renderBackendStatus(keywordUp, semanticUp, serverProblems = 0) {
+function renderBackendStatus(keywordUp, serverProblems = 0) {
     const banner = document.getElementById('backend-banner');
     if (!banner) return;
 
     updateBackendBadge('keyword-status-badge', keywordUp, 'Keyword');
-    const semanticBadge = document.getElementById('semantic-status-badge');
-    if (semanticBadge) semanticBadge.style.display = semanticEnabled() ? '' : 'none';
-    updateBackendBadge('semantic-status-badge', semanticUp, 'Semantic');
 
     const msgEl = document.getElementById('backend-banner-msg');
     if (keywordUp && serverProblems > 0) {

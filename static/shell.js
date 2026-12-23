@@ -10,7 +10,7 @@
 // bar in place before the page paints, so all pages share one copy and
 // cannot drift apart. `data-page` marks the current nav entry; the optional
 // template's content goes between the nav and the theme button (the search
-// page's index stats and compact search box, the semantic page's stats).
+// page's index stats and compact search box).
 // The theme button opens the menu in theme.js.
 (function () {
     'use strict';
@@ -30,7 +30,6 @@
     '<symbol id="i-analytics" viewBox="0 0 24 24"><path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 16H5V5h14v14zM7 10h2v7H7zm4-3h2v10h-2zm4 6h2v4h-2z"/></symbol>',
     '<symbol id="i-account-tree" viewBox="0 0 24 24"><path d="M22 11V3h-7v3H9V3H2v8h7V8h2v10h4v3h7v-8h-7v3h-2V8h2v3z"/></symbol>',
     '<symbol id="i-description" viewBox="0 0 24 24"><path d="M8 16h8v2H8zm0-4h8v2H8zm6-10H6c-1.1 0-2 .9-2 2v16c0 1.1.89 2 1.99 2H18c1.1 0 2-.9 2-2V8l-6-6zm4 18H6V4h7v5h5v11z"/></symbol>',
-    '<symbol id="i-auto-awesome" viewBox="0 0 24 24"><path d="m19 9 1.25-2.75L23 5l-2.75-1.25L19 1l-1.25 2.75L15 5l2.75 1.25L19 9zm-7.5.5L9 4 6.5 9.5 1 12l5.5 2.5L9 20l2.5-5.5L17 12l-5.5-2.5zM19 15l-1.25 2.75L15 19l2.75 1.25L19 23l1.25-2.75L23 19l-2.75-1.25L19 15z"/></symbol>',
     '<symbol id="i-warning" viewBox="0 0 24 24"><path d="M12 5.99 19.53 19H4.47L12 5.99M12 2 1 21h22L12 2zm1 14h-2v2h2v-2zm0-6h-2v4h2v-4z"/></symbol>',
     '<symbol id="i-check" viewBox="0 0 24 24"><path d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></symbol>',
     '<symbol id="i-error" viewBox="0 0 24 24"><path d="M11 15h2v2h-2v-2zm0-8h2v6h-2V7zm.99-5C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8z"/></symbol>',
@@ -39,9 +38,6 @@
 
     const PAGES = [
         { id: 'search', href: '/', label: 'Search', icon: 'i-search' },
-        // Semantic search is frozen, so it is left out of the nav; the page
-        // still works at /semantic.html and shows its own tab when open.
-        { id: 'semantic', href: '/semantic.html', label: 'Semantic', icon: 'i-auto-awesome', hidden: true },
         { id: 'graph', href: '/graph.html', label: 'Graph', icon: 'i-account-tree' },
         { id: 'index', href: '/diagnostics.html', label: 'Index', icon: 'i-analytics' },
         { id: 'docs', href: '/docs.html', label: 'Docs', icon: 'i-description' },

@@ -1,7 +1,7 @@
 {
   "name": "fast-code-search",
   "displayName": "Fast Code Search",
-  "description": "High-performance code search powered by fast_code_search server (trigram indexing + optional semantic search)",
+  "description": "High-performance code search powered by fast_code_search server (trigram indexing)",
   "version": "0.1.0",
   "publisher": "fast-code-search",
   "license": "MIT",
@@ -24,15 +24,13 @@
     "search",
     "code search",
     "fast",
-    "trigram",
-    "semantic"
+    "trigram"
   ],
   "activationEvents": [
     "onStartupFinished"
   ],
   "enabledApiProposals": [
-    "textSearchProvider",
-    "aiTextSearchProvider"
+    "textSearchProvider"
   ],
   "main": "./dist/extension.js",
   "contributes": {
@@ -50,29 +48,6 @@
           "minimum": 1,
           "maximum": 65535,
           "description": "Port of the fast_code_search keyword server."
-        },
-        "fastCodeSearch.semanticServer.enabled": {
-          "type": "boolean",
-          "default": false,
-          "description": "Enable semantic search via the semantic server."
-        },
-        "fastCodeSearch.semanticServer.host": {
-          "type": "string",
-          "default": "localhost",
-          "description": "Hostname of the fast_code_search semantic server."
-        },
-        "fastCodeSearch.semanticServer.port": {
-          "type": "number",
-          "default": 8081,
-          "minimum": 1,
-          "maximum": 65535,
-          "description": "Port of the fast_code_search semantic server."
-        },
-        "fastCodeSearch.preferSemanticSearch": {
-          "type": "boolean",
-          "default": false,
-          "description": "Deprecated: semantic search is now always available via the AITextSearchProvider when the semantic server is enabled.",
-          "deprecationMessage": "No longer used. Semantic search results are always shown in the 'AI Results' section of the Search panel when fastCodeSearch.semanticServer.enabled is true."
         },
         "fastCodeSearch.maxResults": {
           "type": "number",

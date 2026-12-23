@@ -3,10 +3,6 @@
 <head>
     <meta charset="utf-8"/>
     <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
-    <!-- Set to "true" (or define window.SEMANTIC_ENABLED) when the semantic
-         server runs on port 8081: the page then probes it for the status badge.
-         Left false, no probe is made (a refused probe logs a console error). -->
-    <meta name="fcs-semantic-enabled" content="false"/>
     <title>Fast Code Search</title>
     <!-- Theme first, so the page paints in the right colours (theme.js) -->
     <script src="/ui-config.js"></script>
@@ -576,13 +572,12 @@
         <span class="text-outline italic" id="progress-message"></span>
     </div>
 
-    <!-- Backend status banner (shown when keyword backend is unavailable or wrong server type) -->
+    <!-- Backend status banner (shown when the server is unavailable or reports problems) -->
     <div id="backend-banner" style="display: none;" class="border-b border-black px-6 py-2 flex items-center gap-3 text-xs font-label">
         <svg class="icon" width="16" height="16" aria-hidden="true"><use href="#i-warning"/></svg>
         <span id="backend-banner-msg" class="flex-1" style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
         <div class="flex items-center gap-2 flex-shrink-0">
             <span id="keyword-status-badge" class="status-badge">Keyword</span>
-            <span id="semantic-status-badge" class="status-badge">Semantic</span>
         </div>
     </div>
 
