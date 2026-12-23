@@ -36,10 +36,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-c2b09d38.js";
+            window.path_to_searchindex_js = "../searchindex-1b5d8703.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-a766537b.js"></script>
+        <script src="../toc-f9920e67.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -186,6 +186,29 @@
 <p>The format is based on <a href="https://keepachangelog.com/en/1.1.0/">Keep a Changelog</a>,
 and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semantic Versioning</a>.</p>
 <h2 id="unreleased"><a class="header" href="#unreleased"><a href="https://github.com/jburrow/fast_code_search/compare/v0.26.1...HEAD">Unreleased</a></a></h2>
+<h3 id="removed"><a class="header" href="#removed">Removed</a></h3>
+<ul>
+<li>
+<p><strong>The experimental semantic search is gone.</strong> It was off by default and was
+never part of the release archives or the container image, so if you run
+<code>fast_code_search_server</code> and <code>fcs</code>, nothing changes: no setting of theirs
+is affected, your config file and saved index keep working, and there is
+nothing to do. For anyone who built it from source:</p>
+<ul>
+<li><code>cargo build --features semantic</code> (or <code>ml-models</code>) now fails, since the
+features no longer exist. The <code>fast_code_search_semantic</code> program, its
+gRPC service and its scripts are gone too.</li>
+<li>Its config file was separate from the server’s and is no longer read by
+anything. The server still refuses to start on a section it does not
+know, as before, so do not copy a <code>[semantic]</code> section into its config.</li>
+<li><code>/semantic.html</code> and <code>/diagnostics-semantic.html</code> return 404.</li>
+<li>The VS Code extension no longer has the “AI Results” provider; its
+<code>fastCodeSearch.semanticServer.*</code> settings are ignored.</li>
+</ul>
+<p>Files that the semantic server saved can be deleted. 0.26.1 is the last
+version whose source has it.</p>
+</li>
+</ul>
 <h3 id="performance"><a class="header" href="#performance">Performance</a></h3>
 <ul>
 <li><strong>No search is left waiting while many people search at once.</strong> Searches
