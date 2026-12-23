@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-00e59c0e.js";
+            window.path_to_searchindex_js = "../searchindex-16033a81.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-a766537b.js"></script>
@@ -243,6 +243,14 @@ bytes instead of under “Other measurements” in milliseconds.</li>
 </ul>
 <h3 id="fixed"><a class="header" href="#fixed">Fixed</a></h3>
 <ul>
+<li><strong>Searches no longer freeze just after a server restarts from its saved
+index.</strong> At the end of startup the server rebuilds the list of symbol
+names that symbol search filters by. It should do so while searches go
+on, but a server that had loaded a saved index forgot that setting:
+every search waited for the rebuild (about 0.75 s at 200,000 files,
+even when no file had changed), and again each time enough files
+changed later. Searches now go on during the rebuild, and a restart
+that finds no changed files skips it.</li>
 <li><strong><code>fcs check</code> no longer stops on some code with UTF-16 files.</strong> A query it
 made up from such a file could contain a NUL byte, and the check ended with
 “running rg (is ripgrep installed?)”.</li>
