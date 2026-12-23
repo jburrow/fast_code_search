@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-16033a81.js";
+            window.path_to_searchindex_js = "../searchindex-c2b09d38.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-a766537b.js"></script>
@@ -225,10 +225,16 @@ measurements behind each default. On a small machine serving many people,
 <code>search.min_match_budget</code> trades page-1 quality for memory and time.</li>
 <li><strong>Regex.</strong> Literals extracted from the pattern pre-filter through the
 index; a pattern with no required literal scans every file. Line-mode
-patterns run in one pass per file.</li>
+patterns run in one pass per file. When every match must hold a literal
+that is not at the pattern’s start (<code>\b\w+_lock\b</code>), only the lines that
+hold it are matched against the pattern.</li>
 <li><strong>Concurrency.</strong> <code>max_concurrent_searches</code> (shared by REST and gRPC) bounds
 the blocking threads; beyond it the server answers 503 with <code>Retry-After</code>
-rather than queueing.</li>
+rather than queueing. The searches let in take turns on the search threads,
+one parallel step at a time, and the next turn goes to the search that has
+had the least time so far. A cheap search is answered soon beside slow
+ones, and none is left waiting until the others are done (see
+<a href="../how-it-works/candidates.html#turns">Turns</a>).</li>
 </ul>
 <h2 id="incremental-updates"><a class="header" href="#incremental-updates">Incremental updates</a></h2>
 <p>The watcher gathers events for up to two seconds, reads and parses the

@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-16033a81.js";
+            window.path_to_searchindex_js = "../searchindex-c2b09d38.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-a766537b.js"></script>
@@ -188,6 +188,20 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <h2 id="unreleased"><a class="header" href="#unreleased"><a href="https://github.com/jburrow/fast_code_search/compare/v0.26.1...HEAD">Unreleased</a></a></h2>
 <h3 id="performance"><a class="header" href="#performance">Performance</a></h3>
 <ul>
+<li><strong>No search is left waiting while many people search at once.</strong> Searches
+now take turns on the search threads, and the next turn goes to the search
+that has had the least time. On 302,000 files (Linux, LLVM, Rust,
+Kubernetes) with 16 clients searching back to back on 4 cores, the slowest
+answer took 1.4 s instead of 8.4 s. The machine does the same amount of work, so
+the wait is shared out, not removed: the median answer in that test went
+from 0.17 to 0.38 s. One search at a time is as fast as before.</li>
+<li><strong>Regexes whose fixed text is not at the start are much faster.</strong> For
+patterns such as <code>\b\w+_probe\b</code>, fcs now finds the lines that hold the
+fixed text (<code>_probe</code>) first and runs the regex only on those. On the same
+302,000 files <code>\b\w+_probe\b</code> went from 1.8 s to 0.08 s and
+<code>\w+_lock\(&amp;\w+-&gt;\w+\)</code> from 0.24 to 0.05 s, with the same results.
+Patterns with no fixed text of three letters or more still read every
+file and are as slow as before.</li>
 <li><strong>Searches, index saves and index loads are faster, with the same
 results.</strong> Measured on one machine against 0.26.1’s code (median of
 interleaved rounds): on tokio + Django (6,300 files), text and regex

@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-16033a81.js";
+            window.path_to_searchindex_js = "../searchindex-c2b09d38.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-a766537b.js"></script>
@@ -418,7 +418,8 @@ exact (2.0) &gt; prefix (1.5) &gt; substring and a small penalty for variables.<
 (8 MB stacks for tree-sitter, built in <code>main</code>); merges under the engine
 <code>RwLock</code> write lock.</li>
 <li><strong>Search</strong>: REST/gRPC handlers <code>spawn_blocking</code>, take <code>try_read</code> (503 +
-<code>Retry-After</code> while a writer holds the lock), and scan candidates with rayon.</li>
+<code>Retry-After</code> while a writer holds the lock), and scan candidates with rayon,
+each parallel step in its turn (<code>src/search/turns.rs</code>).</li>
 <li><strong>Watcher</strong>: one thread (8 MB stack), gathers events for 200 ms and applies
 them under one write lock via <code>incremental::apply_changes</code>.</li>
 <li><strong>Servers</strong>: tokio; graceful shutdown on SIGINT/SIGTERM saves the index.</li>

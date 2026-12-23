@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-16033a81.js";
+            window.path_to_searchindex_js = "../searchindex-c2b09d38.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-a766537b.js"></script>
@@ -252,7 +252,11 @@ invocations of the same query.</li>
 name present in a few; “no match” a string in none (which measures
 candidate rejection alone).</li>
 <li>Regex cases: a pattern with a required literal, a case-insensitive one,
-and one with no literal (a full scan).</li>
+one with no literal (a full scan), and one whose literal is not at its
+start (<code>\b\w+_lock\b</code>).</li>
+<li>“Concurrent” is 16 clients on one engine for five seconds, each sending
+its next search as soon as it has an answer, over five kinds of search:
+the median and the slowest answer. Every other query is timed alone.</li>
 <li>The incremental case rewrites one file and applies the change through
 the same path the watcher uses, after saving a checkpoint of the built
 index as a server does once a build is done (<code>save_after_build</code>, on by
@@ -310,7 +314,7 @@ cargo run --release --example ranking_quality -- … --explain 'struct Runtime' 
 </code></pre>
 <h2 id="correctness-against-ripgrep"><a class="header" href="#correctness-against-ripgrep">Correctness against ripgrep</a></h2>
 <p>Fast and well ranked is worthless if a match is missing. A backtest runs
-154 searches through fcs and through ripgrep on the same trees and fails on
+157 searches through fcs and through ripgrep on the same trees and fails on
 any line one finds and the other does not; see <a href="correctness.html">Correctness against
 ripgrep</a> for how it works and how to extend it.</p>
 <h2 id="comparison-with-scan-tools"><a class="header" href="#comparison-with-scan-tools">Comparison with scan tools</a></h2>

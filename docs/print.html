@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "searchindex-16033a81.js";
+            window.path_to_searchindex_js = "searchindex-c2b09d38.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-a766537b.js"></script>
@@ -1143,10 +1143,16 @@ measurements behind each default. On a small machine serving many people,
 <code>search.min_match_budget</code> trades page-1 quality for memory and time.</li>
 <li><strong>Regex.</strong> Literals extracted from the pattern pre-filter through the
 index; a pattern with no required literal scans every file. Line-mode
-patterns run in one pass per file.</li>
+patterns run in one pass per file. When every match must hold a literal
+that is not at the pattern’s start (<code>\b\w+_lock\b</code>), only the lines that
+hold it are matched against the pattern.</li>
 <li><strong>Concurrency.</strong> <code>max_concurrent_searches</code> (shared by REST and gRPC) bounds
 the blocking threads; beyond it the server answers 503 with <code>Retry-After</code>
-rather than queueing.</li>
+rather than queueing. The searches let in take turns on the search threads,
+one parallel step at a time, and the next turn goes to the search that has
+had the least time so far. A cheap search is answered soon beside slow
+ones, and none is left waiting until the others are done (see
+<a href="#turns">Turns</a>).</li>
 </ul>
 <h2 id="incremental-updates"><a class="header" href="#incremental-updates">Incremental updates</a></h2>
 <p>The watcher gathers events for up to two seconds, reads and parses the
@@ -5244,7 +5250,12 @@ set is a superset of the files the compiled regex actually matches.</p>
 <p>Candidates are then read and verified: the text query is searched with a
 whole-buffer scan (memchr-based, or a Unicode case fold when needed) that
 resolves line boundaries only at hits; a regex is compiled once per query
-with <code>(?mR)</code> and run in one pass per file with one hit per line. Symbol
+with <code>(?mR)</code> and run in one pass per file with one hit per line. When a
+required literal is not what a match starts with, the scan looks for that
+literal instead and runs the regex only on the lines that hold it (the
+literal in the fewest files, if there are several); on lines of plain ASCII
+a pattern with <code>\b</code> uses ASCII word boundaries, which mean the same there
+and spare the regex engine its slow Unicode path. Symbol
 queries match definition names through a dictionary of every distinct
 case-folded name (one string, searched with <code>memmem</code>) that lists the files
 defining each name and the kinds of symbol it names there. A
@@ -5255,6 +5266,16 @@ and the dictionary is rebuilt once a sixteenth of the files with symbols
 (at least 256) have changed. Reference queries look up the interned
 identifier in each candidate’s reference table and verify the position
 against the current content.</p>
+<h2 id="turns"><a class="header" href="#turns">Turns</a></h2>
+<p>All searches share one thread pool. A search reads its candidates in
+parallel steps of up to 4,096 files, and each step waits for a turn; one
+step for every two search threads runs at once. The next turn goes to the
+search that has had the least time on the threads. A new search starts level
+with the ones already there, not from zero, so a stream of new searches
+cannot hold back an old one for ever. Turns share the machine out, they do
+not make it faster: with many searches at once the slowest answers come much
+sooner and typical ones somewhat later. The watcher and <code>/api/check</code> have
+threads of their own; the index build shares these and takes no turns.</p>
 <h2 id="budgets"><a class="header" href="#budgets">Budgets</a></h2>
 <p>Every search runs under a <code>QueryRun</code>: a match budget derived from the page
 size and offset (<code>[search]</code> <code>min_match_budget</code>, <code>match_budget_multiplier</code>,
@@ -6452,7 +6473,7 @@ wrote every line and knows the answer.</p>
 <tr><td><code>tests/watch_harness.rs</code></td><td>the watch loop over scripted and random edits</td><td>a fresh index of the same disk</td><td><code>cargo test</code></td></tr>
 <tr><td><code>tests/lifecycle_model.rs</code></td><td>random sequences of edits, renames, folder moves and deletes, ignore files, binary and oversized files, lost events, saves, the running watcher’s checkpoints, restarts and crashes, in a <a href="#branch-folders">branch folder</a> layout: branch folders added (some empty), removed and renamed, files written into and deleted from them (through the timed branch rescan), and the base root replaced wholesale; after every step: the file set, every word’s hits read page by page (no repeats, each file’s hits together), <code>branch:</code>, <code>changed:</code> and <code>-changed:</code> for every branch folder and a glob, the index’s self-checks</td><td>a naive model (a map of files and of branch folders, a hand-written ignore matcher, a line-by-line search, the guide’s rule for what each branch filter covers)</td><td><code>cargo test --test lifecycle_model</code>; again with the sizes at which the code changes its way of working (<code>faults::Limit</code>) drawn at random near zero, so small trees take the paths of large ones: <code>cargo test --features failpoints --test lifecycle_model small_limits</code></td></tr>
 <tr><td><code>tests/search_properties.rs</code></td><td>literal (<code>-i</code>, <code>-s</code>, <code>-w</code>) and regex searches on random text with case-folding oddities and multi-byte characters</td><td><code>rg</code></td><td><code>cargo test --test search_properties</code> (needs <code>rg</code>)</td></tr>
-<tr><td><code>tests/regex_shortcuts.rs</code></td><td>the hand-written regex and text scanners (literals, chains such as <code>fn\s+\w+\(</code>), on made-up patterns of those shapes over text full of near misses, long lines, CRLF, stray <code>\r</code> and non-ASCII characters; fails when too few patterns take a shortcut</td><td>the <code>regex</code> crate, asked about each line on its own</td><td><code>cargo test --test regex_shortcuts</code> (<code>FCS_SHORTCUT_ROUNDS</code>, <code>FCS_SEED</code>); 24,000 patterns, seeded on <code>main</code>, in workflow “ripgrep backtest”</td></tr>
+<tr><td><code>tests/regex_shortcuts.rs</code></td><td>the hand-written regex and text scanners (literals, chains such as <code>fn\s+\w+\(</code>), and the regexes run only on lines that hold a required literal, on made-up patterns of those shapes over text full of near misses, long lines, CRLF, stray <code>\r</code> and non-ASCII characters; fails when too few patterns take a shortcut</td><td>the <code>regex</code> crate, asked about each line on its own</td><td><code>cargo test --test regex_shortcuts</code> (<code>FCS_SHORTCUT_ROUNDS</code>, <code>FCS_SEED</code>); 24,000 patterns, seeded on <code>main</code>, in workflow “ripgrep backtest”</td></tr>
 <tr><td><code>tests/regex_suite.rs</code></td><td>every pattern of the regex project’s own test suite, searched for in every text of it (about 540 patterns, 340 texts)</td><td><code>rg</code></td><td><code>cargo test --test regex_suite</code> (needs <code>rg</code>)</td></tr>
 <tr><td><code>src/search/engine/exact_buffers.rs</code></td><td>every byte scanner on buffers of every length up to 200, allocated to the byte</td><td>naive versions, and AddressSanitizer in workflow “Memory safety” (with the other unit tests: monthly, and on pull requests that touch the files with the most <code>unsafe</code> code)</td><td><code>cargo test --lib exact_buffers</code>, see <a href="#memory-safety">Memory safety</a></td></tr>
 <tr><td><code>src/search/engine/text/parity.rs</code>, <code>chain_steps_…</code> in <code>src/search/regex_search.rs</code></td><td>the text matching (case-insensitive search a word or a vector at a time, whole words, lines cut around a match, line scores and their early exit, symbols of a line) and every kind of regex chain step, first and later, forwards and backwards, on made-up input around their edges</td><td>a few plain lines that say what the answer is; the <code>regex</code> crate</td><td><code>cargo test --lib parity</code>, <code>cargo test --lib chain_steps</code></td></tr>
@@ -6722,7 +6743,11 @@ invocations of the same query.</li>
 name present in a few; “no match” a string in none (which measures
 candidate rejection alone).</li>
 <li>Regex cases: a pattern with a required literal, a case-insensitive one,
-and one with no literal (a full scan).</li>
+one with no literal (a full scan), and one whose literal is not at its
+start (<code>\b\w+_lock\b</code>).</li>
+<li>“Concurrent” is 16 clients on one engine for five seconds, each sending
+its next search as soon as it has an answer, over five kinds of search:
+the median and the slowest answer. Every other query is timed alone.</li>
 <li>The incremental case rewrites one file and applies the change through
 the same path the watcher uses, after saving a checkpoint of the built
 index as a server does once a build is done (<code>save_after_build</code>, on by
@@ -6780,7 +6805,7 @@ cargo run --release --example ranking_quality -- … --explain 'struct Runtime' 
 </code></pre>
 <h2 id="correctness-against-ripgrep"><a class="header" href="#correctness-against-ripgrep">Correctness against ripgrep</a></h2>
 <p>Fast and well ranked is worthless if a match is missing. A backtest runs
-154 searches through fcs and through ripgrep on the same trees and fails on
+157 searches through fcs and through ripgrep on the same trees and fails on
 any line one finds and the other does not; see <a href="#correctness-against-ripgrep-1">Correctness against
 ripgrep</a> for how it works and how to extend it.</p>
 <h2 id="comparison-with-scan-tools"><a class="header" href="#comparison-with-scan-tools">Comparison with scan tools</a></h2>
@@ -7273,7 +7298,7 @@ files, optional groups and <code>{0}</code> repeats, character classes, flags
 changed mid-pattern, word boundaries next to punctuation, and matches that
 start on a newline.</li>
 </ul>
-<p>The query set, <code>benches/rg_backtest.toml</code>, has 154 queries. Each one says
+<p>The query set, <code>benches/rg_backtest.toml</code>, has 157 queries. Each one says
 what it exercises (<code>why</code>). They cover literals, short terms, quotes, case
 and whole-word options, Unicode, path and language filters, phrases,
 leading dashes and regex.</p>
@@ -8034,6 +8059,20 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <h2 id="unreleased"><a class="header" href="#unreleased"><a href="https://github.com/jburrow/fast_code_search/compare/v0.26.1...HEAD">Unreleased</a></a></h2>
 <h3 id="performance"><a class="header" href="#performance">Performance</a></h3>
 <ul>
+<li><strong>No search is left waiting while many people search at once.</strong> Searches
+now take turns on the search threads, and the next turn goes to the search
+that has had the least time. On 302,000 files (Linux, LLVM, Rust,
+Kubernetes) with 16 clients searching back to back on 4 cores, the slowest
+answer took 1.4 s instead of 8.4 s. The machine does the same amount of work, so
+the wait is shared out, not removed: the median answer in that test went
+from 0.17 to 0.38 s. One search at a time is as fast as before.</li>
+<li><strong>Regexes whose fixed text is not at the start are much faster.</strong> For
+patterns such as <code>\b\w+_probe\b</code>, fcs now finds the lines that hold the
+fixed text (<code>_probe</code>) first and runs the regex only on those. On the same
+302,000 files <code>\b\w+_probe\b</code> went from 1.8 s to 0.08 s and
+<code>\w+_lock\(&amp;\w+-&gt;\w+\)</code> from 0.24 to 0.05 s, with the same results.
+Patterns with no fixed text of three letters or more still read every
+file and are as slow as before.</li>
 <li><strong>Searches, index saves and index loads are faster, with the same
 results.</strong> Measured on one machine against 0.26.1’s code (median of
 interleaved rounds): on tokio + Django (6,300 files), text and regex
@@ -11513,7 +11552,8 @@ exact (2.0) &gt; prefix (1.5) &gt; substring and a small penalty for variables.<
 (8 MB stacks for tree-sitter, built in <code>main</code>); merges under the engine
 <code>RwLock</code> write lock.</li>
 <li><strong>Search</strong>: REST/gRPC handlers <code>spawn_blocking</code>, take <code>try_read</code> (503 +
-<code>Retry-After</code> while a writer holds the lock), and scan candidates with rayon.</li>
+<code>Retry-After</code> while a writer holds the lock), and scan candidates with rayon,
+each parallel step in its turn (<code>src/search/turns.rs</code>).</li>
 <li><strong>Watcher</strong>: one thread (8 MB stack), gathers events for 200 ms and applies
 them under one write lock via <code>incremental::apply_changes</code>.</li>
 <li><strong>Servers</strong>: tokio; graceful shutdown on SIGINT/SIGTERM saves the index.</li>
