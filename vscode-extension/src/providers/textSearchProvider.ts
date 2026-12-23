@@ -2,8 +2,6 @@
  * TextSearchProvider implementation for fast_code_search keyword search.
  *
  * Delegates all searches to the keyword server (trigram-based).
- * Semantic search is handled separately by {@link SemanticSearchProvider}
- * which implements the {@link vscode.AITextSearchProvider} interface.
  */
 
 import * as vscode from "vscode";

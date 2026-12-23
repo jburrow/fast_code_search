@@ -2,7 +2,7 @@
    fast_code_search web UI: design tokens and shared styles.
 
    Every colour, shadow and font the pages use is a variable here. Pages,
-   generated HTML (keyword.js, semantic.js, ...) and the Tailwind config
+   generated HTML (keyword.js, graph.js, ...) and the Tailwind config
    refer to these names, never to raw colours, so a theme only has to
    redefine the block below. static/tests/tokens.test.js fails the build
    when a hex colour appears anywhere else.
@@ -474,7 +474,7 @@ code.hljs { padding: 3px 5px; }
 }
 #query:disabled { opacity: 0.6; cursor: not-allowed; }
 
-/* ===== Index pages (diagnostics.html, diagnostics-semantic.html) ===== */
+/* ===== Index page (diagnostics.html) ===== */
 .status-banner {
     display: flex; align-items: center; gap: 1rem; padding: 1rem 1.5rem; margin-bottom: 1.5rem;
     background: var(--surface); border: 1px solid var(--line-strong); border-left-width: 6px;
@@ -507,7 +507,7 @@ code.hljs { padding: 3px 5px; }
 .stat-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 0.75rem; }
 .stat-item { background: var(--surface-1); border: 1px solid var(--border-soft); border-radius: var(--radius); padding: 0.75rem; }
 .stat-item .value { font-size: 1.5rem; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
-.stat-item .label, .chunk-item .label {
+.stat-item .label {
     font-family: var(--font-label); font-size: 0.68rem; font-weight: 600; color: var(--text-3);
     text-transform: var(--label-case); letter-spacing: var(--label-spacing);
 }

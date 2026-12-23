@@ -4,10 +4,6 @@ updates:
     directory: "/"
     schedule:
       interval: weekly
-    ignore:
-      # Pinned to =2.0.0-rc.10: rc.13+ breaks the ml-models build and the
-      # semantic engine is frozen (see Cargo.toml).
-      - dependency-name: ort
     groups:
       cargo-minor:
         update-types: ["minor", "patch"]

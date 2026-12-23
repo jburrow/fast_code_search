@@ -1,7 +1,6 @@
 //! File discovery utilities for walking directory trees and filtering files.
 //!
-//! Provides a unified file discovery mechanism used by both the keyword and semantic
-//! search indexers. Handles exclude patterns, binary file detection, and large file filtering.
+//! Provides the file discovery used by the indexer. Handles exclude patterns, binary file detection, and large file filtering.
 
 use crate::search::path_filter::PathFilter;
 use crate::utils::get_binary_extensions;

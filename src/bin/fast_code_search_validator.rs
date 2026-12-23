@@ -1,6 +1,6 @@
 //! Fast Code Search Validator
 //!
-//! Whitebox testing binary for validating both keyword and semantic search engines.
+//! Whitebox testing binary for validating the search engine.
 //! Generates a deterministic synthetic corpus, indexes it, and validates:
 //! - Index completeness (all needles findable)
 //! - Query option coverage (search, filter, regex, symbols)

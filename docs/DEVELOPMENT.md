@@ -69,10 +69,9 @@ Install these extensions:
 ```
 fast_code_search/
 ├── proto/
-│   ├── search.proto            # keyword gRPC service (Search, Index) + grpc.health.v1
-│   └── semantic_search.proto   # semantic engine service (feature "semantic")
+│   └── search.proto            # keyword gRPC service (Search, Index) + grpc.health.v1
 ├── src/
-│   ├── lib.rs                  # module tree; semantic* modules are cfg(feature = "semantic")
+│   ├── lib.rs                  # module tree
 │   ├── main.rs                 # keyword server binary: config, servers, indexer, watcher, shutdown
 │   ├── config.rs               # TOML config (deny_unknown_fields), validation, CLI overrides
 │   ├── telemetry.rs            # tracing subscriber + optional OTLP export
@@ -105,7 +104,7 @@ fast_code_search/
 │   ├── diagnostics/            # /api/diagnostics types and self-tests
 │   ├── utils.rs                # transcoding, binary detection, system limits
 │   ├── cli/                    # the `fcs` command-line client (docs/CLI.md)
-│   └── bin/                    # fcs, fast_code_search_semantic (feature), fast_code_search_validator
+│   └── bin/                    # fcs, fast_code_search_validator
 ├── static/                     # embedded web UI (Tailwind build in tailwind.css)
 ├── tailwind/                   # Tailwind 4 build inputs for static/tailwind.css
 ├── tests/integration_tests.rs  # end-to-end gRPC + HTTP tests on ephemeral ports
@@ -562,9 +561,7 @@ immutable, so a mistake means a new patch version, not an edit.
    cargo test
    ```
 
-3. **Merge** (squash) once CI is green. The Windows semantic test
-   `test_add_and_search` is a known flake; it is the only check that may be
-   red at merge, and only if it is the only one.
+3. **Merge** (squash) once CI is green.
 
 4. **Tag the merge commit and push the tag** (maintainer; tokens used by
    automation cannot push tags):

@@ -19,13 +19,6 @@ High-performance, in-memory code search service in Rust. Trigram indexing + symb
 | `src/server/service.rs` | gRPC streaming server (port 50051) |
 | `src/web/api.rs` | REST/JSON API via axum (port 8080) |
 | `src/web/symbols.rs` | `/api/symbols` and `/api/outline` for editor symbol providers (engine side: `src/search/engine/symbol_find.rs`) |
-| `src/semantic/engine.rs` | Semantic search coordinator |
-| `src/semantic/embeddings.rs` | TF-IDF / ONNX ML embeddings |
-| `src/semantic/chunking.rs` | Code chunking into functions/classes |
-| `src/semantic/vector_index.rs` | HNSW vector index for fast similarity search |
-| `src/semantic/config.rs` | Semantic search configuration (HNSW params) |
-| `src/semantic_server/service.rs` | Semantic gRPC server (port 50052) |
-| `src/semantic_web/api.rs` | Semantic REST API (port 8081) |
 | `proto/search.proto` | gRPC service definitions |
 | `docs/site/` | GitHub Pages static site (HTML/CSS/JS, deployed by `pages.yml`) |
 | `docs/site/index.html` | Main site page (features, CI status, benchmarks, coverage, changelog) |
@@ -37,7 +30,7 @@ High-performance, in-memory code search service in Rust. Trigram indexing + symb
 | Task | Steps |
 |------|-------|
 | **Add new language** | 1. Add tree-sitter dep to `Cargo.toml` 2. Update `language_for_file()` in `src/symbols/extractor.rs` 3. Add node type patterns in `extract_functions()` 4. Add tests |
-| **Modify gRPC API** | 1. Edit `proto/search.proto` and/or `proto/semantic_search.proto` 2. `cargo build` 3. Update `src/server/service.rs` and/or `src/semantic_server/service.rs` 4. Update corresponding client examples |
+| **Modify gRPC API** | 1. Edit `proto/search.proto` 2. `cargo build` 3. Update `src/server/service.rs` 4. Update corresponding client examples |
 | **Add REST endpoint** | Edit `src/web/api.rs` — params: `q` (query), `max`, `include`, `exclude`, `regex`, `symbols` |
 | **Add new scoring factor** | Edit `calculate_score()` in `src/search/engine.rs` |
 | **Change config options** | Edit `src/config.rs` — TOML config loaded at startup |
@@ -83,7 +76,7 @@ Use `anyhow::Result` with context for all error propagation.
 - **NEVER** kill running server processes to "check if running" - use a separate terminal or API call
 - Test API endpoints with `curl` or `Invoke-WebRequest` in a **new terminal**
 - If you need to rebuild, ask the user first or use a separate terminal
-- Server ports: keyword gRPC 50051 + web 8080, semantic gRPC 50052 + web 8081
+- Server ports: gRPC 50051, web 8080
 
 ## Before Every Commit
 
@@ -167,18 +160,6 @@ cargo run --release --bin fast_code_search_validator -- --json
 
 > Source: `src/bin/fast_code_search_validator.rs`, `src/bin/validator/corpus.rs`
 
-## Semantic Search (Optional)
-
-Requires `ml-models` feature + ONNX Runtime 1.18-1.22:
-
-```bash
-cargo build --release --bin fast_code_search_semantic --features ml-models
-```
-
-Windows: Use `scripts\run_semantic_server.ps1` (sets `ORT_DYLIB_PATH`).
-
-> See [docs/semantic/SEMANTIC_SEARCH_README.md](../docs/semantic/SEMANTIC_SEARCH_README.md) for setup.
-
 ## Documentation Updates
 
 When changing code, update in the same PR:
@@ -193,50 +174,11 @@ When changing code, update in the same PR:
 
 Instruction governance source: `docs/internal/INSTRUCTION_FILES_BLUEPRINT.md`
 
-## Web UI Architecture & Consistency
+## Web UI
 
-### Two Parallel Search Interfaces
-
-| Aspect | Keyword Search (`index.html`) | Semantic Search (`semantic.html`) |
-|--------|------|------|
-| **File** | `static/index.html` + `static/keyword.js` | `static/semantic.html` + `static/semantic.js` |
-| **Features** | Advanced: regex, filtering, symbols, ranking, context lines | Simplified: basic semantic matching only |
-| **Result Interaction** | Hover tooltips + full-file modal viewer | Read-only card display (no tooltips/modal) |
-| **UI Framework** | Tailwind CSS + custom layout | Tailwind CSS + custom layout |
-
-### Consistent Behaviors (Must Stay in Sync)
-
-Both UIs **must maintain consistency** in:
-1. **Search History** — localStorage (`fcs_history` / `fcs_sem_history`) via `loadHistory()` / `saveToHistory()`
-2. **Settings Persistence** — localStorage (`fcs_settings` / `fcs_sem_settings`) via `loadSettingsToStorage()`
-3. **URL State** — query parameter sync via `syncUrlFromState()` and `loadStateFromUrl()`
-4. **Index Readiness** — shared `searchReadiness` object from `common.js` (progress, WebSocket, readiness signals)
-5. **Backend Health** — both call `checkBackendHealth()` and render status banners identically
-6. **HTML Escaping** — both use `escapeHtml()` from `common.js` to prevent XSS
-7. **Language Badges** — both use `langClassForPath()` from `common.js` for consistent language coloring
-8. **Loading/Error States** — both use `showLoading()` / `showError()` from `common.js`
-
-### UI-Specific Behaviors (Do NOT Transfer)
-
-**Keyword Search Only:**
-- Context tooltip system (`hideContextTooltipImmediately()`, `showContextTooltip()`, `_ctxTooltip`) — **Tooltip must dismiss immediately when viewing a file to prevent lingering underneath the modal**
-- Full-file modal viewer (`showFileModal()`, `closeFileModal()`)
-- Regex mode, symbol-only filtering, ranking mode selection
-- Context lines display in results
-- Path filtering (include/exclude patterns)
-
-**Semantic Search Only:**
-- Similarity score bar visualization
-- Chunk type badges (function, class, module — not in keyword search)
-- Simplified 1-step result display (no drill-down)
-
-### When Updating Frontend Code
-
-1. **Shared code** (in `common.js`): Update both UIs via the shared function
-2. **Keyword-only features**: Update `keyword.js` only; never port to semantic unless UX parity is intentional
-3. **Semantic-only features**: Update `semantic.js` only; never port to keyword (would overcomplicate the interface)
-4. **New shared feature** (e.g., a new badge type, new localStorage key): Add to `common.js` first, then use in both UIs
-5. **After any edit to common.js**: Test both `index.html` **and** `semantic.html` in the browser to confirm consistency
+The search page is `static/index.html` + `static/keyword.js`; helpers shared
+with the graph and index pages are in `static/common.js` and `static/lib/`.
+Escape anything from a file or a query with `escapeHtml()`.
 
 ### Tooltip Cleanup (Keyword UI)
 

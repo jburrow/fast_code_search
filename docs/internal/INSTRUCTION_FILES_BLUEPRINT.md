@@ -82,8 +82,8 @@ Apply these rules to avoid conflicts:
 
 1. **Testing policy**: use “integration tests prioritized, plus targeted unit tests for module logic.”
 2. **Docs policy**: user-visible changes require `CHANGELOG.md` updates.
-3. **API/proto policy**: gRPC changes must consider both `proto/search.proto` and `proto/semantic_search.proto` where relevant.
-4. **Port references**: keep keyword vs semantic ports consistent across all docs.
+3. **API/proto policy**: gRPC changes must consider `proto/search.proto` where relevant.
+4. **Port references**: keep the gRPC and web ports consistent across all docs.
 5. **Platform setup**: include Windows path for required tools where Linux/macOS commands are shown.
 6. **Repeated facts**: a number or behaviour stated in more than one doc is updated everywhere in the PR that changes it, and benchmark numbers name the workflow run and commit they come from.
 
