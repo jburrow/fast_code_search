@@ -1,0 +1,86 @@
+# Accepted missed mutants for src/search/engine/text.rs (workflow
+# "Mutants"). Each one cannot change what a search returns; say why.
+
+# One more, overlapping, load of bytes already looked at; or the last load
+# (which ends at the end of the text) covers what the shorter loop left.
+src/search/engine/text.rs: replace < with <= in AsciiCiNeedle<'a>::contains_bytes
+src/search/engine/text.rs: replace + with * in AsciiCiNeedle<'a>::contains_bytes
+src/search/engine/text.rs: replace < with <= in AsciiCiNeedle<'a>::contains_bytes
+src/search/engine/text.rs: replace + with * in AsciiCiNeedle<'a>::contains_bytes
+# More candidates than needed: each one is compared in full before it counts.
+src/search/engine/text.rs: replace & with | in AsciiCiNeedle<'a>::contains_bytes
+src/search/engine/text.rs: replace & with | in AsciiCiNeedle<'a>::contains_bytes
+src/search/engine/text.rs: replace & with | in AsciiCiNeedle<'a>::contains_bytes
+src/search/engine/text.rs: replace & with | in AsciiCiNeedle<'a>::contains_bytes
+src/search/engine/text.rs: replace & with | in AsciiCiNeedle<'a>::contains_bytes
+# A needle of two bytes has its first one at position 0: `+ 0` and `- 0`.
+src/search/engine/text.rs: replace + with - in AsciiCiNeedle<'a>::contains_bytes
+# Not cut at the front, so the start is 0: `- 0` and `+ 0`.
+src/search/engine/text.rs: replace - with + in truncate_around_match_into
+src/search/engine/text.rs: replace - with + in truncate_around_match_into
+# Position 0 and the end are character boundaries.
+src/search/engine/text.rs: replace > with >= in find_char_boundary_floor
+src/search/engine/text.rs: replace < with <= in find_char_boundary_ceil
+src/search/engine/text.rs: replace > with >= in prev_char_start
+# Slower only: the general `trim_start` gives the same answer.
+src/search/engine/text.rs: replace ^ with | in trim_start_ascii_fast
+src/search/engine/text.rs: delete match arm b' ' | b'\t' in trim_start_ascii_fast
+src/search/engine/text.rs: replace match guard b > b' ' && b < 0x80 with false in trim_start_ascii_fast
+src/search/engine/text.rs: replace > with == in trim_start_ascii_fast
+src/search/engine/text.rs: replace > with >= in trim_start_ascii_fast
+src/search/engine/text.rs: replace < with <= in trim_start_ascii_fast
+src/search/engine/text.rs: replace < with == in trim_start_ascii_fast
+# Slower only: the cursor is a hint, and the binary search finds the line.
+src/search/engine/text.rs: replace < with == in SymbolLineMaps<'a>::line_slice
+src/search/engine/text.rs: replace < with > in SymbolLineMaps<'a>::line_slice
+src/search/engine/text.rs: replace - with / in SymbolLineMaps<'a>::line_slice
+src/search/engine/text.rs: replace + with * in SymbolLineMaps<'a>::line_slice
+src/search/engine/text.rs: replace + with * in SymbolLineMaps<'a>::line_slice
+src/search/engine/text.rs: replace && with || in SymbolLineMaps<'a>::line_slice
+src/search/engine/text.rs: replace < with <= in SymbolLineMaps<'a>::line_slice
+# The first symbol is compared twice.
+src/search/engine/text.rs: replace + with * in SymbolLineMaps<'a>::line_slice
+# Ties: either of two equally rare bytes will do.
+src/search/engine/text.rs: replace < with <= in select_rare_pair
+src/search/engine/text.rs: replace < with <= in select_rare_pair
+src/search/engine/text.rs: replace < with <= in select_rare_pair
+src/search/engine/text.rs: replace < with <= in select_rare_pair
+# The search itself turns down an empty needle and one longer than the text.
+src/search/engine/text.rs: replace || with && in for_each_ascii_ci_line_hit
+# Zero lines to count.
+src/search/engine/text.rs: replace > with >= in for_each_ascii_ci_line_hit
+src/search/engine/text.rs: replace > with >= in for_each_ascii_ci_line_hit_bytes
+# The text ends without a newline, and the search from past its end finds
+# nothing.
+src/search/engine/text.rs: replace < with <= in for_each_ascii_ci_line_hit
+src/search/engine/text.rs: replace < with <= in for_each_ascii_ci_line_hit_bytes
+# Which of two versions with the same answer runs.
+src/search/engine/text.rs: replace >= with < in count_newlines_fast
+src/search/engine/text.rs: replace && with || in count_newlines_fast
+src/search/engine/text.rs: replace < with <= in count_newlines_fast
+src/search/engine/text.rs: replace < with == in count_newlines_fast
+src/search/engine/text.rs: replace < with > in count_newlines_fast
+src/search/engine/text.rs: replace >= with < in is_ascii_no_nul_fast
+src/search/engine/text.rs: replace && with || in is_ascii_no_nul_fast
+# The general Unicode test gives the same answer for ASCII.
+src/search/engine/text.rs: replace match guard b.is_ascii() with false in is_word_char_at
+# No score is 0, so a floor of 0 cuts nothing either way; and the slack for
+# rounding in the bound is far below any difference between two scores.
+src/search/engine/text.rs: replace > with >= in calculate_score_inline_bounded
+src/search/engine/text.rs: replace > with >= in calculate_score_regex_inline
+src/search/engine/text.rs: replace * with / in calculate_score_regex_inline
+src/search/engine/text.rs: replace + with - in calculate_score_regex_inline
+# The slack for rounding, as above.
+src/search/engine/text.rs: replace * with / in calculate_score_inline_bounded
+src/search/engine/text.rs: replace + with - in calculate_score_inline_bounded
+# As above, or the same bound by accident (2 * 1.5 + 1.5 = 2 * 1.5 * 1.5).
+src/search/engine/text.rs: replace * with + in calculate_score_inline_bounded
+src/search/engine/text.rs: replace * with / in calculate_score_inline_bounded
+src/search/engine/text.rs: replace + with - in calculate_score_inline_bounded
+# Slower only: the longer way to the same start-of-line test.
+src/search/engine/text.rs: replace - with + in calculate_score_inline_bounded
+src/search/engine/text.rs: replace == with != in calculate_score_inline_bounded
+src/search/engine/text.rs: replace - with + in calculate_score_inline_bounded
+src/search/engine/text.rs: replace > with >= in calculate_score_inline_bounded
+src/search/engine/text.rs: replace - with + in calculate_score_regex_inline
+src/search/engine/text.rs: replace < with <= in calculate_score_regex_inline

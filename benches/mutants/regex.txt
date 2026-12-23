@@ -1,0 +1,83 @@
+# Accepted missed mutants for src/search/regex_search.rs (workflow
+# "Mutants"). Each one cannot change what a search returns; say why.
+
+# The size limits a pattern may compile to, a megabyte or so more or less.
+src/search/regex_search.rs: replace * with +
+src/search/regex_search.rs: replace * with +
+# Never reached: a literal next to the anchor becomes part of the anchor, so
+# the first step after it is always a class.
+src/search/regex_search.rs: replace AsciiChain::build_byte_table -> Box<[u8; 256]> with Box::new([0; 256])
+src/search/regex_search.rs: replace AsciiChain::build_byte_table -> Box<[u8; 256]> with Box::new([1; 256])
+src/search/regex_search.rs: delete match arm ChainAtom::Literal(lit) in AsciiChain::adj_range_for_first
+src/search/regex_search.rs: delete match arm ChainAtom::Literal(lit) in AsciiChain::adj_range_for_last
+src/search/regex_search.rs: replace += with *= in AsciiChain::match_forward_tail_after_adj
+src/search/regex_search.rs: replace += with -= in AsciiChain::match_forward_tail_after_adj
+src/search/regex_search.rs: replace + with * in AsciiChain::match_forward_tail_after_adj
+src/search/regex_search.rs: replace + with - in AsciiChain::match_forward_tail_after_adj
+src/search/regex_search.rs: replace > with < in AsciiChain::match_forward_tail_after_adj
+src/search/regex_search.rs: replace > with == in AsciiChain::match_forward_tail_after_adj
+src/search/regex_search.rs: replace > with >= in AsciiChain::match_forward_tail_after_adj
+src/search/regex_search.rs: replace || with && in AsciiChain::match_forward_tail_after_adj
+src/search/regex_search.rs: replace != with == in AsciiChain::match_forward_tail_after_adj
+src/search/regex_search.rs: replace -= with += in AsciiChain::match_backward_head_after_adj
+src/search/regex_search.rs: replace -= with /= in AsciiChain::match_backward_head_after_adj
+src/search/regex_search.rs: replace < with <= in AsciiChain::match_backward_head_after_adj
+src/search/regex_search.rs: replace < with == in AsciiChain::match_backward_head_after_adj
+src/search/regex_search.rs: replace < with > in AsciiChain::match_backward_head_after_adj
+src/search/regex_search.rs: replace + with * in AsciiChain::match_backward_head_after_adj
+src/search/regex_search.rs: replace + with - in AsciiChain::match_backward_head_after_adj
+src/search/regex_search.rs: replace || with && in AsciiChain::match_backward_head_after_adj
+src/search/regex_search.rs: replace - with + in AsciiChain::match_backward_head_after_adj
+src/search/regex_search.rs: replace - with / in AsciiChain::match_backward_head_after_adj
+src/search/regex_search.rs: replace != with == in AsciiChain::match_backward_head_after_adj
+src/search/regex_search.rs: replace -= with += in AsciiChain::match_backward_head_after_adj
+src/search/regex_search.rs: replace -= with /= in AsciiChain::match_backward_head_after_adj
+# The first byte of a class step is known to match and is skipped; without the
+# skip (`pos *= 1`, `pos /= 1`) the loop looks at it again.
+src/search/regex_search.rs: replace += with *= in AsciiChain::match_forward_tail_after_adj
+src/search/regex_search.rs: replace += with *= in AsciiChain::match_forward_tail_after_adj
+src/search/regex_search.rs: replace += with *= in AsciiChain::match_forward_tail_after_adj
+src/search/regex_search.rs: replace += with *= in AsciiChain::match_forward_tail_after_adj
+src/search/regex_search.rs: replace += with *= in AsciiChain::match_forward_tail_after_adj
+src/search/regex_search.rs: replace -= with /= in AsciiChain::match_backward_head_after_adj
+src/search/regex_search.rs: replace -= with /= in AsciiChain::match_backward_head_after_adj
+src/search/regex_search.rs: replace -= with /= in AsciiChain::match_backward_head_after_adj
+src/search/regex_search.rs: replace -= with /= in AsciiChain::match_backward_head_after_adj
+src/search/regex_search.rs: replace -= with /= in AsciiChain::match_backward_head_after_adj
+# `min > 1` only saves a comparison: with min 1 the byte just taken is enough.
+src/search/regex_search.rs: replace > with >= in AsciiChain::match_forward_tail_after_adj
+src/search/regex_search.rs: replace > with >= in AsciiChain::match_forward_tail_after_adj
+src/search/regex_search.rs: replace > with >= in AsciiChain::match_forward_tail_after_adj
+src/search/regex_search.rs: replace > with >= in AsciiChain::match_forward_tail_after_adj
+src/search/regex_search.rs: replace > with >= in AsciiChain::match_forward_tail_after_adj
+src/search/regex_search.rs: replace > with >= in AsciiChain::match_backward_head_after_adj
+src/search/regex_search.rs: replace > with >= in AsciiChain::match_backward_head_after_adj
+src/search/regex_search.rs: replace > with >= in AsciiChain::match_backward_head_after_adj
+src/search/regex_search.rs: replace > with >= in AsciiChain::match_backward_head_after_adj
+src/search/regex_search.rs: replace > with >= in AsciiChain::match_backward_head_after_adj
+# Never exactly equal: a suffix chain starts with a class of at least one byte,
+# and the length left was checked before.
+src/search/regex_search.rs: replace < with <= in AsciiChain::match_backward_head_after_adj
+# At `from == len` the search finds nothing in the empty rest and gives the same
+# answer.
+src/search/regex_search.rs: replace < with <= in AsciiChain::is_match_prefix_line
+src/search/regex_search.rs: replace < with <= in AsciiChain::is_match_suffix_line
+# After a `-` in a flag group nothing can turn multi-line matching on, so
+# stopping there is the same as remembering it.
+src/search/regex_search.rs: delete match arm b'-' in needs_multiline
+# Byte classes hold ASCII only here, at most 52 characters that fold to 32 or
+# fewer, so the limit of 64 is never met and the count need not be exact.
+src/search/regex_search.rs: replace - with / in small_class_folded_chars
+src/search/regex_search.rs: replace + with * in small_class_folded_chars
+src/search/regex_search.rs: replace > with == in small_class_folded_chars
+src/search/regex_search.rs: replace > with >= in small_class_folded_chars
+# With an ASCII-only check at the end, a non-ASCII literal before a letter in
+# any case is turned down there instead.
+src/search/regex_search.rs: replace || with && in try_compile_exact_literal::walk
+# `b` is at most 127, or the pattern is UTF-8 and its byte classes are ASCII.
+src/search/regex_search.rs: replace < with <= in class_ascii_mask_line_mode
+src/search/regex_search.rs: replace < with <= in class_ascii_mask_line_mode
+src/search/regex_search.rs: replace < with <= in try_compile_ascii_chain::flatten
+src/search/regex_search.rs: replace < with <= in extract_required_ascii_bytes::walk
+# The last atom is a literal, which the check passes over.
+src/search/regex_search.rs: replace - with / in try_compile_ascii_chain
