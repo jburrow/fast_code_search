@@ -277,6 +277,12 @@ impl SymbolNameIndex {
         }
     }
 
+    /// Whether the dictionary covers every file as it is now: a rebuild
+    /// would give the same one.
+    pub(super) fn is_current(&self) -> bool {
+        self.built && self.stale.is_empty() && self.files_seen <= self.built_files
+    }
+
     /// How many files the dictionary covers (files from this id on are new).
     #[cfg(test)]
     pub(super) fn built_files(&self) -> u32 {
