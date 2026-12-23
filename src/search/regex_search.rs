@@ -2615,4 +2615,54 @@ mod tests {
             assert!(compile_fast_path(&hir).is_none(), "{pattern:?}");
         }
     }
+
+    /// When a search may look at the lines holding a literal instead of
+    /// running the regex over whole files. A wrong "yes" to the first
+    /// question loses matches; a wrong answer to the second is only slow.
+    #[test]
+    fn lines_are_picked_by_a_literal_only_when_that_is_sound() {
+        let analysis = |pattern: &str| RegexAnalysis::analyze(pattern).unwrap();
+        for (pattern, literal, want) in [
+            (r"\w+_probe", "_probe", true),
+            (r"(?m)^\w+_probe\b", "_probe", true),
+            // Sound too, but `^` is parsed as the start of the text, so the
+            // regex runs over the whole file.
+            (r"^\w+_probe\b", "_probe", false),
+            // A match may start on another line than the literal's.
+            (r"\w+\n_probe", "_probe", false),
+            // Line by line, every line would be the start of the text.
+            (r"\A\w+_probe", "_probe", false),
+            // Letters outside ASCII have more forms than the scan knows.
+            (r"\w+_prübe", "_prübe", false),
+        ] {
+            let got = analysis(pattern).lines_must_hold(literal);
+            assert_eq!(got, want, "{pattern:?}");
+        }
+        for (pattern, literal, want) in [
+            (r"probe_\w+", "probe_", true),
+            (r"\bprobe_\w+", "PROBE_", true),
+            (r"\w+_probe", "_probe", false),
+            // One branch starts with it, the other does not.
+            (r"(?:probe_|other_)\w+", "probe_", false),
+            // The start is too short to skip along.
+            (r"pr\w+", "probe", false),
+        ] {
+            let got = analysis(pattern).starts_with_literal(literal);
+            assert_eq!(got, want, "{pattern:?}");
+        }
+    }
+
+    /// `\b` and `\w` keep their Unicode meaning on a line that needs it.
+    #[test]
+    fn a_line_is_matched_the_same_with_or_without_the_ascii_regex() {
+        let word = RegexAnalysis::analyze(r"\bprobe\w*").unwrap();
+        assert!(word.ascii_regex.is_some());
+        assert_eq!(word.find_in_line("a probe_x"), Some((2, 9)));
+        assert_eq!(word.find_in_line("aprobe"), None);
+        assert_eq!(word.find_in_line("éprobe"), None);
+        assert_eq!(word.find_in_line("é probeé"), Some((3, 10)));
+        let plain = RegexAnalysis::analyze(r"probe\w*").unwrap();
+        assert!(plain.ascii_regex.is_none());
+        assert_eq!(plain.find_in_line("aprobe_x"), Some((1, 8)));
+    }
 }
