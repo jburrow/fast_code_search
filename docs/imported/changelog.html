@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-1b5d8703.js";
+            window.path_to_searchindex_js = "../searchindex-ebd029a1.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-f9920e67.js"></script>
@@ -185,7 +185,18 @@
 <p>All notable changes to this project will be documented in this file.</p>
 <p>The format is based on <a href="https://keepachangelog.com/en/1.1.0/">Keep a Changelog</a>,
 and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semantic Versioning</a>.</p>
-<h2 id="unreleased"><a class="header" href="#unreleased"><a href="https://github.com/jburrow/fast_code_search/compare/v0.26.1...HEAD">Unreleased</a></a></h2>
+<h2 id="unreleased"><a class="header" href="#unreleased"><a href="https://github.com/jburrow/fast_code_search/compare/v0.27.0...HEAD">Unreleased</a></a></h2>
+<h2 id="0270---2026-12-24"><a class="header" href="#0270---2026-12-24"><a href="https://github.com/jburrow/fast_code_search/compare/v0.26.1...v0.27.0">0.27.0</a> - 2026-12-24</a></h2>
+<p>Searches that find everything, and servers that don’t pause. Three cases
+where a regex or symbol search could miss a match are fixed, one of them
+in every release since 0.25.0. A server no longer freezes searches after a
+restart or rescans the whole tree after a big branch switch, and one slow
+search no longer holds up everyone else’s. Searches in large repositories
+are faster, and the web UI keeps your search when you press Back.</p>
+<p><strong>Upgrading:</strong> replace the binaries and restart. The index format has not
+changed, so indexes saved by 0.26.x are loaded as they are, and no config
+change is needed. The experimental semantic search, which was never in the
+release archives or the container image, has been removed (see below).</p>
 <h3 id="removed"><a class="header" href="#removed">Removed</a></h3>
 <ul>
 <li>

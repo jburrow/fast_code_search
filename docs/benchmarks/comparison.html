@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-1b5d8703.js";
+            window.path_to_searchindex_js = "../searchindex-ebd029a1.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-f9920e67.js"></script>
@@ -215,9 +215,9 @@ forty milliseconds, and publishing that would have been dishonest.</li>
 </ul>
 <h2 id="results-on-the-ci-runner"><a class="header" href="#results-on-the-ci-runner">Results on the CI runner</a></h2>
 <!-- bench:comparison-run -->
-<p>From <a href="https://github.com/jburrow/fast_code_search/actions/runs/49436176282">run 49436176282</a>
-on commit <code>675770d</code> (2026-12-15, version 0.25.0): GitHub-hosted <code>ubuntu-latest</code>,
-AMD EPYC 9V45, 4 vCPU, ripgrep 15.1.0, ugrep 7.5.0.</p>
+<p>From <a href="https://github.com/jburrow/fast_code_search/actions/runs/51342488398">run 51342488398</a>
+on commit <code>68f471d</code> (2026-12-23, version 0.26.1): GitHub-hosted <code>ubuntu-latest</code>,
+AMD EPYC 9V74, 4 vCPU, ripgrep 15.1.0, ugrep 7.5.0.</p>
 <!-- /bench:comparison-run -->
 <!-- bench:comparison-table -->
 <p><strong>tokio 1.45.0 + Django 5.2</strong>, 7,601 files.</p>
@@ -227,13 +227,13 @@ AMD EPYC 9V45, 4 vCPU, ripgrep 15.1.0, ugrep 7.5.0.</p>
 <tr><th>Query</th><th>ripgrep</th><th>ugrep</th><th>fcs (client)</th><th>fcs (engine)</th></tr>
 </thead>
 <tbody>
-<tr><td>common word <code>return</code></td><td>49.1 ms</td><td>59.2 ms</td><td>16.3 ms</td><td>8.78 ms</td></tr>
-<tr><td>identifier <code>Config</code></td><td>41.5 ms</td><td>58.8 ms</td><td>11.7 ms</td><td>2.99 ms</td></tr>
-<tr><td>rare identifier <code>xq9zv_nothing_here</code></td><td>39.8 ms</td><td>62.1 ms</td><td>9.0 ms</td><td>0.02 ms</td></tr>
-<tr><td>two words <code>fn main</code></td><td>41.2 ms</td><td>57.9 ms</td><td>9.9 ms</td><td>0.98 ms</td></tr>
-<tr><td>regex with literal <code>fn\s+\w+\(</code></td><td>45.5 ms</td><td>120.4 ms</td><td>11.7 ms</td><td>3.26 ms</td></tr>
-<tr><td>regex, no literal <code>[a-z]+_[a-z]+_[a-z]+\(</code></td><td>54.9 ms</td><td>68.2 ms</td><td>24.9 ms</td><td>13.82 ms</td></tr>
-<tr><td>case-insensitive <code>(?i)unwrap\(</code></td><td>40.3 ms</td><td>61.3 ms</td><td>10.6 ms</td><td>1.52 ms</td></tr>
+<tr><td>common word <code>return</code></td><td>63.9 ms</td><td>65.2 ms</td><td>12.5 ms</td><td>7.96 ms</td></tr>
+<tr><td>identifier <code>Config</code></td><td>47.5 ms</td><td>63.6 ms</td><td>8.4 ms</td><td>2.98 ms</td></tr>
+<tr><td>rare identifier <code>xq9zv_nothing_here</code></td><td>44.8 ms</td><td>65.1 ms</td><td>5.8 ms</td><td>0.01 ms</td></tr>
+<tr><td>two words <code>fn main</code></td><td>44.9 ms</td><td>69.3 ms</td><td>6.8 ms</td><td>0.91 ms</td></tr>
+<tr><td>regex with literal <code>fn\s+\w+\(</code></td><td>51.3 ms</td><td>142.6 ms</td><td>8.6 ms</td><td>2.71 ms</td></tr>
+<tr><td>regex, no literal <code>[a-z]+_[a-z]+_[a-z]+\(</code></td><td>65.1 ms</td><td>96.0 ms</td><td>15.6 ms</td><td>11.13 ms</td></tr>
+<tr><td>case-insensitive <code>(?i)unwrap\(</code></td><td>46.8 ms</td><td>69.5 ms</td><td>6.9 ms</td><td>1.23 ms</td></tr>
 </tbody>
 </table>
 </div>

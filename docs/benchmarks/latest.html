@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-1b5d8703.js";
+            window.path_to_searchindex_js = "../searchindex-ebd029a1.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-f9920e67.js"></script>
@@ -216,8 +216,8 @@
 </script>
 <h2 id="pinned-run"><a class="header" href="#pinned-run">Pinned run</a></h2>
 <!-- bench:latest-run -->
-<p>From <a href="https://github.com/jburrow/fast_code_search/actions/runs/49436176282">run 49436176282</a>
-on commit <code>675770d</code> (2026-12-15, version 0.25.0), GitHub-hosted <code>ubuntu-latest</code> (AMD EPYC 9V45, 4 vCPU, Ubuntu 26.04).</p>
+<p>From <a href="https://github.com/jburrow/fast_code_search/actions/runs/51342488398">run 51342488398</a>
+on commit <code>68f471d</code> (2026-12-23, version 0.26.1), GitHub-hosted <code>ubuntu-latest</code> (AMD EPYC 9V74, 4 vCPU, Ubuntu 26.04).</p>
 <!-- /bench:latest-run -->
 <p>The <a href="https://github.com/jburrow/fast_code_search#benchmarks">README</a> carries the
 same numbers; the per-commit trend is at
@@ -236,11 +236,11 @@ measurements and the cost on small repositories.</p>
 <tr><th>Build</th><th>Value</th></tr>
 </thead>
 <tbody>
-<tr><td>Discovery</td><td>110 ms</td></tr>
-<tr><td>Build (read, trigrams, symbols, imports, merge)</td><td>262 ms, 23,947 files/s, 158.1 MB/s</td></tr>
-<tr><td>Resident memory after build</td><td>133 MB (process before build: 13.9 MB)</td></tr>
-<tr><td>Index save</td><td>103 ms (25.0 MB on disk)</td></tr>
-<tr><td>Index load, reconciling</td><td>26.8 ms</td></tr>
+<tr><td>Discovery</td><td>112 ms</td></tr>
+<tr><td>Build (read, trigrams, symbols, imports, merge)</td><td>237 ms, 26,440 files/s, 174.6 MB/s</td></tr>
+<tr><td>Resident memory after build</td><td>132 MB (process before build: 13.8 MB)</td></tr>
+<tr><td>Index save</td><td>98.0 ms (25.0 MB on disk)</td></tr>
+<tr><td>Index load, reconciling</td><td>25.8 ms</td></tr>
 </tbody>
 </table>
 </div>
@@ -250,19 +250,19 @@ measurements and the cost on small repositories.</p>
 <tr><th>Query</th><th>p50</th><th>p95</th></tr>
 </thead>
 <tbody>
-<tr><td>text, common word</td><td>5.61 ms</td><td>6.54 ms</td></tr>
-<tr><td>text, identifier</td><td>1.50 ms</td><td>1.78 ms</td></tr>
-<tr><td>text, no match</td><td>481 ns</td><td>630 ns</td></tr>
-<tr><td>text, short (two characters)</td><td>2.73 ms</td><td>3.29 ms</td></tr>
-<tr><td>text, full ranking</td><td>5.95 ms</td><td>8.54 ms</td></tr>
-<tr><td>text, path-filtered</td><td>2.55 ms</td><td>2.96 ms</td></tr>
-<tr><td>regex with literal</td><td>1.51 ms</td><td>1.88 ms</td></tr>
-<tr><td>regex, case-insensitive</td><td>593 µs</td><td>726 µs</td></tr>
-<tr><td>regex, no literal (full scan)</td><td>8.70 ms</td><td>9.23 ms</td></tr>
-<tr><td>symbol, exact</td><td>309 µs</td><td>501 µs</td></tr>
-<tr><td>symbol, prefix</td><td>537 µs</td><td>730 µs</td></tr>
-<tr><td>references</td><td>418 µs</td><td>542 µs</td></tr>
-<tr><td>incremental: modify one file</td><td>126 µs</td><td>528 µs</td></tr>
+<tr><td>text, common word</td><td>5.47 ms</td><td>6.03 ms</td></tr>
+<tr><td>text, identifier</td><td>1.62 ms</td><td>1.80 ms</td></tr>
+<tr><td>text, no match</td><td>381 ns</td><td>550 ns</td></tr>
+<tr><td>text, short (two characters)</td><td>2.71 ms</td><td>2.94 ms</td></tr>
+<tr><td>text, full ranking</td><td>5.50 ms</td><td>6.25 ms</td></tr>
+<tr><td>text, path-filtered</td><td>2.40 ms</td><td>2.86 ms</td></tr>
+<tr><td>regex with literal</td><td>1.58 ms</td><td>1.79 ms</td></tr>
+<tr><td>regex, case-insensitive</td><td>669 µs</td><td>993 µs</td></tr>
+<tr><td>regex, no literal (full scan)</td><td>7.69 ms</td><td>9.19 ms</td></tr>
+<tr><td>symbol, exact</td><td>377 µs</td><td>483 µs</td></tr>
+<tr><td>symbol, prefix</td><td>579 µs</td><td>687 µs</td></tr>
+<tr><td>references</td><td>468 µs</td><td>580 µs</td></tr>
+<tr><td>incremental: modify one file</td><td>136 µs</td><td>533 µs</td></tr>
 </tbody>
 </table>
 </div>

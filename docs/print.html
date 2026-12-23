@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "searchindex-1b5d8703.js";
+            window.path_to_searchindex_js = "searchindex-ebd029a1.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-f9920e67.js"></script>
@@ -287,7 +287,7 @@ and containers. Before a release is published, its musl archive is started
 on Ubuntu 20.04, Debian 11, AlmaLinux 8, Amazon Linux 2 and Alpine, indexes
 a public tree and must answer like <code>rg</code> (workflow “Release smoke”).</p>
 <p>The <code>gnu</code> archive links against the system glibc and needs one at least as
-new as the release runner’s. For v0.22.0 through v0.26.1 that is <strong>glibc 2.39</strong> (the
+new as the release runner’s. For v0.22.0 through v0.27.0 that is <strong>glibc 2.39</strong> (the
 binaries use <code>pidfd_spawnp</code> and <code>pidfd_getpid</code>, added in 2.39):</p>
 <div class="table-wrapper">
 <table>
@@ -316,12 +316,12 @@ identity.
 The checksum proves the file is intact; the signature proves it was built
 by this repository’s release workflow for this tag, and not merely
 uploaded by someone holding the account.</p>
-<pre><code class="language-bash">sha256sum -c fast_code_search-v0.26.1-x86_64-unknown-linux-musl.tar.gz.sha256
+<pre><code class="language-bash">sha256sum -c fast_code_search-v0.27.0-x86_64-unknown-linux-musl.tar.gz.sha256
 cosign verify-blob \
-  --bundle fast_code_search-v0.26.1-x86_64-unknown-linux-musl.tar.gz.sigstore.json \
+  --bundle fast_code_search-v0.27.0-x86_64-unknown-linux-musl.tar.gz.sigstore.json \
   --certificate-identity-regexp '^https://github.com/jburrow/fast_code_search/' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  fast_code_search-v0.26.1-x86_64-unknown-linux-musl.tar.gz
+  fast_code_search-v0.27.0-x86_64-unknown-linux-musl.tar.gz
 </code></pre>
 <p><a href="https://docs.sigstore.dev/cosign/installation/"><code>cosign</code></a> is a single
 binary; no key management is involved because the signing is keyless.</p>
@@ -340,7 +340,7 @@ its repository exists; until then use the archive, <code>cargo binstall</code> o
 container image.</p>
 <h2 id="container-image"><a class="header" href="#container-image">Container image</a></h2>
 <p>Every release from v0.13.0 is also published as
-<code>ghcr.io/jburrow/fast_code_search</code> (tags <code>latest</code>, <code>0.26</code>, <code>0.26.1</code>). The
+<code>ghcr.io/jburrow/fast_code_search</code> (tags <code>latest</code>, <code>0.27</code>, <code>0.27.0</code>). The
 image indexes whatever is mounted at <code>/src</code>, watches it for changes, and
 serves the web UI and REST API on port 8080 and gRPC on 50051 (add
 <code>--single-port</code> to the command, or <code>single_port = true</code> in its config, to
@@ -6853,8 +6853,8 @@ large the tree is, and ranks. Results are on the
 </script>
 <h2 id="pinned-run"><a class="header" href="#pinned-run">Pinned run</a></h2>
 <!-- bench:latest-run -->
-<p>From <a href="https://github.com/jburrow/fast_code_search/actions/runs/49436176282">run 49436176282</a>
-on commit <code>675770d</code> (2026-12-15, version 0.25.0), GitHub-hosted <code>ubuntu-latest</code> (AMD EPYC 9V45, 4 vCPU, Ubuntu 26.04).</p>
+<p>From <a href="https://github.com/jburrow/fast_code_search/actions/runs/51342488398">run 51342488398</a>
+on commit <code>68f471d</code> (2026-12-23, version 0.26.1), GitHub-hosted <code>ubuntu-latest</code> (AMD EPYC 9V74, 4 vCPU, Ubuntu 26.04).</p>
 <!-- /bench:latest-run -->
 <p>The <a href="https://github.com/jburrow/fast_code_search#benchmarks">README</a> carries the
 same numbers; the per-commit trend is at
@@ -6873,11 +6873,11 @@ measurements and the cost on small repositories.</p>
 <tr><th>Build</th><th>Value</th></tr>
 </thead>
 <tbody>
-<tr><td>Discovery</td><td>110 ms</td></tr>
-<tr><td>Build (read, trigrams, symbols, imports, merge)</td><td>262 ms, 23,947 files/s, 158.1 MB/s</td></tr>
-<tr><td>Resident memory after build</td><td>133 MB (process before build: 13.9 MB)</td></tr>
-<tr><td>Index save</td><td>103 ms (25.0 MB on disk)</td></tr>
-<tr><td>Index load, reconciling</td><td>26.8 ms</td></tr>
+<tr><td>Discovery</td><td>112 ms</td></tr>
+<tr><td>Build (read, trigrams, symbols, imports, merge)</td><td>237 ms, 26,440 files/s, 174.6 MB/s</td></tr>
+<tr><td>Resident memory after build</td><td>132 MB (process before build: 13.8 MB)</td></tr>
+<tr><td>Index save</td><td>98.0 ms (25.0 MB on disk)</td></tr>
+<tr><td>Index load, reconciling</td><td>25.8 ms</td></tr>
 </tbody>
 </table>
 </div>
@@ -6887,19 +6887,19 @@ measurements and the cost on small repositories.</p>
 <tr><th>Query</th><th>p50</th><th>p95</th></tr>
 </thead>
 <tbody>
-<tr><td>text, common word</td><td>5.61 ms</td><td>6.54 ms</td></tr>
-<tr><td>text, identifier</td><td>1.50 ms</td><td>1.78 ms</td></tr>
-<tr><td>text, no match</td><td>481 ns</td><td>630 ns</td></tr>
-<tr><td>text, short (two characters)</td><td>2.73 ms</td><td>3.29 ms</td></tr>
-<tr><td>text, full ranking</td><td>5.95 ms</td><td>8.54 ms</td></tr>
-<tr><td>text, path-filtered</td><td>2.55 ms</td><td>2.96 ms</td></tr>
-<tr><td>regex with literal</td><td>1.51 ms</td><td>1.88 ms</td></tr>
-<tr><td>regex, case-insensitive</td><td>593 µs</td><td>726 µs</td></tr>
-<tr><td>regex, no literal (full scan)</td><td>8.70 ms</td><td>9.23 ms</td></tr>
-<tr><td>symbol, exact</td><td>309 µs</td><td>501 µs</td></tr>
-<tr><td>symbol, prefix</td><td>537 µs</td><td>730 µs</td></tr>
-<tr><td>references</td><td>418 µs</td><td>542 µs</td></tr>
-<tr><td>incremental: modify one file</td><td>126 µs</td><td>528 µs</td></tr>
+<tr><td>text, common word</td><td>5.47 ms</td><td>6.03 ms</td></tr>
+<tr><td>text, identifier</td><td>1.62 ms</td><td>1.80 ms</td></tr>
+<tr><td>text, no match</td><td>381 ns</td><td>550 ns</td></tr>
+<tr><td>text, short (two characters)</td><td>2.71 ms</td><td>2.94 ms</td></tr>
+<tr><td>text, full ranking</td><td>5.50 ms</td><td>6.25 ms</td></tr>
+<tr><td>text, path-filtered</td><td>2.40 ms</td><td>2.86 ms</td></tr>
+<tr><td>regex with literal</td><td>1.58 ms</td><td>1.79 ms</td></tr>
+<tr><td>regex, case-insensitive</td><td>669 µs</td><td>993 µs</td></tr>
+<tr><td>regex, no literal (full scan)</td><td>7.69 ms</td><td>9.19 ms</td></tr>
+<tr><td>symbol, exact</td><td>377 µs</td><td>483 µs</td></tr>
+<tr><td>symbol, prefix</td><td>579 µs</td><td>687 µs</td></tr>
+<tr><td>references</td><td>468 µs</td><td>580 µs</td></tr>
+<tr><td>incremental: modify one file</td><td>136 µs</td><td>533 µs</td></tr>
 </tbody>
 </table>
 </div>
@@ -6964,9 +6964,9 @@ forty milliseconds, and publishing that would have been dishonest.</li>
 </ul>
 <h2 id="results-on-the-ci-runner"><a class="header" href="#results-on-the-ci-runner">Results on the CI runner</a></h2>
 <!-- bench:comparison-run -->
-<p>From <a href="https://github.com/jburrow/fast_code_search/actions/runs/49436176282">run 49436176282</a>
-on commit <code>675770d</code> (2026-12-15, version 0.25.0): GitHub-hosted <code>ubuntu-latest</code>,
-AMD EPYC 9V45, 4 vCPU, ripgrep 15.1.0, ugrep 7.5.0.</p>
+<p>From <a href="https://github.com/jburrow/fast_code_search/actions/runs/51342488398">run 51342488398</a>
+on commit <code>68f471d</code> (2026-12-23, version 0.26.1): GitHub-hosted <code>ubuntu-latest</code>,
+AMD EPYC 9V74, 4 vCPU, ripgrep 15.1.0, ugrep 7.5.0.</p>
 <!-- /bench:comparison-run -->
 <!-- bench:comparison-table -->
 <p><strong>tokio 1.45.0 + Django 5.2</strong>, 7,601 files.</p>
@@ -6976,13 +6976,13 @@ AMD EPYC 9V45, 4 vCPU, ripgrep 15.1.0, ugrep 7.5.0.</p>
 <tr><th>Query</th><th>ripgrep</th><th>ugrep</th><th>fcs (client)</th><th>fcs (engine)</th></tr>
 </thead>
 <tbody>
-<tr><td>common word <code>return</code></td><td>49.1 ms</td><td>59.2 ms</td><td>16.3 ms</td><td>8.78 ms</td></tr>
-<tr><td>identifier <code>Config</code></td><td>41.5 ms</td><td>58.8 ms</td><td>11.7 ms</td><td>2.99 ms</td></tr>
-<tr><td>rare identifier <code>xq9zv_nothing_here</code></td><td>39.8 ms</td><td>62.1 ms</td><td>9.0 ms</td><td>0.02 ms</td></tr>
-<tr><td>two words <code>fn main</code></td><td>41.2 ms</td><td>57.9 ms</td><td>9.9 ms</td><td>0.98 ms</td></tr>
-<tr><td>regex with literal <code>fn\s+\w+\(</code></td><td>45.5 ms</td><td>120.4 ms</td><td>11.7 ms</td><td>3.26 ms</td></tr>
-<tr><td>regex, no literal <code>[a-z]+_[a-z]+_[a-z]+\(</code></td><td>54.9 ms</td><td>68.2 ms</td><td>24.9 ms</td><td>13.82 ms</td></tr>
-<tr><td>case-insensitive <code>(?i)unwrap\(</code></td><td>40.3 ms</td><td>61.3 ms</td><td>10.6 ms</td><td>1.52 ms</td></tr>
+<tr><td>common word <code>return</code></td><td>63.9 ms</td><td>65.2 ms</td><td>12.5 ms</td><td>7.96 ms</td></tr>
+<tr><td>identifier <code>Config</code></td><td>47.5 ms</td><td>63.6 ms</td><td>8.4 ms</td><td>2.98 ms</td></tr>
+<tr><td>rare identifier <code>xq9zv_nothing_here</code></td><td>44.8 ms</td><td>65.1 ms</td><td>5.8 ms</td><td>0.01 ms</td></tr>
+<tr><td>two words <code>fn main</code></td><td>44.9 ms</td><td>69.3 ms</td><td>6.8 ms</td><td>0.91 ms</td></tr>
+<tr><td>regex with literal <code>fn\s+\w+\(</code></td><td>51.3 ms</td><td>142.6 ms</td><td>8.6 ms</td><td>2.71 ms</td></tr>
+<tr><td>regex, no literal <code>[a-z]+_[a-z]+_[a-z]+\(</code></td><td>65.1 ms</td><td>96.0 ms</td><td>15.6 ms</td><td>11.13 ms</td></tr>
+<tr><td>case-insensitive <code>(?i)unwrap\(</code></td><td>46.8 ms</td><td>69.5 ms</td><td>6.9 ms</td><td>1.23 ms</td></tr>
 </tbody>
 </table>
 </div>
@@ -8056,7 +8056,18 @@ scenario, <code>tests/lifecycle_model.rs</code> and <code>tests/branch_oracle.rs
 <p>All notable changes to this project will be documented in this file.</p>
 <p>The format is based on <a href="https://keepachangelog.com/en/1.1.0/">Keep a Changelog</a>,
 and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semantic Versioning</a>.</p>
-<h2 id="unreleased"><a class="header" href="#unreleased"><a href="https://github.com/jburrow/fast_code_search/compare/v0.26.1...HEAD">Unreleased</a></a></h2>
+<h2 id="unreleased"><a class="header" href="#unreleased"><a href="https://github.com/jburrow/fast_code_search/compare/v0.27.0...HEAD">Unreleased</a></a></h2>
+<h2 id="0270---2026-12-24"><a class="header" href="#0270---2026-12-24"><a href="https://github.com/jburrow/fast_code_search/compare/v0.26.1...v0.27.0">0.27.0</a> - 2026-12-24</a></h2>
+<p>Searches that find everything, and servers that don’t pause. Three cases
+where a regex or symbol search could miss a match are fixed, one of them
+in every release since 0.25.0. A server no longer freezes searches after a
+restart or rescans the whole tree after a big branch switch, and one slow
+search no longer holds up everyone else’s. Searches in large repositories
+are faster, and the web UI keeps your search when you press Back.</p>
+<p><strong>Upgrading:</strong> replace the binaries and restart. The index format has not
+changed, so indexes saved by 0.26.x are loaded as they are, and no config
+change is needed. The experimental semantic search, which was never in the
+release archives or the container image, has been removed (see below).</p>
 <h3 id="removed"><a class="header" href="#removed">Removed</a></h3>
 <ul>
 <li>
