@@ -34,6 +34,9 @@ const PATTERNS: usize = 40;
 const LITERALS: &[&str] = &[
     "fn", "ab", "aa", "aba", "(", "_", "::", "x", "let ", "->", "a", "Ab", "=", "abc_", "\"", ".",
 ];
+/// Literals the index can look up (3 bytes and more), some with an `s` or
+/// `k`, which `ſ` and the Kelvin sign fold to.
+const HELD: &[&str] = &["aba", "abc_", "foo_bar", "let ", "sk_", "=fn(", "aaaa"];
 const CLASSES: &[&str] = &[
     r"\w",
     r"\s",
@@ -85,6 +88,9 @@ const PIECES: &[&str] = &[
     "f0",
     "Z",
     "foo_bar",
+    "sk_",
+    "SK_",
+    "=fn(",
     "é",
     "ſ",
     "\u{212A}",
@@ -109,6 +115,43 @@ fn chain(rng: &mut StdRng) -> String {
             p.push_str(pick(rng, CLASSES));
             p.push_str(pick(rng, REPEATS));
         }
+    }
+    if rng.random_bool(0.25) {
+        p.insert_str(0, "(?i)");
+    }
+    p
+}
+
+/// A literal long enough for the index among classes, with word boundaries,
+/// line anchors and alternations: patterns the hand-written scanners leave
+/// to the regex engine, which then runs only on lines that hold the literal.
+fn around_a_literal(rng: &mut StdRng) -> String {
+    let mut p = String::new();
+    let edge = |rng: &mut StdRng, p: &mut String| match rng.random_range(0..6) {
+        0..3 => p.push_str(r"\b"),
+        3 => p.push_str(r"\B"),
+        _ => {}
+    };
+    if rng.random_bool(0.15) {
+        p.push('^');
+    }
+    edge(rng, &mut p);
+    for _ in 0..rng.random_range(0..3) {
+        p.push_str(pick(rng, CLASSES));
+        p.push_str(pick(rng, REPEATS));
+    }
+    p.push_str(&regex_syntax::escape(pick(rng, HELD)));
+    edge(rng, &mut p);
+    if rng.random_bool(0.5) {
+        p.push_str(pick(rng, CLASSES));
+        p.push_str(pick(rng, REPEATS));
+    }
+    if rng.random_bool(0.2) {
+        p.push_str("(ab|x|let )");
+    }
+    edge(rng, &mut p);
+    if rng.random_bool(0.15) {
+        p.push('$');
     }
     if rng.random_bool(0.25) {
         p.insert_str(0, "(?i)");
@@ -299,6 +342,44 @@ fn chain_shortcuts_match_a_plain_regex_engine() {
     assert!(
         suffix * 50 > patterns,
         "{suffix} suffix chains of {patterns}"
+    );
+    assert!(hits > patterns, "{hits} hits for {patterns} patterns");
+}
+
+#[test]
+fn searching_by_the_required_literal_matches_a_plain_regex_engine() {
+    let (mut patterns, mut by_literal, mut hits) = (0usize, 0usize, 0usize);
+    for seed in seeds() {
+        let mut rng = StdRng::seed_from_u64(seed);
+        let tree = Tree::new(&mut rng);
+        for _ in 0..PATTERNS {
+            let pattern = around_a_literal(&mut rng);
+            let re = regex::RegexBuilder::new(&pattern)
+                .crlf(true)
+                // As in fcs, `^` and `$` also match beside a stray `\r`
+                // (see the book's matching page).
+                .multi_line(true)
+                .build()
+                .unwrap();
+            let plain = tree.plain(&re);
+            patterns += 1;
+            hits += plain.len();
+            let analysis = RegexAnalysis::analyze(&pattern).unwrap();
+            by_literal += usize::from(
+                analysis.fast_path.is_none()
+                    && analysis.constraints.iter().any(|group| {
+                        matches!(group.as_slice(), [l] if analysis.lines_must_hold(l)
+                            && !analysis.starts_with_literal(l))
+                    }),
+            );
+            let fcs = tree.fcs(&pattern, SearchMode::Regex, true);
+            tree.compare(seed, &format!("regex {pattern:?}"), &fcs, &plain);
+        }
+    }
+    println!("{patterns} patterns, {by_literal} by literal, {hits} hits");
+    assert!(
+        by_literal * 4 > patterns,
+        "{by_literal} searched by literal of {patterns}"
     );
     assert!(hits > patterns, "{hits} hits for {patterns} patterns");
 }

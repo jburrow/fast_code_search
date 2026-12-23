@@ -50,10 +50,16 @@ and restrict `include_extensions`.
   `search.min_match_budget` trades page-1 quality for memory and time.
 - **Regex.** Literals extracted from the pattern pre-filter through the
   index; a pattern with no required literal scans every file. Line-mode
-  patterns run in one pass per file.
+  patterns run in one pass per file. When every match must hold a literal
+  that is not at the pattern's start (`\b\w+_lock\b`), only the lines that
+  hold it are matched against the pattern.
 - **Concurrency.** `max_concurrent_searches` (shared by REST and gRPC) bounds
   the blocking threads; beyond it the server answers 503 with `Retry-After`
-  rather than queueing.
+  rather than queueing. The searches let in take turns on the search threads,
+  one parallel step at a time, and the next turn goes to the search that has
+  had the least time so far. A cheap search is answered soon beside slow
+  ones, and none is left waiting until the others are done (see
+  [Turns](../how-it-works/candidates.md#turns)).
 
 ## Incremental updates
 

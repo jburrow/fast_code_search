@@ -11,6 +11,7 @@ pub mod query_syntax;
 pub mod ranking;
 pub mod regex_search;
 pub mod request;
+pub mod turns;
 pub mod watch_loop;
 pub mod watcher;
 

@@ -81,3 +81,6 @@ src/search/regex_search.rs: replace < with <= in try_compile_ascii_chain::flatte
 src/search/regex_search.rs: replace < with <= in extract_required_ascii_bytes::walk
 # The last atom is a literal, which the check passes over.
 src/search/regex_search.rs: replace - with / in try_compile_ascii_chain
+# The Unicode regex gives an ASCII line the same match, only slower beside
+# text that is not ASCII.
+src/search/regex_search.rs: replace match guard line.is_ascii() with false in RegexAnalysis::find_in_line

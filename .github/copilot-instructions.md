@@ -14,6 +14,7 @@ High-performance, in-memory code search service in Rust. Trigram indexing + symb
 | `src/dependencies/mod.rs` | Import graph for PageRank-style scoring |
 | `src/search/engine.rs` | Core parallel search with rayon + scoring |
 | `src/search/regex_search.rs` | Regex pattern analysis for trigram acceleration |
+| `src/search/turns.rs` | Turns on the shared search threads, so many searches at once are answered fairly |
 | `src/search/path_filter.rs` | Glob-based include/exclude filtering |
 | `src/server/service.rs` | gRPC streaming server (port 50051) |
 | `src/web/api.rs` | REST/JSON API via axum (port 8080) |

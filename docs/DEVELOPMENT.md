@@ -265,7 +265,8 @@ exact (2.0) > prefix (1.5) > substring and a small penalty for variables.
   (8 MB stacks for tree-sitter, built in `main`); merges under the engine
   `RwLock` write lock.
 - **Search**: REST/gRPC handlers `spawn_blocking`, take `try_read` (503 +
-  `Retry-After` while a writer holds the lock), and scan candidates with rayon.
+  `Retry-After` while a writer holds the lock), and scan candidates with rayon,
+  each parallel step in its turn (`src/search/turns.rs`).
 - **Watcher**: one thread (8 MB stack), gathers events for 200 ms and applies
   them under one write lock via `incremental::apply_changes`.
 - **Servers**: tokio; graceful shutdown on SIGINT/SIGTERM saves the index.

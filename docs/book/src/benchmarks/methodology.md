@@ -76,7 +76,11 @@ finished the whole job in 18 minutes, against 20 for the run before it.
   name present in a few; "no match" a string in none (which measures
   candidate rejection alone).
 - Regex cases: a pattern with a required literal, a case-insensitive one,
-  and one with no literal (a full scan).
+  one with no literal (a full scan), and one whose literal is not at its
+  start (`\b\w+_lock\b`).
+- "Concurrent" is 16 clients on one engine for five seconds, each sending
+  its next search as soon as it has an answer, over five kinds of search:
+  the median and the slowest answer. Every other query is timed alone.
 - The incremental case rewrites one file and applies the change through
   the same path the watcher uses, after saving a checkpoint of the built
   index as a server does once a build is done (`save_after_build`, on by
@@ -147,7 +151,7 @@ cargo run --release --example ranking_quality -- … --explain 'struct Runtime' 
 ## Correctness against ripgrep
 
 Fast and well ranked is worthless if a match is missing. A backtest runs
-154 searches through fcs and through ripgrep on the same trees and fails on
+157 searches through fcs and through ripgrep on the same trees and fails on
 any line one finds and the other does not; see [Correctness against
 ripgrep](correctness.md) for how it works and how to extend it.
 

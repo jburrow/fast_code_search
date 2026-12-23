@@ -38,7 +38,12 @@ set is a superset of the files the compiled regex actually matches.
 Candidates are then read and verified: the text query is searched with a
 whole-buffer scan (memchr-based, or a Unicode case fold when needed) that
 resolves line boundaries only at hits; a regex is compiled once per query
-with `(?mR)` and run in one pass per file with one hit per line. Symbol
+with `(?mR)` and run in one pass per file with one hit per line. When a
+required literal is not what a match starts with, the scan looks for that
+literal instead and runs the regex only on the lines that hold it (the
+literal in the fewest files, if there are several); on lines of plain ASCII
+a pattern with `\b` uses ASCII word boundaries, which mean the same there
+and spare the regex engine its slow Unicode path. Symbol
 queries match definition names through a dictionary of every distinct
 case-folded name (one string, searched with `memmem`) that lists the files
 defining each name and the kinds of symbol it names there. A
@@ -49,6 +54,18 @@ and the dictionary is rebuilt once a sixteenth of the files with symbols
 (at least 256) have changed. Reference queries look up the interned
 identifier in each candidate's reference table and verify the position
 against the current content.
+
+## Turns
+
+All searches share one thread pool. A search reads its candidates in
+parallel steps of up to 4,096 files, and each step waits for a turn; one
+step for every two search threads runs at once. The next turn goes to the
+search that has had the least time on the threads. A new search starts level
+with the ones already there, not from zero, so a stream of new searches
+cannot hold back an old one for ever. Turns share the machine out, they do
+not make it faster: with many searches at once the slowest answers come much
+sooner and typical ones somewhat later. The watcher and `/api/check` have
+threads of their own; the index build shares these and takes no turns.
 
 ## Budgets
 
