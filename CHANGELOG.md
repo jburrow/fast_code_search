@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-24
+
+Searches that find everything, and servers that don't pause. Three cases
+where a regex or symbol search could miss a match are fixed, one of them
+in every release since 0.25.0. A server no longer freezes searches after a
+restart or rescans the whole tree after a big branch switch, and one slow
+search no longer holds up everyone else's. Searches in large repositories
+are faster, and the web UI keeps your search when you press Back.
+
+**Upgrading:** replace the binaries and restart. The index format has not
+changed, so indexes saved by 0.26.x are loaded as they are, and no config
+change is needed.
+
 ### Performance
 
 - **No search is left waiting while many people search at once.** Searches
@@ -2911,7 +2924,8 @@ brew install protobuf
 cargo build --release
 ```
 
-[Unreleased]: https://github.com/jburrow/fast_code_search/compare/v0.26.1...HEAD
+[Unreleased]: https://github.com/jburrow/fast_code_search/compare/v0.27.0...HEAD
+[0.27.0]: https://github.com/jburrow/fast_code_search/compare/v0.26.1...v0.27.0
 [0.26.1]: https://github.com/jburrow/fast_code_search/compare/v0.26.0...v0.26.1
 [0.26.0]: https://github.com/jburrow/fast_code_search/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/jburrow/fast_code_search/compare/v0.24.0...v0.25.0
