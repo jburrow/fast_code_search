@@ -60,6 +60,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   51 for another.
 - With **Regex** on, a search that finds nothing now says when `lang:`,
   `file:` or another operator was read as part of the pattern.
+- **`fcs check` no longer reports a false difference in Latin-1 and other
+  non-UTF-8 files.** fcs converts such files to UTF-8, while ripgrep by
+  itself reads their raw bytes, so a made-up query that landed on a line
+  with an accented letter could be called a bug. The check now tells
+  ripgrep the file's encoding, and the two must agree there too. Search
+  results are unchanged.
 - Opening or reloading a link to a search no longer drops the recent
   searches list over its results. Click or type in the box to see it.
 
