@@ -104,7 +104,7 @@ async function main() {
         await page.locator('label:has(#regex-mode)').click();
 
         // Phone and tablet: the search button is in the box, big enough.
-        for (const [width, height] of [[390, 844], [820, 1000]]) {
+        for (const [width, height] of [[320, 640], [390, 844], [820, 1000]]) {
             await page.setViewportSize({ width, height });
             await page.goto(base);
             await page.waitForSelector('#start-examples .suggestion-btn');
@@ -113,6 +113,16 @@ async function main() {
             const [b, q] = [await button.boundingBox(), await box.boundingBox()];
             check(b && b.width >= 44 && b.height >= 44, `at ${width}px the search button is ${b?.width}x${b?.height}`);
             check(b && b.y >= q.y && b.y + b.height <= q.y + q.height && b.x + b.width <= q.x + q.width, `at ${width}px the search button is not in the box`);
+            // The mode buttons stand in full rows, one size, with nothing cut.
+            const modes = await page.$$eval('#mode-toggle-group > *', els => els.map((e) => {
+                const r = e.getBoundingClientRect();
+                return { y: Math.round(r.y), w: Math.round(r.width), h: r.height, cut: e.scrollWidth > e.clientWidth };
+            }));
+            const rows = Object.values(Object.groupBy(modes, m => m.y)).map(r => r.length);
+            check(new Set(rows).size === 1, `at ${width}px the mode buttons wrap unevenly: ${rows}`);
+            check(!modes.some(m => m.cut), `at ${width}px a mode button is cut off`);
+            check(modes.every(m => m.h >= 44), `at ${width}px a mode button is too low to tap`);
+            if (width < 768) check(Math.max(...modes.map(m => m.w)) - Math.min(...modes.map(m => m.w)) <= 1, `at ${width}px the mode buttons are not one size`);
             check(await wide() <= 0, `at ${width}px the start page is ${await wide()}px too wide`);
             await shot(`start-page-${width}`);
             await box.fill(query);

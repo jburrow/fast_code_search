@@ -57,7 +57,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ten imports above it, with **Show all**, where a busy file filled the
   screen with 60.
 - **On phones and tablets the search button is inside the search box**, not
-  a row of its own.
+  a row of its own. The mode buttons below it fill the width evenly, in two
+  rows of three on a phone, where they used to wrap unevenly.
 - **C# symbols and references come from a newer parser** (tree-sitter-c-sharp
   0.25), which knows C# 15 syntax. Calls written `a?.B()` are now references,
   and `namespace X;` lines are symbols. Over 7,116 files of Newtonsoft.Json,
