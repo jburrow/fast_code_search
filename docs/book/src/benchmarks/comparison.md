@@ -35,9 +35,9 @@ the benchmark workflow runs it on every push and the result appears on the
 ## Results on the CI runner
 
 <!-- bench:comparison-run -->
-From [run 49436176282](https://github.com/jburrow/fast_code_search/actions/runs/49436176282)
-on commit `675770d` (2026-12-15, version 0.25.0): GitHub-hosted `ubuntu-latest`,
-AMD EPYC 9V45, 4 vCPU, ripgrep 15.1.0, ugrep 7.5.0.
+From [run 51342488398](https://github.com/jburrow/fast_code_search/actions/runs/51342488398)
+on commit `68f471d` (2026-12-23, version 0.26.1): GitHub-hosted `ubuntu-latest`,
+AMD EPYC 9V74, 4 vCPU, ripgrep 15.1.0, ugrep 7.5.0.
 <!-- /bench:comparison-run -->
 
 <!-- bench:comparison-table -->
@@ -45,13 +45,13 @@ AMD EPYC 9V45, 4 vCPU, ripgrep 15.1.0, ugrep 7.5.0.
 
 | Query | ripgrep | ugrep | fcs (client) | fcs (engine) |
 |---|---|---|---|---|
-| common word `return` | 49.1 ms | 59.2 ms | 16.3 ms | 8.78 ms |
-| identifier `Config` | 41.5 ms | 58.8 ms | 11.7 ms | 2.99 ms |
-| rare identifier `xq9zv_nothing_here` | 39.8 ms | 62.1 ms | 9.0 ms | 0.02 ms |
-| two words `fn main` | 41.2 ms | 57.9 ms | 9.9 ms | 0.98 ms |
-| regex with literal `fn\s+\w+\(` | 45.5 ms | 120.4 ms | 11.7 ms | 3.26 ms |
-| regex, no literal `[a-z]+_[a-z]+_[a-z]+\(` | 54.9 ms | 68.2 ms | 24.9 ms | 13.82 ms |
-| case-insensitive `(?i)unwrap\(` | 40.3 ms | 61.3 ms | 10.6 ms | 1.52 ms |
+| common word `return` | 63.9 ms | 65.2 ms | 12.5 ms | 7.96 ms |
+| identifier `Config` | 47.5 ms | 63.6 ms | 8.4 ms | 2.98 ms |
+| rare identifier `xq9zv_nothing_here` | 44.8 ms | 65.1 ms | 5.8 ms | 0.01 ms |
+| two words `fn main` | 44.9 ms | 69.3 ms | 6.8 ms | 0.91 ms |
+| regex with literal `fn\s+\w+\(` | 51.3 ms | 142.6 ms | 8.6 ms | 2.71 ms |
+| regex, no literal `[a-z]+_[a-z]+_[a-z]+\(` | 65.1 ms | 96.0 ms | 15.6 ms | 11.13 ms |
+| case-insensitive `(?i)unwrap\(` | 46.8 ms | 69.5 ms | 6.9 ms | 1.23 ms |
 <!-- /bench:comparison-table -->
 
 The [latest results](latest.md) page shows the newest run. Hand-run laptop

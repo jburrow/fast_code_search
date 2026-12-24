@@ -37,7 +37,7 @@ on Ubuntu 20.04, Debian 11, AlmaLinux 8, Amazon Linux 2 and Alpine, indexes
 a public tree and must answer like `rg` (workflow "Release smoke").
 
 The `gnu` archive links against the system glibc and needs one at least as
-new as the release runner's. For v0.22.0 through v0.26.1 that is **glibc 2.39** (the
+new as the release runner's. For v0.22.0 through v0.27.0 that is **glibc 2.39** (the
 binaries use `pidfd_spawnp` and `pidfd_getpid`, added in 2.39):
 
 | Works (glibc 2.39+) | Does not (older glibc) |
@@ -66,12 +66,12 @@ by this repository's release workflow for this tag, and not merely
 uploaded by someone holding the account.
 
 ```bash
-sha256sum -c fast_code_search-v0.26.1-x86_64-unknown-linux-musl.tar.gz.sha256
+sha256sum -c fast_code_search-v0.27.0-x86_64-unknown-linux-musl.tar.gz.sha256
 cosign verify-blob \
-  --bundle fast_code_search-v0.26.1-x86_64-unknown-linux-musl.tar.gz.sigstore.json \
+  --bundle fast_code_search-v0.27.0-x86_64-unknown-linux-musl.tar.gz.sigstore.json \
   --certificate-identity-regexp '^https://github.com/jburrow/fast_code_search/' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  fast_code_search-v0.26.1-x86_64-unknown-linux-musl.tar.gz
+  fast_code_search-v0.27.0-x86_64-unknown-linux-musl.tar.gz
 ```
 
 [`cosign`](https://docs.sigstore.dev/cosign/installation/) is a single
@@ -101,7 +101,7 @@ container image.
 ## Container image
 
 Every release from v0.13.0 is also published as
-`ghcr.io/jburrow/fast_code_search` (tags `latest`, `0.26`, `0.26.1`). The
+`ghcr.io/jburrow/fast_code_search` (tags `latest`, `0.27`, `0.27.0`). The
 image indexes whatever is mounted at `/src`, watches it for changes, and
 serves the web UI and REST API on port 8080 and gRPC on 50051 (add
 `--single-port` to the command, or `single_port = true` in its config, to

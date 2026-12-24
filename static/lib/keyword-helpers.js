@@ -546,6 +546,76 @@ function nearestLine(lines, line) {
 }
 
 /**
+ * The match after (`delta` 1) or before (-1) `line`, going round at either
+ * end. `line` need not be a match itself (a definition, a clicked line).
+ * @param {number[]} lines - ascending line numbers
+ */
+function stepMatch(lines, line, delta) {
+    if (!lines.length) return null;
+    if (delta > 0) return lines.find(n => n > line) ?? lines[0];
+    return lines.findLast(n => n < line) ?? lines[lines.length - 1];
+}
+
+/** "3 of 81" when `line` is a match, "81 matches" when it is not. */
+function matchPosition(lines, line) {
+    const total = lines.length.toLocaleString('en-US');
+    const at = lines.indexOf(line);
+    if (at < 0) return `${total} match${lines.length === 1 ? '' : 'es'}`;
+    return `${(at + 1).toLocaleString('en-US')} of ${total}`;
+}
+
+/** `path:line`, as editors, grep and compilers write it. */
+function pathWithLine(path, line) {
+    return line > 0 ? `${path}:${line}` : path;
+}
+
+/**
+ * Fill in the server's `source_link` template for one line of a file.
+ * `{path}` is the path as results show it, `{root}` its first folder (the
+ * indexed folder's name), `{file}` the rest, `{line}` the line. Each path
+ * segment is URL-encoded, so a file's name cannot change where the link goes.
+ * @returns {{href: string, label: string, web: boolean}|null} null without
+ *   a template, or with one that would run a script in the page
+ */
+function sourceLink(template, path, line) {
+    const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(template || '');
+    if (!scheme || /^(javascript|vbscript|data)$/i.test(scheme[1])) return null;
+    const segments = path.split('/').map(encodeURIComponent);
+    const values = {
+        path: segments.join('/'),
+        root: segments[0],
+        file: segments.slice(1).join('/'),
+        line: String(Math.max(1, line || 1)),
+    };
+    const href = template.replace(/\{(path|root|file|line)\}/g, (_, name) => values[name]);
+    const web = /^https?$/i.test(scheme[1]);
+    const host = web ? href.slice(scheme[0].length).split(/[/?#]/)[0] : '';
+    return { href, web, label: web ? `Open on ${host}` : 'Open in editor' };
+}
+
+/** A symbol's kind as its language writes it: the index files a Rust `impl` block under class. */
+function outlineKind(kind, lang) {
+    return lang === 'rust' && kind === 'class' ? 'impl' : kind;
+}
+
+/**
+ * An `/api/outline` tree as rows, parents before their children.
+ * @returns {{name: string, kind: string, line: number, depth: number, from: number, to: number}[]}
+ *   `from`..`to` are the definition's own 1-based lines
+ */
+function outlineRows(symbols, depth = 0) {
+    return symbols.flatMap(s => [
+        { name: s.name, kind: s.kind, line: s.line, depth, from: s.range.start.line + 1, to: s.range.end.line + 1 },
+        ...outlineRows(s.children || [], depth + 1),
+    ]);
+}
+
+/** Index of the innermost outline row that `line` is inside, or -1. */
+function outlineRowAt(rows, line) {
+    return rows.findLastIndex(r => r.from <= line && line <= r.to);
+}
+
+/**
  * The lines to lay out so `line` is visible, given the window [from, to]
  * already rendered: grow it by up to `step` lines when `line` is that close
  * (like "Show more"), otherwise start a new window of `size` lines each side.
@@ -1236,6 +1306,13 @@ if (typeof module !== 'undefined' && module.exports) {
         matchLineNumbers,
         rulerMarks,
         nearestLine,
+        stepMatch,
+        matchPosition,
+        pathWithLine,
+        sourceLink,
+        outlineKind,
+        outlineRows,
+        outlineRowAt,
         windowFor,
         splitHighlightedHtml,
         snippetHighlightPrefix,

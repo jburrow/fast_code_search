@@ -572,6 +572,7 @@ function showSearchHistoryDropdown(dropdownEl, queryInput, storageKey, onSelectQ
         <button id="clear-history-btn" class="font-label label-case text-[10px] text-outline hover:text-black transition-colors">Clear all history</button>
     </div>`;
     dropdownEl.style.display = 'block';
+    dropdownEl.dataset.focusedIdx = '-1'; // a fresh list has nothing picked yet
 
     dropdownEl.querySelectorAll('.history-item').forEach(item => {
         item.addEventListener('mousedown', (e) => {

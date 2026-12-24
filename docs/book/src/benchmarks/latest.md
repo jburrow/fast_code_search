@@ -35,8 +35,8 @@
 ## Pinned run
 
 <!-- bench:latest-run -->
-From [run 49436176282](https://github.com/jburrow/fast_code_search/actions/runs/49436176282)
-on commit `675770d` (2026-12-15, version 0.25.0), GitHub-hosted `ubuntu-latest` (AMD EPYC 9V45, 4 vCPU, Ubuntu 26.04).
+From [run 51342488398](https://github.com/jburrow/fast_code_search/actions/runs/51342488398)
+on commit `68f471d` (2026-12-23, version 0.26.1), GitHub-hosted `ubuntu-latest` (AMD EPYC 9V74, 4 vCPU, Ubuntu 26.04).
 <!-- /bench:latest-run -->
 
 The [README](https://github.com/jburrow/fast_code_search#benchmarks) carries the
@@ -56,27 +56,27 @@ measurements and the cost on small repositories.
 
 | Build | Value |
 |---|---|
-| Discovery | 110 ms |
-| Build (read, trigrams, symbols, imports, merge) | 262 ms, 23,947 files/s, 158.1 MB/s |
-| Resident memory after build | 133 MB (process before build: 13.9 MB) |
-| Index save | 103 ms (25.0 MB on disk) |
-| Index load, reconciling | 26.8 ms |
+| Discovery | 112 ms |
+| Build (read, trigrams, symbols, imports, merge) | 237 ms, 26,440 files/s, 174.6 MB/s |
+| Resident memory after build | 132 MB (process before build: 13.8 MB) |
+| Index save | 98.0 ms (25.0 MB on disk) |
+| Index load, reconciling | 25.8 ms |
 
 | Query | p50 | p95 |
 |---|---|---|
-| text, common word | 5.61 ms | 6.54 ms |
-| text, identifier | 1.50 ms | 1.78 ms |
-| text, no match | 481 ns | 630 ns |
-| text, short (two characters) | 2.73 ms | 3.29 ms |
-| text, full ranking | 5.95 ms | 8.54 ms |
-| text, path-filtered | 2.55 ms | 2.96 ms |
-| regex with literal | 1.51 ms | 1.88 ms |
-| regex, case-insensitive | 593 µs | 726 µs |
-| regex, no literal (full scan) | 8.70 ms | 9.23 ms |
-| symbol, exact | 309 µs | 501 µs |
-| symbol, prefix | 537 µs | 730 µs |
-| references | 418 µs | 542 µs |
-| incremental: modify one file | 126 µs | 528 µs |
+| text, common word | 5.47 ms | 6.03 ms |
+| text, identifier | 1.62 ms | 1.80 ms |
+| text, no match | 381 ns | 550 ns |
+| text, short (two characters) | 2.71 ms | 2.94 ms |
+| text, full ranking | 5.50 ms | 6.25 ms |
+| text, path-filtered | 2.40 ms | 2.86 ms |
+| regex with literal | 1.58 ms | 1.79 ms |
+| regex, case-insensitive | 669 µs | 993 µs |
+| regex, no literal (full scan) | 7.69 ms | 9.19 ms |
+| symbol, exact | 377 µs | 483 µs |
+| symbol, prefix | 579 µs | 687 µs |
+| references | 468 µs | 580 µs |
+| incremental: modify one file | 136 µs | 533 µs |
 
 Ranking quality in the same run: precision@1 0.95, precision@5 0.97.
 <!-- /bench:latest-corpus -->
