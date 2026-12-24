@@ -22,9 +22,11 @@ can load there with parts of its styling missing.
   page size, context lines and the path filters (**SEARCH ONLY
   IN** and **SKIP PATHS**: globs separated by `,` or `;`). While a path
   filter is set, FILTER shows a count and the summary line shows each filter
-  with an × to remove it. Path filters are remembered between visits.
-- **MATCH CASE** (`Aa`) matches upper and lower case exactly, in every mode;
-  off, case is ignored in plain text and regex alike. The summary line
+  with an × to remove it. Path filters and modes are remembered between
+  visits, but never applied to a link that holds a search.
+- **MATCH CASE** (`Aa`) matches upper and lower case exactly in text, regex
+  and symbol searches; off, case is ignored. **REFERENCES** always match
+  case. The summary line
   says which applied ("ignoring case" or "matching case").
 - What you type is searched for as written, like `rg -F`: several words are
   one phrase, and quotes and a leading `-` are part of the text. The
@@ -51,7 +53,9 @@ can load there with parts of its styling missing.
   click a path to open the file. Five show at first, **Show more** lists
   up to fifty. Text and regex searches only. The count above the results
   includes them ("1 RESULT · 2 PATHS MATCH").
-- The URL carries the query and modes, so a link reproduces a search; Back
+- The URL carries the query, modes and path filters. A link shows everyone
+  the same search, whatever modes and filters they used last; only page
+  size and context lines stay the reader's own. Back
   returns to the previous one. The browser tab is named after the query, or
   after the file when one is open.
 
@@ -72,7 +76,8 @@ lists every place it is used:
   one line) and offers the ones that find something. It also says when a
   filter did not do what it looks like: `lang:nosuch` is not a language
   name, so it only matches files ending in `.nosuch`, and `path:src` is
-  text here (use `file:src`).
+  text here (use `file:src`). With **REGEX** on, `lang:`, `file:` and the
+  other operators are part of the pattern, not filters, and it says so.
 - An invalid regex shows where the pattern is wrong and offers to search
   the text literally or with its special characters escaped.
 
@@ -146,6 +151,11 @@ The buttons above the file act on the selected line (the marked one):
 `j` stops at every hit in rank order. Where a file has more hits than are
 shown it stops at **Show N more hits**, and after the last hit at **Load
 more**; Enter on either fetches them.
+
+For screen readers each hit is announced with its line number and code, and
+each file is a heading. The recent searches are a grid: ↓ ↑ pick one, and
+its remove button is reached with Tab. In the dependency explorer the views
+and the file list are one Tab stop each; arrow keys move inside them.
 
 ## Dependency explorer
 

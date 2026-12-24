@@ -1128,6 +1128,54 @@ function noResultNotes(query) {
 }
 
 /**
+ * Filters typed into a regex, which reads the whole query as the pattern:
+ * `lang:rust spawn` there means that very text.
+ * @param {string} query
+ * @returns {string[]}
+ */
+function regexFilterNotes(query) {
+    const s = String(query || '').trim();
+    return tokenizeQuery(s).filter((t) => t.op && t.arg !== null)
+        .map((t) => `With Regex on, ${s.slice(t.start, t.end)} is part of the pattern, not a filter.`);
+}
+
+/** URL params that say what is searched for, not how results are shown. */
+const SEARCH_PARAMS = ['q', 'include', 'exclude', 'rdeps', 'deps', 'branch', 'changed',
+    'regex', 'symbols', 'references', 'case'];
+
+/**
+ * Whether a page URL holds a search. What such a link leaves out is off: the
+ * page omits defaults when it writes the URL, so filling the gaps from the
+ * reader's last settings would show them another search than the sender's.
+ * @param {string} urlSearch location.search
+ */
+function isSearchLink(urlSearch) {
+    const params = new URLSearchParams(urlSearch || '');
+    return SEARCH_PARAMS.some((p) => params.has(p));
+}
+
+/** Longest stretch of code read out as the name of a hit's button. */
+const HIT_LABEL_CHARS = 200;
+
+/**
+ * The accessible name of a hit's line-number button, which holds the focus
+ * while j/k move through the hits: the line and its code.
+ */
+function hitLabel(result) {
+    if (!result.line_number) return 'file name match: open the file';
+    const code = [...String(result.content || '').trim()];
+    const text = code.length > HIT_LABEL_CHARS ? `${code.slice(0, HIT_LABEL_CHARS).join('')}…` : code.join('');
+    return `${result.line_number}: ${text || 'blank line'}`;
+}
+
+/** An error from a search, for the page: a failed fetch() has only the browser's words. */
+function searchErrorText(error) {
+    return error instanceof TypeError
+        ? 'The search did not reach the server. Check your connection and search again.'
+        : error.message;
+}
+
+/**
  * The browser tab's title: the open file, else the query, so several
  * searches can be told apart in tabs, history and bookmarks.
  */
@@ -1323,6 +1371,10 @@ if (typeof module !== 'undefined' && module.exports) {
         parseFileViewHash,
         resultsCountLabel,
         limitsHitDetail,
+        isSearchLink,
+        regexFilterNotes,
+        hitLabel,
+        searchErrorText,
         loadMoreRequest,
         formatDurationMs,
         searchMetaLabel,
