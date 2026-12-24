@@ -64,3 +64,15 @@ test('capModuleMap keeps the most connected folders and their edges', () => {
     assert.equal(capped.hidden, 1);
     assert.equal(G.capModuleMap(map, 5).hidden, 0);
 });
+
+test('distinctNames adds folders only until each file has its own name', () => {
+    const names = (paths) => [...G.distinctNames(paths)].sort().map(([, n]) => n);
+    assert.deepEqual(names(['a/tests/cache/tests.py', 'b/auth/tests.py', 'b/base.py']),
+        ['cache/tests.py', 'auth/tests.py', 'base.py']);
+    // The same folder name too: go one further, and no further for the rest
+    assert.deepEqual(names(['a/x/mod.rs', 'b/x/mod.rs', 'c/y/mod.rs']), ['a/x/mod.rs', 'b/x/mod.rs', 'y/mod.rs']);
+    // A path that is the end of another, and names that need their folder
+    assert.deepEqual(names(['lib.py', 'src/lib.py']), ['lib.py', 'src/lib.py']);
+    assert.deepEqual(names(['django/test/__init__.py', '__init__.py']), ['__init__.py', 'test/__init__.py']);
+    assert.deepEqual(names([]), []);
+});
