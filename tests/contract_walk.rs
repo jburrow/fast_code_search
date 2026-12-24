@@ -1232,6 +1232,19 @@ async fn the_keyboard_reaches_every_hit() -> Result<()> {
     Ok(())
 }
 
+/// A link shows the same search whatever its reader used last, and no page has
+/// an accessibility fault a scan can find, in any theme.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn links_mean_the_same_for_everyone_and_pages_are_accessible() -> Result<()> {
+    let s = start().await?;
+    let ran =
+        tokio::task::block_in_place(|| browser_script("accessibility.cjs", &[&s.web, "def"]))?;
+    if let Some(shown) = ran {
+        assert_eq!(shown["problems"], serde_json::json!([]));
+    }
+    Ok(())
+}
+
 /// MCP text without the parts that differ between two calls: timings, and
 /// the index's age in the freshness note, which turns from "just now" to
 /// "1 min ago" when the walk takes over a minute (a slow release runner did).

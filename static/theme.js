@@ -170,6 +170,13 @@
         }
         function onKey(e) {
             if (e.key === 'Escape') { e.preventDefault(); close(false); }
+            else if (e.key === 'Tab') {
+                // Tab stays in the dialog: the page behind it is covered.
+                const stops = [...overlay.querySelectorAll('button')];
+                const i = stops.indexOf(document.activeElement);
+                e.preventDefault();
+                stops[(i + (e.shiftKey ? -1 : 1) + stops.length) % stops.length].focus();
+            }
             else if (e.key === 'Enter' && e.target.classList && e.target.classList.contains('theme-option')) {
                 e.preventDefault(); mark(e.target.dataset.themeId); close(true);
             }
