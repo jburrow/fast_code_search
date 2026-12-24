@@ -437,8 +437,8 @@
             #hit-files .list-head { padding: 0; }
             #hit-files .list-head span { display: none; }
             .list-fold { display: block; width: 100%; padding: 0.5rem 0.75rem; border: 0; background: none; text-align: left; font: inherit; color: inherit; cursor: pointer; }
-            .list-fold::before { content: '▸ '; }
-            .list-fold[aria-expanded="true"]::before { content: '▾ '; }
+            .list-fold::before { content: '▸ '; content: '▸ ' / ''; }
+            .list-fold[aria-expanded="true"]::before { content: '▾ '; content: '▾ ' / ''; }
             #hit-files:not(.open) > :not(.list-head) { display: none; }
             #hit-files .list-rows { max-height: 50vh; }
         }

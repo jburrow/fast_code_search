@@ -1559,7 +1559,7 @@ function renderSearch(search, durationMs, opts = {}) {
                </div>`
             : '') +
         (pickedGroups.length
-            ? `<div class="picked-note" role="presentation"><strong>Opened from the file list</strong>${apart.between
+            ? `<div class="picked-note" role="presentation"><strong>Opened from the file list.</strong>${apart.between
                 ? ` ${apart.between.toLocaleString('en-US')} file${apart.between === 1 ? ' ranks' : 's rank'} between the results above and here. Load more goes through them in order.`
                 : ''}</div><div id="picked-groups" class="space-y-4" role="presentation"></div>`
             : '');
@@ -1808,12 +1808,14 @@ async function openHitFile(row) {
         } catch (error) {
             console.error('File hits error:', error);
             row.removeAttribute('aria-busy');
-            row.querySelector('.list-count').textContent = 'failed';
-            row.title = `Could not load the hits: ${error.message}`;
+            hitFilesSection.querySelector('.hit-files-error')?.remove();
+            hitFilesSection.querySelector('.list-head').insertAdjacentHTML('afterend',
+                `<p class="list-note hit-files-error" role="alert">Could not load the hits in ${escapeHtml(path)}: ${escapeHtml(error.message)}</p>`);
             return;
         }
         if (_currentSearch !== search) return;
         row.removeAttribute('aria-busy');
+        hitFilesSection.querySelector('.hit-files-error')?.remove();
         search.picked = [...(search.picked || []), path];
         renderSearch(search, search.last.elapsed_ms, { preserveSelection: true });
         index = find();
