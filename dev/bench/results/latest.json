@@ -1,18 +1,18 @@
 {
  "schema": 1,
- "generated_at": "2026-12-24T16:48:27Z",
- "commit": "b3673f1ff86a24017dd6693148ccaced0a57c76d",
- "run_url": "https://github.com/jburrow/fast_code_search/actions/runs/51626327069",
+ "generated_at": "2026-12-24T17:41:48Z",
+ "commit": "baf9db16261deec5e9172a5a37074c3c6d91023f",
+ "run_url": "https://github.com/jburrow/fast_code_search/actions/runs/51634812808",
  "corpus": {
   "build": {
-   "build_ns": 298152557,
-   "discovery_ns": 130096877,
-   "files_per_second": 21022.794716464567,
+   "build_ns": 262482287,
+   "discovery_ns": 74039518,
+   "files_per_second": 23879.70659521113,
    "index_bytes": 24999967,
-   "load_ns": 26166271,
-   "rss_after_bytes": 132345856,
-   "rss_before_bytes": 13893632,
-   "save_ns": 33552313
+   "load_ns": 22360980,
+   "rss_after_bytes": 126586880,
+   "rss_before_bytes": 14061568,
+   "save_ns": 149573817
   },
   "corpus": {
    "bytes": 41382284,
@@ -30,15 +30,15 @@
   "machine": {
    "arch": "x86_64",
    "ci": true,
-   "cpu_model": "AMD EPYC 7763 64-Core Processor",
-   "fast_code_search": "0.27.0",
-   "git_sha": "b3673f1ff8",
+   "cpu_model": "INTEL(R) XEON(R) PLATINUM 8573C",
+   "fast_code_search": "0.28.0",
+   "git_sha": "baf9db1626",
    "logical_cpus": 4,
-   "mem_total_bytes": 16759398400,
+   "mem_total_bytes": 16758358016,
    "os": "Ubuntu 26.04.1 LTS",
-   "runner": "GitHub Actions 1000017310",
+   "runner": "GitHub Actions 1000017346",
    "rustc": "1.95",
-   "timestamp_utc": "2026-12-24T16:43:03Z"
+   "timestamp_utc": "2026-12-24T17:36:17Z"
   },
   "memory": {
    "mapped_postings_bytes": 0,
@@ -95,98 +95,98 @@
    {
     "detail": "50 results",
     "name": "text/common",
-    "p50_ns": 6245462,
-    "p95_ns": 6503401
+    "p50_ns": 5193080,
+    "p95_ns": 6211321
    },
    {
     "detail": "50 results",
     "name": "text/identifier",
-    "p50_ns": 1942179,
-    "p95_ns": 2164445
+    "p50_ns": 1767020,
+    "p95_ns": 1974993
    },
    {
     "detail": "0 results",
     "name": "text/no_match",
-    "p50_ns": 291,
-    "p95_ns": 481
+    "p50_ns": 403,
+    "p95_ns": 609
    },
    {
     "detail": "50 results",
     "name": "text/short",
-    "p50_ns": 3429819,
-    "p95_ns": 3716804
+    "p50_ns": 2689813,
+    "p95_ns": 3165531
    },
    {
     "detail": "50 results",
     "name": "text/full_rank",
-    "p50_ns": 6285384,
-    "p95_ns": 7078836
+    "p50_ns": 5166084,
+    "p95_ns": 5688744
    },
    {
     "detail": "50 results",
     "name": "text/filtered",
-    "p50_ns": 2920907,
-    "p95_ns": 3379003
+    "p50_ns": 2570404,
+    "p95_ns": 2716446
    },
    {
     "detail": "50 results",
     "name": "regex/literal",
-    "p50_ns": 1916301,
-    "p95_ns": 1985189
+    "p50_ns": 1659392,
+    "p95_ns": 1946438
    },
    {
     "detail": "50 results",
     "name": "regex/case_insensitive",
-    "p50_ns": 812728,
-    "p95_ns": 862231
+    "p50_ns": 667376,
+    "p95_ns": 794611
    },
    {
     "detail": "50 results (budget)",
     "name": "regex/no_literal",
-    "p50_ns": 9242680,
-    "p95_ns": 9636726
+    "p50_ns": 8013389,
+    "p95_ns": 8399987
    },
    {
     "detail": "50 results",
     "name": "regex/inner_literal",
-    "p50_ns": 1030255,
-    "p95_ns": 1129170
+    "p50_ns": 940441,
+    "p95_ns": 1009854
    },
    {
     "detail": "50 results",
     "name": "symbol/exact",
-    "p50_ns": 501227,
-    "p95_ns": 591996
+    "p50_ns": 424835,
+    "p95_ns": 490462
    },
    {
     "detail": "50 results",
     "name": "symbol/prefix",
-    "p50_ns": 800336,
-    "p95_ns": 882399
+    "p50_ns": 649915,
+    "p95_ns": 730052
    },
    {
     "detail": "50 results",
     "name": "symbol/references",
-    "p50_ns": 601494,
-    "p95_ns": 736666
+    "p50_ns": 440079,
+    "p95_ns": 466880
    },
    {
-    "detail": "1575 searches, 16 clients",
+    "detail": "1859 searches, 16 clients",
     "name": "concurrent/median",
-    "p50_ns": 49236428,
-    "p95_ns": 49236428
+    "p50_ns": 41850026,
+    "p95_ns": 41850026
    },
    {
-    "detail": "1575 searches, 16 clients",
+    "detail": "1859 searches, 16 clients",
     "name": "concurrent/slowest",
-    "p50_ns": 137111664,
-    "p95_ns": 137111664
+    "p50_ns": 106070107,
+    "p95_ns": 106070107
    },
    {
     "detail": "20 files",
     "name": "incremental/modify_file",
-    "p50_ns": 156652,
-    "p95_ns": 604249
+    "p50_ns": 94419,
+    "p95_ns": 550223
    }
   ],
   "schema": 1
@@ -854,7 +854,7 @@
  "comparison": {
   "schema": 1,
   "machine": {
-   "cpu_model": "AMD EPYC 7763 64-Core Processor",
+   "cpu_model": "INTEL(R) XEON(R) PLATINUM 8573C",
    "logical_cpus": 4
   },
   "tree": "tokio+django",
@@ -870,64 +870,64 @@
     "label": "common word",
     "query": "return",
     "kind": "literal",
-    "ripgrep_ms": 66.9231,
-    "ugrep_ms": 81.261,
-    "fcs_client_ms": 14.574,
-    "fcs_engine_ms": 9.172296
+    "ripgrep_ms": 46.208,
+    "ugrep_ms": 53.697,
+    "fcs_client_ms": 12.9092,
+    "fcs_engine_ms": 8.384692
    },
    {
     "label": "identifier",
     "query": "Config",
     "kind": "literal",
-    "ripgrep_ms": 58.605,
-    "ugrep_ms": 91.2239,
-    "fcs_client_ms": 9.28394,
-    "fcs_engine_ms": 3.199555
+    "ripgrep_ms": 41.7871,
+    "ugrep_ms": 53.668,
+    "fcs_client_ms": 8.38794,
+    "fcs_engine_ms": 2.890035
    },
    {
     "label": "rare identifier",
     "query": "xq9zv_nothing_here",
     "kind": "literal",
-    "ripgrep_ms": 55.2671,
-    "ugrep_ms": 86.813,
-    "fcs_client_ms": 6.51392,
-    "fcs_engine_ms": 0.0162
+    "ripgrep_ms": 39.624,
+    "ugrep_ms": 56.7261,
+    "fcs_client_ms": 5.71802,
+    "fcs_engine_ms": 0.016193
    },
    {
     "label": "two words",
     "query": "fn main",
     "kind": "literal",
-    "ripgrep_ms": 56.1299,
-    "ugrep_ms": 81.2239,
-    "fcs_client_ms": 7.49585,
-    "fcs_engine_ms": 1.004449
+    "ripgrep_ms": 39.688,
+    "ugrep_ms": 58.5449,
+    "fcs_client_ms": 6.83203,
+    "fcs_engine_ms": 1.010716
    },
    {
     "label": "regex with literal",
     "query": "fn\\s+\\w+\\(",
     "kind": "regex",
-    "ripgrep_ms": 62.9551,
-    "ugrep_ms": 174.381,
-    "fcs_client_ms": 9.61987,
-    "fcs_engine_ms": 3.032511
+    "ripgrep_ms": 44.2571,
+    "ugrep_ms": 158.998,
+    "fcs_client_ms": 8.48389,
+    "fcs_engine_ms": 2.74984
    },
    {
     "label": "regex, no literal",
     "query": "[a-z]+_[a-z]+_[a-z]+\\(",
     "kind": "regex",
-    "ripgrep_ms": 78.47,
-    "ugrep_ms": 107.0,
-    "fcs_client_ms": 22.0591,
-    "fcs_engine_ms": 19.491591999999997
+    "ripgrep_ms": 60.4209,
+    "ugrep_ms": 82.429,
+    "fcs_client_ms": 15.251,
+    "fcs_engine_ms": 11.804096
    },
    {
     "label": "case-insensitive",
     "query": "(?i)unwrap\\(",
     "kind": "regex",
-    "ripgrep_ms": 70.0051,
-    "ugrep_ms": 83.9622,
-    "fcs_client_ms": 7.89404,
-    "fcs_engine_ms": 1.426682
+    "ripgrep_ms": 39.5879,
+    "ugrep_ms": 55.3391,
+    "fcs_client_ms": 7.2749,
+    "fcs_engine_ms": 1.357146
    }
   ]
  }
