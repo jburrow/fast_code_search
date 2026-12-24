@@ -18,12 +18,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The file viewer steps through its matches**: "↑ 3 of 81 ↓", or `n` and
   `p`. It also has an outline of the file's definitions (`o`) and a **Copy
   path:line** button.
+- **Every file with hits is listed beside the web UI's results**, in the
+  same rank order, with its number of hits, so one file filling the first
+  page no longer hides what else there is. Click one, or press `f` and use
+  the arrow keys, to go straight to its hits, even when **Load more** has
+  not reached them. The results and their order are unchanged. **Hide
+  files** removes the column. Path matches moved from above the results to
+  the top of it. Scripts can ask for the same list with `hit_files=N` on
+  `/api/search`.
 - **Open a file in your editor or on your code host** from the viewer, with
   the new `[server] source_link`, such as
   `vscode://file/home/me/code/{path}:{line}`. Without it nothing changes.
 
 ### Changed
 
+- **C# symbols and references come from a newer parser** (tree-sitter-c-sharp
+  0.25), which knows C# 15 syntax. Calls written `a?.B()` are now references,
+  and `namespace X;` lines are symbols. Over 7,116 files of Newtonsoft.Json,
+  Dapper and EF Core it finds about 1% more symbols, but two things get
+  worse: code between `#elif` or `#else` and its `#endif` no longer has
+  symbols or references, and a few files it cannot read lose many of theirs.
+  Text and regex search are not affected. A saved index re-reads the symbols
+  of all its files once, on the first start.
 - **The web UI is easier to use with a keyboard or a screen reader.** Each
   hit is announced with its line number and code instead of "open at line
   863", files are headings, recent searches can be removed from the
@@ -50,6 +66,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with an accented letter could be called a bug. The check now tells
   ripgrep the file's encoding, and the two must agree there too. Search
   results are unchanged.
+- Opening or reloading a link to a search no longer drops the recent
+  searches list over its results. Click or type in the box to see it.
 
 ## [0.27.0] - 2026-12-24
 

@@ -54,6 +54,7 @@ when the request timeout is hit.
 | `context` | 0 | Context lines before and after each hit, 0 to `search.max_context_lines` (10). |
 | `timeout_ms` | 0 | Stop scanning after this long and return the best hits so far (capped at `search.max_timeout_secs`, 30 s; every search also runs under the server's request timeout). |
 | `files` | 0 | Also return up to this many files whose *path* matches `q`, 0 to `search.max_path_matches` (100), in `files` (first page of a text or regex search only). |
+| `hit_files` | 0 | Also return the first this-many files with hits, in rank order with their hit counts, in `hit_files`. There is no other cap, so a very large number returns them all. |
 
 Response:
 
@@ -116,6 +117,25 @@ appear in the shown path (case-insensitive unless `case:yes`, `\` read as
 absolute path finds its file. `file:`, `lang:`, `include` and `exclude`
 filter as for content. See [how matching
 compares with grep and ripgrep](book/src/reference/matching.md).
+
+With `hit_files=N`, two more fields list the files the hits are in, whichever
+page was asked for. They come in the order the pages of `results` go
+through them:
+
+```json
+{
+  "hit_files": [
+    { "file_path": "proj/src/main.rs", "hits": 3 },
+    { "file_path": "proj/src/gen.rs", "hits": 200, "capped": true }
+  ],
+  "total_hit_files": 113
+}
+```
+
+`capped: true` means the file reached the per-file cap and may hold more.
+`total_hit_files` counts every file the search found hits in, also those
+beyond `N`. When the search stopped early (`truncated_by_budget`), other
+files may have hits too.
 
 ### Index freshness
 

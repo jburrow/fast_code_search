@@ -2486,6 +2486,36 @@ public enum Status {
         );
     }
 
+    /// The vendored tags query follows the grammar crate: `a?.B()` is a
+    /// call, and a file-scoped namespace is recorded once.
+    #[test]
+    fn test_csharp_conditional_call_and_file_scoped_namespace() {
+        let source = "namespace Shop;\n\nclass Cart {\n    void Pay(Till till) {\n        till?.Ring();\n    }\n}\n";
+        let extractor = SymbolExtractor::new(Path::new("Cart.cs"));
+        let (symbols, _, references) = extractor.extract_all_with_refs(source).unwrap();
+        let shop: Vec<_> = symbols.iter().filter(|s| s.name == "Shop").collect();
+        assert_eq!(shop.len(), 1, "{shop:?}");
+        assert_eq!(shop[0].symbol_type, SymbolType::Module);
+        assert!(
+            references.iter().any(|r| r.name == "Ring"),
+            "{references:?}"
+        );
+    }
+
+    /// Known limitation, documented in reference-support.md: the grammar
+    /// leaves `#elif`/`#else` sections unparsed. When this fails, the
+    /// grammar reads them again: update the page.
+    #[test]
+    fn test_csharp_else_sections_have_no_symbols() {
+        let source = "class A {\n#if NEW\n    void InIf() { }\n#else\n    void InElse() { }\n#endif\n    void After() { }\n}\n";
+        let symbols = SymbolExtractor::new(Path::new("A.cs"))
+            .extract(source)
+            .unwrap();
+        let has = |name: &str| symbols.iter().any(|s| s.name == name);
+        assert!(has("InIf") && has("After"), "{symbols:?}");
+        assert!(!has("InElse"), "{symbols:?}");
+    }
+
     #[test]
     fn test_cpp_extraction() {
         let source = r#"

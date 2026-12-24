@@ -104,6 +104,27 @@ pub struct SearchRankingInfo {
     /// Every limit that cut this search short, in [`SearchLimit`] order.
     /// Empty when the results are complete.
     pub limits_hit: Vec<SearchLimit>,
+    /// The files holding hits, when [`SearchLimits::hit_files`] asked.
+    pub hit_files: Option<HitFiles>,
+}
+
+/// The files a search found hits in, in the order their hits rank.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HitFiles {
+    /// The first files, as many as were asked for.
+    pub files: Vec<HitFile>,
+    /// Every file with a hit. When a limit other than the per-file cap cut
+    /// the search, only those it got to.
+    pub total: usize,
+}
+
+/// A file with hits: what [`SearchMatch::file_hits`] says, for the file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HitFile {
+    pub file_path: String,
+    pub hits: u32,
+    /// The file may hold more hits (see [`SearchMatch::file_hits_capped`]).
+    pub capped: bool,
 }
 
 /// A limit that stopped a search before it saw everything.
@@ -188,6 +209,7 @@ impl SearchRankingInfo {
             truncated_by_budget: false,
             total_matches: Some(0),
             limits_hit: Vec::new(),
+            hit_files: None,
         }
     }
 }
@@ -223,6 +245,10 @@ pub struct SearchLimits {
     /// Full ranking: never stop at a file limit. Symbol search then reads
     /// every file holding a matching symbol instead of the best ones.
     pub every_file: bool,
+    /// Also list this many of the files with hits, whatever page they fall
+    /// on ([`SearchRankingInfo::hit_files`]); 0 = none. The list holds at
+    /// most one file per hit collected, so the match budget bounds it.
+    pub hit_files: usize,
 }
 
 /// How much a search collects to rank a page (`[search]` in the config).
@@ -311,6 +337,7 @@ impl SearchLimits {
             scope: None,
             budget_rule: BudgetRule::DEFAULT,
             every_file: false,
+            hit_files: 0,
         };
         limits.match_budget = limits.derived_budget(0, max_results);
         limits
@@ -321,6 +348,12 @@ impl SearchLimits {
     pub fn with_budget_rule(mut self, rule: BudgetRule) -> Self {
         self.budget_rule = rule;
         self.match_budget = self.derived_budget(self.offset, self.max_results);
+        self
+    }
+
+    /// Also list the first `n` files with hits.
+    pub fn with_hit_files(mut self, n: usize) -> Self {
+        self.hit_files = n;
         self
     }
 

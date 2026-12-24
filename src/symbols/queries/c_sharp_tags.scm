@@ -1,4 +1,4 @@
-; Vendored from tree-sitter-c-sharp 0.23.1 (MIT), whose Rust bindings do not
+; Vendored from tree-sitter-c-sharp 0.25.0 (MIT), whose Rust bindings do not
 ; export TAGS_QUERY. Keep in sync when bumping the grammar crate.
 (class_declaration name: (identifier) @name) @definition.class
 
@@ -20,6 +20,10 @@
 
 (invocation_expression function: (member_access_expression name: (identifier) @name)) @reference.send
 
+(invocation_expression function: (member_binding_expression name: (identifier) @name)) @reference.send
+
 (namespace_declaration name: (identifier) @name) @definition.module
+
+(file_scoped_namespace_declaration name: (identifier) @name) @definition.module
 
 (namespace_declaration name: (identifier) @name) @module

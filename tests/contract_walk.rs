@@ -1232,6 +1232,18 @@ async fn the_keyboard_reaches_every_hit() -> Result<()> {
     Ok(())
 }
 
+/// The list of files beside the results, in the browser: every file in rank
+/// order, and each one's hits a click or an Enter away.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_file_list_reaches_every_file() -> Result<()> {
+    let s = start().await?;
+    let ran = tokio::task::block_in_place(|| browser_script("file_list.cjs", &[&s.web, "def"]))?;
+    if let Some(shown) = ran {
+        assert_eq!(shown["problems"], serde_json::json!([]));
+    }
+    Ok(())
+}
+
 /// A link shows the same search whatever its reader used last, and no page has
 /// an accessibility fault a scan can find, in any theme.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

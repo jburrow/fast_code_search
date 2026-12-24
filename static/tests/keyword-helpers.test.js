@@ -33,6 +33,13 @@ test('fileMatchesLabel: singular and plural', () => {
     assert.equal(H.fileMatchesLabel(1200), '1,200 paths match');
 });
 
+test('pickedFiles: files opened from the list, until Load more reaches them', () => {
+    const order = ['a', 'b', 'c', 'd', 'e'];
+    assert.deepEqual(H.pickedFiles(order, ['a'], ['e', 'c']), { paths: ['c', 'e'], between: 2 });
+    assert.deepEqual(H.pickedFiles(order, ['a', 'b', 'c'], ['e', 'c']), { paths: ['e'], between: 1 });
+    assert.deepEqual(H.pickedFiles(order, order, ['e', 'c']), { paths: [], between: 0 });
+});
+
 // ---------- byte offsets ----------
 
 test('byteRangeToCharRange: ASCII is the identity', () => {

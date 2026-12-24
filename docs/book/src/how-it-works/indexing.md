@@ -63,4 +63,6 @@ change.
 Symbol-aware indexing covers Rust, Python, JavaScript, TypeScript, Go, C,
 C++, Java, C#, Ruby, PHP and Bash; JSON, TOML, YAML, HTML, CSS and Markdown
 get structural symbols (keys, headings). Every other text file is indexed
-for full-text and regex search without symbols.
+for full-text and regex search without symbols. In C#, code between `#elif`
+or `#else` and its `#endif` has no symbols
+([details](../reference/reference-support.md#c-cs)).

@@ -160,6 +160,7 @@ impl CodeSearch for CodeSearchService {
                 .then(|| std::time::Duration::from_millis(req.deadline_ms as u64)),
             max_files: None,
             path_matches: 0,
+            hit_files: 0,
             deps: req.deps,
             rdeps: req.rdeps,
             branch: req.branch,
