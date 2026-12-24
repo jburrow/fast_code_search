@@ -78,7 +78,7 @@ pub struct WebState {
 }
 
 /// Web UI settings the pages load as `/ui-config.js` before they paint.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct UiSettings {
     /// Theme for people who haven't picked one in their browser.
     pub default_theme: crate::config::UiTheme,
@@ -89,6 +89,10 @@ pub struct UiSettings {
     pub max_page_size: usize,
     /// Most context lines a search may ask for (`search.max_context_lines`).
     pub max_context_lines: usize,
+    /// Link template for the viewer's "Open in editor" button
+    /// (`server.source_link`); left out when there is none.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub source_link: String,
 }
 
 impl Default for UiSettings {
@@ -99,6 +103,7 @@ impl Default for UiSettings {
             theme_picker: true,
             max_page_size: search.max_page_size,
             max_context_lines: search.max_context_lines,
+            source_link: String::new(),
         }
     }
 }
@@ -111,6 +116,7 @@ impl From<&crate::config::Config> for UiSettings {
             theme_picker: c.server.theme_picker,
             max_page_size: search.max_page_size,
             max_context_lines: search.max_context_lines,
+            source_link: c.server.source_link.clone(),
         }
     }
 }
@@ -246,7 +252,7 @@ pub fn create_router_with_options(
         cors_origins: Arc::new(opts.cors_origins.clone()),
         search_settings: opts.search_settings,
         mcp_settings: opts.mcp_settings,
-        ui_settings: opts.ui_settings,
+        ui_settings: opts.ui_settings.clone(),
     };
 
     let router = Router::new()

@@ -904,11 +904,7 @@ async function showContextTooltip(resultItem, filePath, lineNumber, wholeFile = 
     tooltip.innerHTML = `
         <div class="ctx-header">
             <span class="ctx-path">${escapeHtml(filePath)}${wholeFile ? '' : ` : ${lineNumber}`}</span>
-            <span class="ctx-nav" hidden>
-                <button type="button" data-step="-1" title="Previous match" aria-label="Previous match">↑</button>
-                <span class="ctx-nav-pos"></span>
-                <button type="button" data-step="1" title="Next match" aria-label="Next match">↓</button>
-            </span>
+            ${matchNavHtml()}
             <button type="button" class="ctx-copy" title="Copy a link that opens this file at the selected line">Copy link</button>
             ${hasImportGraph(filePath) ? `<a class="ctx-explore" href="${escapeHtml(graphExplorerUrl(filePath))}" title="Open this file in the dependency explorer">Explore imports</a>` : ''}
             <button type="button" class="ctx-open" title="Show this file in the large viewer">Expand</button>
@@ -943,13 +939,14 @@ async function showContextTooltip(resultItem, filePath, lineNumber, wholeFile = 
         const view = await populateFileView(body, filePath, wholeFile ? 0 : lineNumber,
             _currentMatcher || currentQueryMatcher(), signal);
         if (!view || signal.aborted) return;
-        wireContextNav(tooltip, view, wholeFile ? 0 : lineNumber);
+        const nav = wireContextNav(tooltip, view, wholeFile ? 0 : lineNumber);
         // Clicking a line number selects it, as in the large viewer.
         body.addEventListener('click', (e) => {
             const num = e.target.closest('.file-line-num');
             const line = num ? parseInt(num.textContent, 10) : 0;
             if (!(line > 0)) return;
             view.setMark(line);
+            nav.sync(line);
             tooltip._line = line;
         });
     } catch (e) {
@@ -958,31 +955,57 @@ async function showContextTooltip(resultItem, filePath, lineNumber, wholeFile = 
     }
 }
 
+/** "↑ 3 of 12 ↓", hidden until wireMatchNav has matches to step through. */
+function matchNavHtml(hint = { prev: '', next: '' }) {
+    return `<span class="ctx-nav" hidden>
+                <button type="button" data-step="-1" title="Previous match${hint.prev}" aria-label="Previous match">↑</button>
+                <span class="ctx-nav-pos" aria-live="polite"></span>
+                <button type="button" data-step="1" title="Next match${hint.next}" aria-label="Next match">↓</button>
+            </span>`;
+}
+
 /**
- * "↑ 3 of 12 ↓": step the preview through the lines the query matches in
- * the whole file (not just the lines laid out), as the ruler marks them.
+ * Step a file view through the lines the query matches in the whole file
+ * (not just the lines laid out), as the ruler marks them. `onMove(line)`
+ * runs for each step and for a click on the ruler.
+ * @returns {{step: (delta: number) => void, sync: (line: number) => void}}
+ *   `sync` says which line the reader is on now
  */
-function wireContextNav(tooltip, view, startLine) {
-    const nav = tooltip.querySelector('.ctx-nav');
-    const pos = tooltip.querySelector('.ctx-nav-pos');
+function wireMatchNav(nav, view, startLine, onMove) {
+    const pos = nav.querySelector('.ctx-nav-pos');
     const lines = view.hits;
-    if (!lines.length) return;
-    let current = Math.max(0, lines.indexOf(startLine));
-    const show = (i, scroll) => {
-        current = (i + lines.length) % lines.length;
-        view.linesEl.querySelectorAll('.ctx-current').forEach(l => l.classList.remove('ctx-current'));
-        const row = scroll ? view.goTo(lines[current]) : view.row(lines[current]);
-        if (row) row.classList.add('ctx-current');
-        tooltip._line = lines[current];
-        pos.textContent = `${(current + 1).toLocaleString()} of ${lines.length.toLocaleString()}`;
+    let current = startLine;
+    const sync = (line) => {
+        current = line;
+        pos.textContent = matchPosition(lines, line);
     };
-    nav.hidden = false;
-    show(current, false);
-    view.onJump = (line) => show(lines.indexOf(line), false);
+    const moveTo = (line) => { sync(line); onMove(line); };
+    const step = (delta) => {
+        const line = stepMatch(lines, current, delta);
+        if (line === null) return;
+        view.goTo(line);
+        moveTo(line);
+    };
+    nav.hidden = !lines.length;
+    nav.title = `${lines.length.toLocaleString('en-US')} line${lines.length === 1 ? '' : 's'} of this file match the search`;
+    sync(startLine);
+    view.onJump = moveTo;
     nav.addEventListener('click', (e) => {
         const btn = e.target.closest('button[data-step]');
-        if (btn) show(current + Number(btn.dataset.step), true);
+        if (btn) step(Number(btn.dataset.step));
     });
+    return { step, sync };
+}
+
+/** The preview's stepper: the current match gets a bar, the hit keeps its mark. */
+function wireContextNav(tooltip, view, startLine) {
+    const show = (line) => {
+        view.linesEl.querySelectorAll('.ctx-current').forEach(l => l.classList.remove('ctx-current'));
+        view.row(line)?.classList.add('ctx-current');
+        tooltip._line = line;
+    };
+    if (view.hits.includes(startLine)) show(startLine);
+    return wireMatchNav(tooltip.querySelector('.ctx-nav'), view, startLine, show);
 }
 
 function positionTooltip(tooltip, anchor) {
@@ -1048,6 +1071,9 @@ let _searchAbort = null;
 
 // Index of the keyboard-selected result group (-1 = none). Reset on each render.
 let _selectedGroupIndex = -1;
+// The hit selected inside that group (an index into groupStops), or -1 when
+// only the file is (it was clicked or reached with Tab).
+let _selectedHitIndex = -1;
 
 /**
  * The search whose results are on screen: its request parameters (without
@@ -1421,10 +1447,7 @@ async function loadMoreResults() {
         });
         // Move focus to the first newly loaded group so keyboard users land
         // where the new content starts.
-        ensureGroupsRendered(firstNewGroup + 1);
-        const groups = getResultGroups();
-        const target = groups[Math.min(firstNewGroup, groups.length - 1)];
-        if (target && typeof target.focus === 'function') target.focus({ preventScroll: true });
+        selectResult(Math.min(firstNewGroup, totalResultGroups() - 1), 0);
     } catch (error) {
         if (error.name === 'AbortError') return;
         console.error('Load more error:', error);
@@ -1499,7 +1522,10 @@ function renderSearch(search, durationMs, opts = {}) {
     }
 
     const groupedResults = groupResultsByFile(search.results).map(g => withFileHits(g, search));
-    if (!opts.preserveSelection) _selectedGroupIndex = -1; // reset keyboard selection on each new search
+    if (!opts.preserveSelection) { // reset keyboard selection on each new search
+        _selectedGroupIndex = -1;
+        _selectedHitIndex = -1;
+    }
     // Matcher for lines without server offsets (context lines, previews).
     _currentMatcher = buildQueryMatcher(query, {
         regex: search.isRegex,
@@ -1875,6 +1901,8 @@ async function showAllFileHits(btn) {
         const groups = _render ? _render.groups : null;
         const index = groups ? groups.findIndex(g => g.filePath === filePath) : -1;
         if (index < 0 || !groupEl) return;
+        // The button came after the hits already shown: go on from there.
+        const firstNew = groupStops(groupEl).indexOf(btn);
         const group = withFileHits(groups[index], search);
         groups[index] = group;
         const holder = document.createElement('div');
@@ -1882,8 +1910,7 @@ async function showAllFileHits(btn) {
         wireResultGroups(holder);
         const fresh = holder.firstElementChild;
         groupEl.replaceWith(fresh);
-        highlightSelectedGroup(getResultGroups(), { focus: false });
-        fresh.focus({ preventScroll: true });
+        selectResult(index, firstNew);
     } catch (error) {
         console.error('Show all hits error:', error);
         btn.disabled = false;
@@ -2014,87 +2041,237 @@ function getResultGroups() {
 }
 
 /**
- * Reflect `_selectedGroupIndex` in the DOM: outline, aria-selected and a
- * roving tabindex (the selected group, or the first, is the one Tab reaches),
- * and move real focus to it so screen readers follow j/k.
+ * Where j/k stop inside a group: each hit's line number (a button that opens
+ * the file there), then "Show N more hits" when the file has more.
+ */
+function groupStops(group) {
+    return group ? Array.from(group.querySelectorAll('.hit-num-open, .group-more-btn')) : [];
+}
+
+/**
+ * Reflect the selection in the DOM: an outline on the file's group and a
+ * frame on the hit, aria-selected and a roving tabindex (the selected group,
+ * or the first, is the one Tab reaches). Real focus moves to the hit, so
+ * screen readers follow j/k and Enter opens it.
  * @param {HTMLElement[]} groups
- * @param {{focus?: boolean}} [opts] - focus:false when the group already has focus
+ * @param {{focus?: boolean, scroll?: boolean}} [opts] - focus:false when the
+ *   element already has focus; scroll:false when the page must not move
  */
 function highlightSelectedGroup(groups, opts = {}) {
+    resultsContainer.querySelectorAll('.hit-selected').forEach(el => el.classList.remove('hit-selected'));
     groups.forEach((g, i) => {
         const selected = i === _selectedGroupIndex;
         g.setAttribute('aria-selected', selected ? 'true' : 'false');
         g.setAttribute('tabindex', selected || (_selectedGroupIndex < 0 && i === 0) ? '0' : '-1');
-        if (selected) {
-            g.style.outline = '3px solid var(--accent-ink)';
-            g.style.outlineOffset = '2px';
-            if (opts.focus !== false) g.focus({ preventScroll: true });
-            g.scrollIntoView({ block: 'nearest' });
-        } else {
-            g.style.outline = '';
-            g.style.outlineOffset = '';
-        }
+        g.style.outline = selected ? '3px solid var(--accent-ink)' : '';
+        g.style.outlineOffset = selected ? '2px' : '';
+        if (!selected) return;
+        const stop = groupStops(g)[_selectedHitIndex];
+        if (stop) (stop.closest('.hit-line') || stop).classList.add('hit-selected');
+        if (opts.focus !== false) (stop || g).focus({ preventScroll: true });
+        if (opts.scroll === false) return;
+        if (!stop) { g.scrollIntoView({ block: 'nearest' }); return; }
+        // The hit with its context lines, and the file's name above its first.
+        (stop.closest('pre') || stop).scrollIntoView({ block: 'nearest' });
+        if (_selectedHitIndex === 0) g.querySelector('.group-head').scrollIntoView({ block: 'nearest' });
     });
 }
 
-function moveResultSelection(delta) {
+/** Select hit `hitIndex` of file `groupIndex` (both from 0; -1 = its last hit). */
+function selectResult(groupIndex, hitIndex) {
+    // A group past the rendered window is rendered before it is selected.
+    ensureGroupsRendered(groupIndex + 1);
+    const groups = getResultGroups();
+    const count = groupStops(groups[groupIndex]).length;
+    _selectedGroupIndex = groupIndex;
+    _selectedHitIndex = hitIndex < 0 ? count - 1 : Math.min(hitIndex, count - 1);
+    highlightSelectedGroup(groups);
+}
+
+/**
+ * Move the selection by one hit, or with `byFile` to the first hit of the
+ * next or previous file. After the last hit loaded comes Load more.
+ */
+function moveResultSelection(delta, byFile = false) {
     const total = totalResultGroups();
     if (!total) return;
-    const next = _selectedGroupIndex < 0
-        ? 0
-        : Math.max(0, Math.min(total - 1, _selectedGroupIndex + delta));
-    // A group past the rendered window is rendered before it is selected.
-    ensureGroupsRendered(next + 1);
-    _selectedGroupIndex = next;
-    highlightSelectedGroup(getResultGroups());
-}
-
-function openSelectedGroup() {
-    const g = getResultGroups()[_selectedGroupIndex];
-    if (!g) return;
-    showFileModal(g.dataset.filePath, parseInt(g.dataset.lineNumber, 10) || 1);
-}
-
-// A group that receives focus by mouse or Tab becomes the selection too, so
-// j/k continue from it (no focus() call here: it already has focus).
-resultsContainer.addEventListener('focusin', (e) => {
-    const group = e.target.closest && e.target.closest('.result-group');
-    if (!group || e.target !== group) return;
-    const groups = getResultGroups();
-    const idx = groups.indexOf(group);
-    if (idx >= 0 && idx !== _selectedGroupIndex) {
-        _selectedGroupIndex = idx;
-        highlightSelectedGroup(groups, { focus: false });
-    }
-});
-
-// Global shortcuts: '/' focuses search; j/k or arrows move the result selection;
-// Enter opens the selected file. Ignored while typing in a field or with a modal open.
-document.addEventListener('keydown', (e) => {
-    const active = document.activeElement;
-    const tag = (active && active.tagName) || '';
-    const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
-    const modalOpen = document.getElementById('file-modal') || document.getElementById('dep-modal');
-
-    if (e.key === '/' && !typing && !modalOpen) {
-        e.preventDefault();
-        queryInput.focus();
+    const loadMore = document.getElementById('load-more-btn');
+    if (_selectedGroupIndex < 0) { selectResult(0, 0); return; }
+    if (loadMore && document.activeElement === loadMore) {
+        if (delta < 0) selectResult(_selectedGroupIndex, byFile ? 0 : _selectedHitIndex);
         return;
     }
-    if (typing || modalOpen) return;
+    const last = groupStops(getResultGroups()[_selectedGroupIndex]).length - 1;
+    if (!byFile && delta > 0 && _selectedHitIndex < last) selectResult(_selectedGroupIndex, _selectedHitIndex + 1);
+    else if (!byFile && delta < 0 && _selectedHitIndex > 0) selectResult(_selectedGroupIndex, _selectedHitIndex - 1);
+    else if (delta > 0 && _selectedGroupIndex + 1 < total) selectResult(_selectedGroupIndex + 1, 0);
+    else if (delta > 0) loadMore?.focus();
+    else if (_selectedGroupIndex > 0) selectResult(_selectedGroupIndex - 1, byFile ? 0 : -1);
+    else selectResult(0, 0);
+}
 
-    if (e.key === 'ArrowDown' || e.key === 'j') {
+/** The selected hit's file, line and button, or null with nothing selected. */
+function selectedHit() {
+    const group = getResultGroups()[_selectedGroupIndex];
+    if (!group) return null;
+    const stops = groupStops(group);
+    const stop = stops[Math.max(0, _selectedHitIndex)];
+    // On "Show N more hits" the file is what is selected.
+    const at = stop && stop.dataset.lineNumber ? stop : group;
+    return { group, button: stop, file: group.dataset.filePath, line: parseInt(at.dataset.lineNumber, 10) || 1 };
+}
+
+// A group or hit that receives focus by mouse or Tab becomes the selection
+// too, so j/k continue from it (no focus() call here: it already has focus,
+// and no scrolling, which would move a hit from under the pointer mid-click).
+resultsContainer.addEventListener('focusin', (e) => {
+    const group = e.target.closest && e.target.closest('.result-group');
+    if (!group) return;
+    const groups = getResultGroups();
+    const idx = groups.indexOf(group);
+    const stop = groupStops(group).indexOf(e.target);
+    if (stop < 0 && e.target !== group) return;
+    if (idx === _selectedGroupIndex && (stop < 0 || stop === _selectedHitIndex)) return;
+    _selectedGroupIndex = idx;
+    _selectedHitIndex = stop;
+    highlightSelectedGroup(groups, { focus: false, scroll: stop < 0 });
+});
+
+/** Copy `path:line` of the selected hit; the file's copy button says so. */
+async function copySelectedHit() {
+    const hit = selectedHit();
+    if (!hit) return;
+    const ok = await copyTextToClipboard(pathWithLine(hit.file, hit.line));
+    // The clipboard fallback borrows focus; give it back to the hit.
+    if (document.activeElement === document.body) hit.button?.focus({ preventScroll: true });
+    setCopyButtonState(hit.group.querySelector('.copy-path-btn'), ok ? 'copied' : 'failed');
+}
+
+/** The editor or code-host link for a line, from the server's `source_link`. */
+function sourceLinkFor(filePath, line) {
+    return sourceLink((window.FCS_UI || {}).source_link, filePath, line);
+}
+
+function openSource(filePath, line) {
+    const link = sourceLinkFor(filePath, line);
+    if (!link) return;
+    if (link.web) window.open(link.href, '_blank', 'noopener');
+    else location.href = link.href; // the browser hands it to the editor
+}
+
+// Global shortcuts (listed by '?', see showShortcuts). Ignored while typing in
+// a field or with a dialog open, and never taken from the browser's own
+// Ctrl/Cmd/Alt combinations.
+document.addEventListener('keydown', (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    // Where the key was pressed, not where focus is now: the search box's own
+    // handler may just have moved it into the results.
+    const tag = e.target.tagName || '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (e.key === '?') {
         e.preventDefault();
-        moveResultSelection(1);
-    } else if (e.key === 'ArrowUp' || e.key === 'k') {
+        showShortcuts();
+        return;
+    }
+    if (document.querySelector('[aria-modal="true"]')) return;
+
+    const keys = {
+        '/': () => queryInput.focus(),
+        ArrowDown: () => moveResultSelection(1),
+        j: () => moveResultSelection(1),
+        // Up from the first hit goes back to the search box it came from.
+        ArrowUp: () => (_selectedGroupIndex === 0 && _selectedHitIndex <= 0 ? queryInput.focus() : moveResultSelection(-1)),
+        k: () => moveResultSelection(-1),
+        J: () => moveResultSelection(1, true),
+        K: () => moveResultSelection(-1, true),
+        c: copySelectedHit,
+        e: () => { const hit = selectedHit(); if (hit) openSource(hit.file, hit.line); },
+    };
+    if (Object.hasOwn(keys, e.key)) {
         e.preventDefault();
-        moveResultSelection(-1);
-    } else if (e.key === 'Enter') {
+        keys[e.key]();
+    } else if (e.key === 'Enter' && tag !== 'BUTTON' && tag !== 'A') {
         // A focused button or link handles Enter itself.
-        if (tag === 'BUTTON' || tag === 'A') return;
-        openSelectedGroup();
+        selectedHit()?.button?.click();
     }
 });
+
+// ============================================
+// SHORTCUTS OVERLAY
+// ============================================
+
+/** The shortcuts, as [keys, what they do], in the order they are listed. */
+function shortcutSections() {
+    const mod = IS_MAC ? '⌘' : 'Ctrl';
+    const source = sourceLinkFor('', 1);
+    const open = source ? [[['e'], source.label]] : [];
+    return [
+        ['Search box', [
+            [['/', `${mod} K`], 'Go to the search box'],
+            [['↓'], 'Move into the results'],
+            [['↑'], 'Recent searches'],
+            [['Esc'], 'Close recent searches, then leave the box'],
+        ]],
+        ['Results', [
+            [['j', 'k', '↓', '↑'], 'Next or previous hit'],
+            [['J', 'K'], 'Next or previous file'],
+            [['Enter'], 'Open the file at the hit'],
+            [['c'], 'Copy path:line'],
+            ...open,
+        ]],
+        ['File viewer', [
+            [['n', 'p'], 'Next or previous match'],
+            [['o'], 'Show or hide the outline'],
+            [['c'], 'Copy path:line'],
+            ...open,
+            [['Alt ←'], 'Back after a jump to a definition'],
+            [['Esc'], 'Close'],
+        ]],
+    ];
+}
+
+function showShortcuts() {
+    if (document.getElementById('shortcuts-modal')) return;
+    hideCodeMenu();
+    const modal = document.createElement('div');
+    modal.id = 'shortcuts-modal';
+    modal.className = 'file-modal-overlay';
+    modal.innerHTML = `
+        <div class="file-modal-dialog shortcuts-dialog">
+            <div class="file-modal-header">
+                <h2 class="shortcuts-title">Keyboard shortcuts</h2>
+                <button type="button" class="file-modal-close" aria-label="Close" title="Close (Esc)">×</button>
+            </div>
+            <div class="shortcuts-body">${shortcutSections().map(([title, rows]) => `
+                <section>
+                    <h3>${escapeHtml(title)}</h3>
+                    <dl>${rows.map(([keys, does]) => `
+                        <div><dt>${keys.map(k => `<kbd>${escapeHtml(k)}</kbd>`).join(' ')}</dt><dd>${escapeHtml(does)}</dd></div>`).join('')}
+                    </dl>
+                </section>`).join('')}
+            </div>
+        </div>`;
+    const close = () => {
+        document.removeEventListener('keydown', onKey, true);
+        releaseDialog(modal);
+        modal.remove();
+    };
+    // Capture phase: Escape closes this before a viewer underneath it.
+    const onKey = (e) => {
+        if (e.key !== 'Escape' && e.key !== '?') return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        close();
+    };
+    modal.addEventListener('click', (e) => { if (e.target === modal) close(); });
+    document.addEventListener('keydown', onKey, true);
+    document.body.appendChild(modal);
+    const closeBtn = modal.querySelector('.file-modal-close');
+    closeBtn.addEventListener('click', close);
+    armDialog(modal, modal.querySelector('.shortcuts-dialog'), 'Keyboard shortcuts', closeBtn);
+}
+
+document.getElementById('shortcuts-btn')?.addEventListener('click', showShortcuts);
 
 function groupResultsByFile(results) {
     const groups = [];
@@ -2518,68 +2695,92 @@ async function showFileModal(filePath, highlightLine, opts = {}) {
     const dialog = document.createElement('div');
     dialog.className = 'file-modal-dialog';
 
+    const button = (cls, text, title, onClick) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = cls;
+        btn.textContent = text;
+        btn.title = title;
+        btn.addEventListener('click', onClick);
+        return btn;
+    };
+    // Copies what `text` gives and says so on the button for a moment.
+    const copyButton = (label, title, text) => {
+        const btn = button('file-modal-explore', label, title, async () => {
+            const ok = await copyTextToClipboard(text());
+            btn.textContent = ok ? 'Copied' : 'Copy failed';
+            setTimeout(() => { btn.textContent = label; }, COPY_STATE_MS);
+        });
+        return btn;
+    };
+
+    // First row: which file. Second row: what to do with it.
     const header = document.createElement('div');
     header.className = 'file-modal-header';
-
+    if (_fileViewBack.length) {
+        const prev = _fileViewBack[_fileViewBack.length - 1];
+        header.appendChild(button('file-modal-explore', '← Back', `Back to ${prev.file}:${prev.line} (Alt+←)`, fileViewGoBack));
+    }
     const pathSpan = document.createElement('span');
     pathSpan.className = 'file-modal-path';
     pathSpan.textContent = filePath;
-
-    const closeBtn = document.createElement('button');
-    closeBtn.type = 'button';
-    closeBtn.className = 'file-modal-close';
-    closeBtn.title = 'Close (Esc)';
+    const closeBtn = button('file-modal-close', '×', 'Close (Esc)', closeFileModal);
     closeBtn.setAttribute('aria-label', 'Close');
-    closeBtn.textContent = '×';
-    closeBtn.addEventListener('click', closeFileModal);
+    header.append(pathSpan, closeBtn);
 
-    // Copies the page URL, which carries the search and (in its fragment)
-    // this file and line, so the link reopens the viewer where it is now.
-    const copyLink = document.createElement('button');
-    copyLink.type = 'button';
-    copyLink.className = 'file-modal-explore';
-    copyLink.textContent = 'Copy link';
-    copyLink.title = 'Copy a link that opens this file at the selected line';
-    copyLink.addEventListener('click', async () => {
-        const ok = await copyTextToClipboard(location.href);
-        copyLink.textContent = ok ? 'Copied' : 'Copy failed';
-        setTimeout(() => { copyLink.textContent = 'Copy link'; }, 1500);
-    });
-
-    if (_fileViewBack.length) {
-        const back = document.createElement('button');
-        back.type = 'button';
-        back.className = 'file-modal-explore file-modal-back';
-        const prev = _fileViewBack[_fileViewBack.length - 1];
-        back.textContent = '← Back';
-        back.title = `Back to ${prev.file}:${prev.line} (Alt+←)`;
-        back.addEventListener('click', fileViewGoBack);
-        header.appendChild(back);
+    const tools = document.createElement('div');
+    tools.className = 'file-modal-tools';
+    tools.innerHTML = matchNavHtml({ prev: ' (p)', next: ' (n)' });
+    const nav = tools.firstElementChild;
+    const outlineBtn = button('file-modal-explore', 'Outline', 'Show the definitions in this file (o)', () => toggleOutline());
+    const copyLine = copyButton('Copy path:line', 'Copy the path and the selected line (c)',
+        () => pathWithLine(filePath, _fileView.line));
+    // The page URL carries the search and (in its fragment) this file and
+    // line, so the link reopens the viewer where it is now.
+    const copyLink = copyButton('Copy link', 'Copy a link that opens this file at the selected line', () => location.href);
+    tools.append(outlineBtn, copyLine, copyLink);
+    // Its address follows the selected line (selectLine).
+    let sourceAnchor = null;
+    const source = sourceLinkFor(filePath, highlightLine);
+    if (source) {
+        sourceAnchor = document.createElement('a');
+        sourceAnchor.className = 'file-modal-explore';
+        sourceAnchor.textContent = source.label;
+        sourceAnchor.title = 'Open this file at the selected line (e)';
+        if (source.web) {
+            sourceAnchor.target = '_blank';
+            sourceAnchor.rel = 'noopener';
+        }
+        sourceAnchor.href = source.href;
+        tools.appendChild(sourceAnchor);
     }
-    header.appendChild(pathSpan);
-    header.appendChild(copyLink);
     if (hasImportGraph(filePath)) {
         const explore = document.createElement('a');
         explore.className = 'file-modal-explore';
         explore.href = graphExplorerUrl(filePath);
         explore.textContent = 'Explore imports';
         explore.title = 'Open this file in the dependency explorer';
-        header.appendChild(explore);
+        tools.appendChild(explore);
     }
-    header.appendChild(closeBtn);
 
+    const main = document.createElement('div');
+    main.className = 'file-modal-main';
+    const outline = document.createElement('nav');
+    outline.className = 'file-outline';
+    outline.setAttribute('aria-label', 'Definitions in this file');
+    outline.hidden = true;
     const body = document.createElement('div');
     body.className = 'file-modal-body';
     body.id = 'file-modal-body';
     body.innerHTML = '<div class="loading">Loading file…</div>';
+    main.append(outline, body);
 
-    dialog.appendChild(header);
-    dialog.appendChild(body);
+    dialog.append(header, tools, main);
     modal.appendChild(dialog);
 
     _fileModalOverlayListener = (e) => { if (e.target === modal) closeFileModal(); };
     modal.addEventListener('click', _fileModalOverlayListener);
-    document.addEventListener('keydown', handleFileModalEscape);
+    document.addEventListener('keydown', handleFileModalKeys);
     document.body.appendChild(modal);
     armDialog(modal, dialog, `File ${filePath}`, closeBtn);
     // Opening the viewer is a history step, so the browser's Back closes it
@@ -2590,33 +2791,101 @@ async function showFileModal(filePath, highlightLine, opts = {}) {
     setFileViewHash(filePath, highlightLine || 1);
     updateTitle();
 
-    // Clicking a line number selects that line, as on GitHub, and puts it in
-    // the URL so Copy link (or the address bar) shares it.
+    // The selected line is the one every button is about: it is marked, in
+    // the URL (so Copy link or the address bar shares it), in the counter
+    // when it is a match, and in the outline as the definition around it.
     let view = null;
-    body.addEventListener('click', (e) => {
-        const num = e.target.closest('.file-line-num');
-        if (!num || !view) return;
-        const line = parseInt(num.textContent, 10);
-        if (!(line > 0)) return;
+    let matches = null;
+    let outlineRowsShown = null;
+    const showOutlinePlace = () => {
+        const at = outlineRowsShown ? outlineRowAt(outlineRowsShown, _fileView.line) : -1;
+        outline.querySelectorAll('button').forEach((btn, i) => {
+            if (i === at) {
+                btn.setAttribute('aria-current', 'true');
+                btn.scrollIntoView({ block: 'nearest' });
+            } else btn.removeAttribute('aria-current');
+        });
+    };
+    const selectLine = (line) => {
         view.setMark(line);
         _fileView = { file: filePath, line };
         setFileViewHash(filePath, line);
+        matches.sync(line);
+        if (sourceAnchor) sourceAnchor.href = sourceLinkFor(filePath, line).href;
+        showOutlinePlace();
+    };
+    // Clicking a line number selects that line, as on GitHub.
+    body.addEventListener('click', (e) => {
+        const num = e.target.closest('.file-line-num');
+        const line = num && view ? parseInt(num.textContent, 10) : 0;
+        if (line > 0) selectLine(line);
     });
+
+    const toggleOutline = async (open = outline.hidden) => {
+        _outlineOpen = open;
+        outline.hidden = !open;
+        outlineBtn.setAttribute('aria-expanded', String(open));
+        if (!open || outlineRowsShown) return;
+        outline.innerHTML = '<p class="file-outline-note">Loading…</p>';
+        try {
+            const resp = await fetch(`${API_BASE}/api/outline?file=${encodeURIComponent(filePath)}`);
+            if (!resp.ok) throw new Error(await readErrorBody(resp));
+            const data = await resp.json();
+            outlineRowsShown = outlineRows(data.symbols)
+                .map(r => ({ ...r, kind: outlineKind(r.kind, hljsLangForPath(filePath)) }));
+            outline.innerHTML = outlineRowsShown.length
+                ? outlineRowsShown.map(r => `<button type="button" data-line="${r.line}" style="padding-left:${0.6 + Math.min(r.depth, 8) * 0.9}rem"
+                    title="${escapeHtml(`${r.kind} ${r.name}, line ${r.line}`)}"><span class="file-outline-kind">${escapeHtml(r.kind)}</span> ${escapeHtml(r.name)}</button>`).join('')
+                : `<p class="file-outline-note">${data.supported
+                    ? 'This file defines nothing.'
+                    : 'fcs does not read definitions in this kind of file.'}</p>`;
+            showOutlinePlace();
+        } catch (error) {
+            outline.innerHTML = `<p class="file-outline-note">Could not load the outline: ${escapeHtml(error.message)}</p>`;
+        }
+    };
+    outline.addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-line]');
+        if (!btn || !view) return;
+        const line = Number(btn.dataset.line);
+        view.goTo(line, { where: 'third' });
+        selectLine(line);
+    });
+
+    _fileViewKeys = {
+        n: () => matches?.step(1),
+        p: () => matches?.step(-1),
+        o: () => toggleOutline(),
+        c: () => copyLine.click(),
+        e: () => openSource(filePath, _fileView.line),
+    };
+    // Someone who opened the outline wants it in the next file too.
+    toggleOutline(_outlineOpen);
 
     try {
         view = await populateFileView(body, filePath, highlightLine, _currentMatcher || currentQueryMatcher());
+        if (!view) return;
+        matches = wireMatchNav(nav, view, _fileView.line, selectLine);
         // The scroll area takes focus so the arrow keys scroll the file.
-        if (view) view.scroller.setAttribute('aria-label', `Contents of ${filePath}`);
+        view.scroller.setAttribute('aria-label', `Contents of ${filePath}`);
     } catch (error) {
         body.innerHTML = `<div class="error-message"><strong>Error:</strong> ${escapeHtml(error.message)}</div>`;
     }
 }
 
-function handleFileModalEscape(e) {
+/** What each letter does in the open viewer, and whether its outline shows. */
+let _fileViewKeys = {};
+let _outlineOpen = false;
+
+function handleFileModalKeys(e) {
     if (e.key === 'Escape') closeFileModal();
     else if (e.key === 'ArrowLeft' && e.altKey && _fileViewBack.length) {
         e.preventDefault();
         fileViewGoBack();
+    } else if (!e.ctrlKey && !e.metaKey && !e.altKey && Object.hasOwn(_fileViewKeys, e.key)
+        && !document.getElementById('shortcuts-modal')) {
+        e.preventDefault();
+        _fileViewKeys[e.key]();
     }
 }
 
@@ -2631,7 +2900,7 @@ function removeFileModal() {
         releaseDialog(modal);
         modal.remove();
     }
-    document.removeEventListener('keydown', handleFileModalEscape);
+    document.removeEventListener('keydown', handleFileModalKeys);
 }
 
 /**
@@ -2957,19 +3226,32 @@ queryInput.addEventListener('input', (e) => {
     settleHistory();
     showHistoryDropdown(e.target.value.trim());
 });
+// With the box's results on the page, ↓ goes to them and ↑ to the recent
+// searches; before that, or once a recent search is picked, both walk the
+// recent searches.
 queryInput.addEventListener('keydown', (e) => {
+    const listOpen = !!searchHistoryDropdown && searchHistoryDropdown.style.display !== 'none';
+    const picked = listOpen && Number(searchHistoryDropdown.dataset.focusedIdx) >= 0;
+    const resultsShown = !!_currentSearch && _currentSearch.query === queryInput.value.trim() && totalResultGroups() > 0;
     if (e.key === 'ArrowDown') {
-        navigateHistoryDropdown(1);
         e.preventDefault();
+        if (resultsShown && !picked) {
+            hideHistoryDropdown();
+            selectResult(Math.max(0, _selectedGroupIndex), Math.max(0, _selectedHitIndex));
+        } else {
+            navigateHistoryDropdown(1);
+        }
         return;
     }
     if (e.key === 'ArrowUp') {
-        navigateHistoryDropdown(-1);
         e.preventDefault();
+        if (!listOpen) showHistoryDropdown();
+        navigateHistoryDropdown(picked ? -1 : 1);
         return;
     }
     if (e.key === 'Escape') {
-        hideHistoryDropdown();
+        if (listOpen) hideHistoryDropdown();
+        else queryInput.blur();
         return;
     }
     if (e.key === 'Enter') {

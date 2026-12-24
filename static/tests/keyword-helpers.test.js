@@ -822,3 +822,68 @@ test('scopeLabel: branch filters read as branches', () => {
     assert.equal(c.text, 'In 7 files by branch');
     assert.match(c.title, /files changed on release-\* \(3 branches\)/);
 });
+
+// ---------- file viewer: matches, path:line, source link, outline ----------
+
+test('stepMatch: next and previous go round, from a match or between two', () => {
+    const lines = [4, 10, 30];
+    assert.equal(H.stepMatch(lines, 4, 1), 10);
+    assert.equal(H.stepMatch(lines, 30, 1), 4);
+    assert.equal(H.stepMatch(lines, 4, -1), 30);
+    assert.equal(H.stepMatch(lines, 30, -1), 10);
+    assert.equal(H.stepMatch(lines, 12, 1), 30);
+    assert.equal(H.stepMatch(lines, 12, -1), 10);
+    assert.equal(H.stepMatch(lines, 1, -1), 30);
+    assert.equal(H.stepMatch([], 1, 1), null);
+});
+
+test('matchPosition: counts from the match, or says how many there are', () => {
+    assert.equal(H.matchPosition([4, 10, 30], 10), '2 of 3');
+    assert.equal(H.matchPosition([4, 10, 30], 11), '3 matches');
+    assert.equal(H.matchPosition([4], 11), '1 match');
+});
+
+test('pathWithLine: path:line, and the bare path without a line', () => {
+    assert.equal(H.pathWithLine('Demo/Read Me.md', 7), 'Demo/Read Me.md:7');
+    assert.equal(H.pathWithLine('Demo/Read Me.md', 0), 'Demo/Read Me.md');
+});
+
+test('sourceLink: an editor and a code host', () => {
+    assert.deepEqual(H.sourceLink('vscode://file/home/me/code/{path}:{line}', 'tokio/src/lib.rs', 12),
+        { href: 'vscode://file/home/me/code/tokio/src/lib.rs:12', web: false, label: 'Open in editor' });
+    assert.deepEqual(H.sourceLink('https://github.com/acme/{root}/blob/HEAD/{file}#L{line}', 'tokio/src/lib.rs', 12),
+        { href: 'https://github.com/acme/tokio/blob/HEAD/src/lib.rs#L12', web: true, label: 'Open on github.com' });
+});
+
+test('sourceLink: a file name cannot change the link', () => {
+    const link = (path) => H.sourceLink('https://host/{root}/{file}#L{line}', path, 3).href;
+    assert.equal(link('app/a b#c?d%.rs'), 'https://host/app/a%20b%23c%3Fd%25.rs#L3');
+    assert.equal(link('app/{line}/{root}.rs'), 'https://host/app/%7Bline%7D/%7Broot%7D.rs#L3');
+});
+
+test('sourceLink: nothing without a template, or with one that runs a script', () => {
+    for (const bad of [undefined, '', '/x/{path}', 'javascript://%0aalert(1)/{path}', 'JAVASCRIPT://{path}', 'data://{path}']) {
+        assert.equal(H.sourceLink(bad, 'a/b.rs', 1), null, String(bad));
+    }
+});
+
+test('outlineRows: a tree as rows, and the innermost one around a line', () => {
+    const range = (a, b) => ({ start: { line: a, character: 0 }, end: { line: b, character: 1 } });
+    const rows = H.outlineRows([
+        { name: 'Runtime', kind: 'class', line: 3, range: range(1, 19), children: [
+            { name: 'spawn', kind: 'method', line: 5, range: range(4, 8) },
+        ] },
+        { name: 'main', kind: 'function', line: 25, range: range(24, 30) },
+    ]);
+    assert.deepEqual(rows.map(r => [r.name, r.depth, r.line, r.from, r.to]),
+        [['Runtime', 0, 3, 2, 20], ['spawn', 1, 5, 5, 9], ['main', 0, 25, 25, 31]]);
+    assert.equal(H.outlineRowAt(rows, 6), 1);
+    assert.equal(H.outlineRowAt(rows, 15), 0);
+    assert.equal(H.outlineRowAt(rows, 22), -1);
+});
+
+test('outlineKind: a Rust impl block is not called a class', () => {
+    assert.equal(H.outlineKind('class', 'rust'), 'impl');
+    assert.equal(H.outlineKind('struct', 'rust'), 'struct');
+    assert.equal(H.outlineKind('class', 'python'), 'class');
+});
