@@ -106,8 +106,46 @@ lists every place it is used:
 - The **deps** chip on a file opens its importers and imports. The tree
   icon on a result (and **Explore imports** in the file viewer) opens the
   file in the dependency explorer.
-- `j`/`k` move the keyboard selection, Enter opens it, Escape closes any
-  dialog; the copy button puts the path on the clipboard.
+- The copy button on a file puts its path on the clipboard; **Copy
+  path:line** in the viewer adds the selected line.
+
+### The file viewer
+
+The buttons above the file act on the selected line (the marked one):
+
+- **↑ 3 of 81 ↓** steps through the lines of the whole file that match the
+  search, going round at either end. On a line that is not a match it says
+  how many there are.
+- **Outline** lists what the file defines, nested as in the source, with
+  the definition around the selected line marked. Click one to go there. It
+  stays open for the next file you view. Kinds of file fcs does not parse
+  say so.
+- **Open in editor**, or **Open on github.com** and the like, shows when
+  the server has a [`source_link`](../guides/configuration.md#open-files-in-an-editor-or-code-host).
+
+### Keyboard
+
+`?` (or **Shortcuts** above the results) lists these on the page:
+
+| Where | Key | Does |
+|---|---|---|
+| Anywhere | `/` or Ctrl+K (⌘K) | Go to the search box |
+| Search box | ↓ | Into the results, once they are for what the box says |
+| Search box | ↑ | Recent searches containing what you typed |
+| Search box | Esc | Close the recent searches; again to leave the box |
+| Results | `j` `k` or ↓ ↑ | Next or previous hit |
+| Results | `J` `K` | First hit of the next or previous file |
+| Results | Enter | Open the file at the hit |
+| Results, viewer | `c` | Copy `path:line` |
+| Results, viewer | `e` | Open in the editor or code host, if set up |
+| Viewer | `n` `p` | Next or previous match |
+| Viewer | `o` | Show or hide the outline |
+| Viewer | Alt+← | Back after a jump to a definition |
+| Viewer | Esc | Close |
+
+`j` stops at every hit in rank order. Where a file has more hits than are
+shown it stops at **Show N more hits**, and after the last hit at **Load
+more**; Enter on either fetches them.
 
 ## Dependency explorer
 

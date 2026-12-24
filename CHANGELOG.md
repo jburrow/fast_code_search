@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **The web UI's results work from the keyboard, hit by hit.** After a
+  search, ↓ goes from the box into the results. `j`/`k` now stop at every
+  hit (they used to move a whole file at a time, and Enter always opened the
+  file's first hit); `J`/`K` move by file. `c` copies `path:line`, Escape
+  leaves the search box, and `?` lists the shortcuts. In the search box ↑
+  now opens recent searches when results are showing.
+- **The file viewer steps through its matches**: "↑ 3 of 81 ↓", or `n` and
+  `p`. It also has an outline of the file's definitions (`o`) and a **Copy
+  path:line** button.
+- **Open a file in your editor or on your code host** from the viewer, with
+  the new `[server] source_link`, such as
+  `vscode://file/home/me/code/{path}:{line}`. Without it nothing changes.
+
+## [0.27.0] - 2026-12-24
+
+Searches that find everything, and servers that don't pause. Three cases
+where a regex or symbol search could miss a match are fixed, one of them
+in every release since 0.25.0. A server no longer freezes searches after a
+restart or rescans the whole tree after a big branch switch, and one slow
+search no longer holds up everyone else's. Searches in large repositories
+are faster, and the web UI keeps your search when you press Back.
+
+**Upgrading:** replace the binaries and restart. The index format has not
+changed, so indexes saved by 0.26.x are loaded as they are, and no config
+change is needed. The experimental semantic search, which was never in the
+release archives or the container image, has been removed (see below).
+
 ### Removed
 
 - **The experimental semantic search is gone.** It was off by default and was
@@ -2931,7 +2960,8 @@ brew install protobuf
 cargo build --release
 ```
 
-[Unreleased]: https://github.com/jburrow/fast_code_search/compare/v0.26.1...HEAD
+[Unreleased]: https://github.com/jburrow/fast_code_search/compare/v0.27.0...HEAD
+[0.27.0]: https://github.com/jburrow/fast_code_search/compare/v0.26.1...v0.27.0
 [0.26.1]: https://github.com/jburrow/fast_code_search/compare/v0.26.0...v0.26.1
 [0.26.0]: https://github.com/jburrow/fast_code_search/compare/v0.25.0...v0.26.0
 [0.25.0]: https://github.com/jburrow/fast_code_search/compare/v0.24.0...v0.25.0

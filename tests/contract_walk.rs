@@ -1219,6 +1219,19 @@ async fn back_from_the_file_viewer_keeps_the_search() -> Result<()> {
     Ok(())
 }
 
+/// The results and the file viewer from the keyboard, in the browser: every
+/// hit is reached in order, and the viewer's keys act on the line shown.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_keyboard_reaches_every_hit() -> Result<()> {
+    let s = start().await?;
+    // In most of the corpus's files, several times in each.
+    let ran = tokio::task::block_in_place(|| browser_script("keyboard.cjs", &[&s.web, "def"]))?;
+    if let Some(shown) = ran {
+        assert_eq!(shown["problems"], serde_json::json!([]));
+    }
+    Ok(())
+}
+
 /// MCP text without the parts that differ between two calls: timings, and
 /// the index's age in the freshness note, which turns from "just now" to
 /// "1 min ago" when the walk takes over a minute (a slow release runner did).
