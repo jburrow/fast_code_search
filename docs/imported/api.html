@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-71ee401c.js";
+            window.path_to_searchindex_js = "../searchindex-57d0804e.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-f9920e67.js"></script>
@@ -242,6 +242,7 @@ when the request timeout is hit.</p>
 <tr><td><code>context</code></td><td>0</td><td>Context lines before and after each hit, 0 to <code>search.max_context_lines</code> (10).</td></tr>
 <tr><td><code>timeout_ms</code></td><td>0</td><td>Stop scanning after this long and return the best hits so far (capped at <code>search.max_timeout_secs</code>, 30 s; every search also runs under the server’s request timeout).</td></tr>
 <tr><td><code>files</code></td><td>0</td><td>Also return up to this many files whose <em>path</em> matches <code>q</code>, 0 to <code>search.max_path_matches</code> (100), in <code>files</code> (first page of a text or regex search only).</td></tr>
+<tr><td><code>hit_files</code></td><td>0</td><td>Also return the first this-many files with hits, in rank order with their hit counts, in <code>hit_files</code>. There is no other cap, so a very large number returns them all.</td></tr>
 </tbody>
 </table>
 </div>
@@ -299,6 +300,21 @@ appear in the shown path (case-insensitive unless <code>case:yes</code>, <code>\
 absolute path finds its file. <code>file:</code>, <code>lang:</code>, <code>include</code> and <code>exclude</code>
 filter as for content. See <a href="https://github.com/jburrow/fast_code_search/blob/main/docs/book/src/reference/matching.md">how matching
 compares with grep and ripgrep</a>.</p>
+<p>With <code>hit_files=N</code>, two more fields list the files the hits are in, whichever
+page was asked for. They come in the order the pages of <code>results</code> go
+through them:</p>
+<pre><code class="language-json">{
+  "hit_files": [
+    { "file_path": "proj/src/main.rs", "hits": 3 },
+    { "file_path": "proj/src/gen.rs", "hits": 200, "capped": true }
+  ],
+  "total_hit_files": 113
+}
+</code></pre>
+<p><code>capped: true</code> means the file reached the per-file cap and may hold more.
+<code>total_hit_files</code> counts every file the search found hits in, also those
+beyond <code>N</code>. When the search stopped early (<code>truncated_by_budget</code>), other
+files may have hits too.</p>
 <h3 id="index-freshness"><a class="header" href="#index-freshness">Index freshness</a></h3>
 <p>With <code>watch = false</code> (the default is <code>true</code>), the server indexes the tree when it
 starts and does not see files written afterwards. Search then misses text

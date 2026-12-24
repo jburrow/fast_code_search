@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-71ee401c.js";
+            window.path_to_searchindex_js = "../searchindex-57d0804e.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-f9920e67.js"></script>
@@ -241,7 +241,9 @@ change.</p>
 <p>Symbol-aware indexing covers Rust, Python, JavaScript, TypeScript, Go, C,
 C++, Java, C#, Ruby, PHP and Bash; JSON, TOML, YAML, HTML, CSS and Markdown
 get structural symbols (keys, headings). Every other text file is indexed
-for full-text and regex search without symbols.</p>
+for full-text and regex search without symbols. In C#, code between <code>#elif</code>
+or <code>#else</code> and its <code>#endif</code> has no symbols
+(<a href="../reference/reference-support.html#c-cs">details</a>).</p>
 
                     </main>
 

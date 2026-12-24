@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-71ee401c.js";
+            window.path_to_searchindex_js = "../searchindex-57d0804e.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-f9920e67.js"></script>
@@ -229,7 +229,7 @@ reason.</p>
 <tr><td>TypeScript</td><td>yes</td><td>yes</td><td>partly</td><td>yes</td><td><strong>no</strong></td><td><code>Foo[]</code>, <code>Foo&lt;T&gt;</code>, <code>A | B</code>, <code>ns.Type</code>, type arguments, <code>type</code> aliases, <code>extends</code> and <code>implements</code>, <code>instanceof</code>, imports</td></tr>
 <tr><td>Go</td><td>yes</td><td>yes</td><td>yes</td><td>composite literals (<code>Item{}</code>)</td><td>n/a</td><td>functions as values (<code>Run: helper</code>, <code>cb := helper</code>), field reads, imports</td></tr>
 <tr><td>Java</td><td>yes</td><td>yes</td><td><strong>partly</strong></td><td>yes</td><td>yes</td><td>field, parameter, local and generic types, annotations, <code>Foo.class</code>, <code>Foo::bar</code>, the class in <code>Util.f()</code>, casts, imports</td></tr>
-<tr><td>C#</td><td><strong>member calls only</strong></td><td>yes</td><td>partly</td><td>yes</td><td>yes</td><td>plain calls <code>Helper()</code>, generic calls <code>Make&lt;T&gt;()</code>, parameter and generic types, attributes, <code>typeof</code>, casts, the class in <code>Util.F()</code>, <code>using</code></td></tr>
+<tr><td>C#</td><td><strong>member calls only</strong></td><td>yes</td><td>partly</td><td>yes</td><td>yes</td><td>plain calls <code>Helper()</code>, generic calls <code>Make&lt;T&gt;()</code>, parameter and generic types, attributes, <code>typeof</code>, casts, the class in <code>Util.F()</code>, <code>using</code>, code in <code>#else</code> sections</td></tr>
 <tr><td>C</td><td><strong>no</strong></td><td><strong>no</strong></td><td><strong>no</strong></td><td>n/a</td><td>n/a</td><td>everything: no references are recorded</td></tr>
 <tr><td>C++</td><td><strong>no</strong></td><td><strong>no</strong></td><td><strong>no</strong></td><td><strong>no</strong></td><td><strong>no</strong></td><td>everything: no references are recorded</td></tr>
 <tr><td>Ruby</td><td>yes</td><td>yes</td><td>constants</td><td><code>Item.new</code></td><td>yes</td><td>see below: also returns local variables</td></tr>
@@ -399,7 +399,7 @@ as a conversion, and both are type mentions.</p>
 <tr><th>Form</th><th>Found</th></tr>
 </thead>
 <tbody>
-<tr><td><code>this.Helper()</code>, <code>Util.DoThing()</code> (the <code>DoThing</code>)</td><td>yes</td></tr>
+<tr><td><code>this.Helper()</code>, <code>Util.DoThing()</code> (the <code>DoThing</code>), <code>util?.DoThing()</code></td><td>yes</td></tr>
 <tr><td><code>new Item()</code>, <code>Item x = …</code>, field types</td><td>yes</td></tr>
 <tr><td><code>class S : Base, IFace</code></td><td>yes</td></tr>
 <tr><td>Plain calls: <code>Helper(e)</code></td><td><strong>no</strong></td></tr>
@@ -408,9 +408,13 @@ as a conversion, and both are type mentions.</p>
 <tr><td>The class in <code>Util.DoThing()</code></td><td><strong>no</strong></td></tr>
 <tr><td>Attributes (<code>[Serializable]</code>), <code>typeof(Item)</code>, casts</td><td><strong>no</strong></td></tr>
 <tr><td><code>using</code> lines</td><td><strong>no</strong></td></tr>
+<tr><td>Anything between <code>#elif</code> or <code>#else</code> and its <code>#endif</code></td><td><strong>no</strong></td></tr>
 </tbody>
 </table>
 </div>
+<p>The C# parser skips <code>#elif</code> and <code>#else</code> sections, so definitions there are
+also missing from symbol search and outlines. The <code>#if</code> section is read.
+Text and regex search find both.</p>
 <h2 id="c-and-c"><a class="header" href="#c-and-c">C and C++</a></h2>
 <p>No references are recorded. The C and C++ grammars’ tags queries define
 symbols only, so <code>fcs refs</code> finds nothing in <code>.c</code>, <code>.h</code>, <code>.cpp</code>, <code>.cc</code>,

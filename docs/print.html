@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "searchindex-71ee401c.js";
+            window.path_to_searchindex_js = "searchindex-57d0804e.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-f9920e67.js"></script>
@@ -685,8 +685,19 @@ very broad search. A file cut at the
 end of a page says so: its badge reads “3 of 7 hits”, and <strong>Show 4 more
 hits in this file</strong> under its code fetches the rest in place. “7+” means
 the file reached the per-file cap and may hold more.</li>
-<li>Files whose <em>path</em> matches the query are listed in a <strong>FILES</strong> box above
-the results, so typing or pasting <code>src/web/api.rs</code> (or just <code>api.rs</code>)
+<li>Every file with hits is listed beside the results, best first and in the
+same order, each with its number of hits, so you can see what else there
+is when one file fills the first page. The file you are reading is marked.
+Click one to go to its hits. If <strong>Load more</strong> has not reached it yet, its
+hits are fetched and shown below <strong>Load more</strong>, with a note saying how
+many files rank in between; loading more moves it into its place. The
+first 200 files are listed and a button at the end shows the rest. The
+heading says “113+ files” when the search stopped at a limit, and a note
+under the list says which. <strong>Hide files</strong> above the results removes the
+column (kept in this browser). On a narrow screen the list is folded
+above the results.</li>
+<li>Files whose <em>path</em> matches the query are listed above the files with
+hits, so typing or pasting <code>src/web/api.rs</code> (or just <code>api.rs</code>)
 finds the file even when no line mentions it. File names rank first;
 click a path to open the file. Five show at first, <strong>Show more</strong> lists
 up to fifty. Text and regex searches only. The count above the results
@@ -777,6 +788,8 @@ the server has a <a href="#open-files-in-an-editor-or-code-host"><code>source_li
 <tr><td>Results</td><td><code>j</code> <code>k</code> or ↓ ↑</td><td>Next or previous hit</td></tr>
 <tr><td>Results</td><td><code>J</code> <code>K</code></td><td>First hit of the next or previous file</td></tr>
 <tr><td>Results</td><td>Enter</td><td>Open the file at the hit</td></tr>
+<tr><td>Results</td><td><code>f</code></td><td>To the list of files, at the one you are in</td></tr>
+<tr><td>List of files</td><td><code>j</code> <code>k</code> or ↓ ↑, Enter, Esc</td><td>Move, go to the file’s hits, back to the results</td></tr>
 <tr><td>Results, viewer</td><td><code>c</code></td><td>Copy <code>path:line</code></td></tr>
 <tr><td>Results, viewer</td><td><code>e</code></td><td>Open in the editor or code host, if set up</td></tr>
 <tr><td>Viewer</td><td><code>n</code> <code>p</code></td><td>Next or previous match</td></tr>
@@ -2167,6 +2180,7 @@ when the request timeout is hit.</p>
 <tr><td><code>context</code></td><td>0</td><td>Context lines before and after each hit, 0 to <code>search.max_context_lines</code> (10).</td></tr>
 <tr><td><code>timeout_ms</code></td><td>0</td><td>Stop scanning after this long and return the best hits so far (capped at <code>search.max_timeout_secs</code>, 30 s; every search also runs under the server’s request timeout).</td></tr>
 <tr><td><code>files</code></td><td>0</td><td>Also return up to this many files whose <em>path</em> matches <code>q</code>, 0 to <code>search.max_path_matches</code> (100), in <code>files</code> (first page of a text or regex search only).</td></tr>
+<tr><td><code>hit_files</code></td><td>0</td><td>Also return the first this-many files with hits, in rank order with their hit counts, in <code>hit_files</code>. There is no other cap, so a very large number returns them all.</td></tr>
 </tbody>
 </table>
 </div>
@@ -2224,6 +2238,21 @@ appear in the shown path (case-insensitive unless <code>case:yes</code>, <code>\
 absolute path finds its file. <code>file:</code>, <code>lang:</code>, <code>include</code> and <code>exclude</code>
 filter as for content. See <a href="https://github.com/jburrow/fast_code_search/blob/main/docs/book/src/reference/matching.md">how matching
 compares with grep and ripgrep</a>.</p>
+<p>With <code>hit_files=N</code>, two more fields list the files the hits are in, whichever
+page was asked for. They come in the order the pages of <code>results</code> go
+through them:</p>
+<pre><code class="language-json">{
+  "hit_files": [
+    { "file_path": "proj/src/main.rs", "hits": 3 },
+    { "file_path": "proj/src/gen.rs", "hits": 200, "capped": true }
+  ],
+  "total_hit_files": 113
+}
+</code></pre>
+<p><code>capped: true</code> means the file reached the per-file cap and may hold more.
+<code>total_hit_files</code> counts every file the search found hits in, also those
+beyond <code>N</code>. When the search stopped early (<code>truncated_by_budget</code>), other
+files may have hits too.</p>
 <h3 id="index-freshness"><a class="header" href="#index-freshness">Index freshness</a></h3>
 <p>With <code>watch = false</code> (the default is <code>true</code>), the server indexes the tree when it
 starts and does not see files written afterwards. Search then misses text
@@ -3199,7 +3228,7 @@ reason.</p>
 <tr><td>TypeScript</td><td>yes</td><td>yes</td><td>partly</td><td>yes</td><td><strong>no</strong></td><td><code>Foo[]</code>, <code>Foo&lt;T&gt;</code>, <code>A | B</code>, <code>ns.Type</code>, type arguments, <code>type</code> aliases, <code>extends</code> and <code>implements</code>, <code>instanceof</code>, imports</td></tr>
 <tr><td>Go</td><td>yes</td><td>yes</td><td>yes</td><td>composite literals (<code>Item{}</code>)</td><td>n/a</td><td>functions as values (<code>Run: helper</code>, <code>cb := helper</code>), field reads, imports</td></tr>
 <tr><td>Java</td><td>yes</td><td>yes</td><td><strong>partly</strong></td><td>yes</td><td>yes</td><td>field, parameter, local and generic types, annotations, <code>Foo.class</code>, <code>Foo::bar</code>, the class in <code>Util.f()</code>, casts, imports</td></tr>
-<tr><td>C#</td><td><strong>member calls only</strong></td><td>yes</td><td>partly</td><td>yes</td><td>yes</td><td>plain calls <code>Helper()</code>, generic calls <code>Make&lt;T&gt;()</code>, parameter and generic types, attributes, <code>typeof</code>, casts, the class in <code>Util.F()</code>, <code>using</code></td></tr>
+<tr><td>C#</td><td><strong>member calls only</strong></td><td>yes</td><td>partly</td><td>yes</td><td>yes</td><td>plain calls <code>Helper()</code>, generic calls <code>Make&lt;T&gt;()</code>, parameter and generic types, attributes, <code>typeof</code>, casts, the class in <code>Util.F()</code>, <code>using</code>, code in <code>#else</code> sections</td></tr>
 <tr><td>C</td><td><strong>no</strong></td><td><strong>no</strong></td><td><strong>no</strong></td><td>n/a</td><td>n/a</td><td>everything: no references are recorded</td></tr>
 <tr><td>C++</td><td><strong>no</strong></td><td><strong>no</strong></td><td><strong>no</strong></td><td><strong>no</strong></td><td><strong>no</strong></td><td>everything: no references are recorded</td></tr>
 <tr><td>Ruby</td><td>yes</td><td>yes</td><td>constants</td><td><code>Item.new</code></td><td>yes</td><td>see below: also returns local variables</td></tr>
@@ -3369,7 +3398,7 @@ as a conversion, and both are type mentions.</p>
 <tr><th>Form</th><th>Found</th></tr>
 </thead>
 <tbody>
-<tr><td><code>this.Helper()</code>, <code>Util.DoThing()</code> (the <code>DoThing</code>)</td><td>yes</td></tr>
+<tr><td><code>this.Helper()</code>, <code>Util.DoThing()</code> (the <code>DoThing</code>), <code>util?.DoThing()</code></td><td>yes</td></tr>
 <tr><td><code>new Item()</code>, <code>Item x = …</code>, field types</td><td>yes</td></tr>
 <tr><td><code>class S : Base, IFace</code></td><td>yes</td></tr>
 <tr><td>Plain calls: <code>Helper(e)</code></td><td><strong>no</strong></td></tr>
@@ -3378,9 +3407,13 @@ as a conversion, and both are type mentions.</p>
 <tr><td>The class in <code>Util.DoThing()</code></td><td><strong>no</strong></td></tr>
 <tr><td>Attributes (<code>[Serializable]</code>), <code>typeof(Item)</code>, casts</td><td><strong>no</strong></td></tr>
 <tr><td><code>using</code> lines</td><td><strong>no</strong></td></tr>
+<tr><td>Anything between <code>#elif</code> or <code>#else</code> and its <code>#endif</code></td><td><strong>no</strong></td></tr>
 </tbody>
 </table>
 </div>
+<p>The C# parser skips <code>#elif</code> and <code>#else</code> sections, so definitions there are
+also missing from symbol search and outlines. The <code>#if</code> section is read.
+Text and regex search find both.</p>
 <h2 id="c-and-c"><a class="header" href="#c-and-c">C and C++</a></h2>
 <p>No references are recorded. The C and C++ grammars’ tags queries define
 symbols only, so <code>fcs refs</code> finds nothing in <code>.c</code>, <code>.h</code>, <code>.cpp</code>, <code>.cc</code>,
@@ -5312,7 +5345,9 @@ change.</p>
 <p>Symbol-aware indexing covers Rust, Python, JavaScript, TypeScript, Go, C,
 C++, Java, C#, Ruby, PHP and Bash; JSON, TOML, YAML, HTML, CSS and Markdown
 get structural symbols (keys, headings). Every other text file is indexed
-for full-text and regex search without symbols.</p>
+for full-text and regex search without symbols. In C#, code between <code>#elif</code>
+or <code>#else</code> and its <code>#endif</code> has no symbols
+(<a href="#c-cs">details</a>).</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="candidates-and-regex-analysis"><a class="header" href="#candidates-and-regex-analysis">Candidates and regex analysis</a></h1>
 <p>A search never scans the whole corpus. It first computes a <strong>candidate
@@ -6655,8 +6690,9 @@ failed there. Locally, with a nightly compiler:</p>
 <h2 id="the-web-page"><a class="header" href="#the-web-page">The web page</a></h2>
 <p>The contract walk’s browser leg runs <code>scripts/e2e/web_walk.cjs</code> (and
 <code>viewer_history.cjs</code>: Back, Forward and Escape around the file viewer, and
-shared links; and <code>keyboard.cjs</code>: every hit reached in order from the
-keyboard, and the viewer’s keys) with
+shared links; <code>keyboard.cjs</code>: every hit reached in order from the
+keyboard, and the viewer’s keys; and <code>file_list.cjs</code>: every file listed in
+rank order and its hits reached from there) with
 Playwright. Locally:</p>
 <pre><code class="language-text">npm install --no-save --prefix /tmp/pw playwright@1.65.1
 /tmp/pw/node_modules/.bin/playwright install chromium
@@ -8176,12 +8212,28 @@ now opens recent searches when results are showing.</li>
 <li><strong>The file viewer steps through its matches</strong>: “↑ 3 of 81 ↓”, or <code>n</code> and
 <code>p</code>. It also has an outline of the file’s definitions (<code>o</code>) and a <strong>Copy
 path:line</strong> button.</li>
+<li><strong>Every file with hits is listed beside the web UI’s results</strong>, in the
+same rank order, with its number of hits, so one file filling the first
+page no longer hides what else there is. Click one, or press <code>f</code> and use
+the arrow keys, to go straight to its hits, even when <strong>Load more</strong> has
+not reached them. The results and their order are unchanged. <strong>Hide
+files</strong> removes the column. Path matches moved from above the results to
+the top of it. Scripts can ask for the same list with <code>hit_files=N</code> on
+<code>/api/search</code>.</li>
 <li><strong>Open a file in your editor or on your code host</strong> from the viewer, with
 the new <code>[server] source_link</code>, such as
 <code>vscode://file/home/me/code/{path}:{line}</code>. Without it nothing changes.</li>
 </ul>
 <h3 id="changed"><a class="header" href="#changed">Changed</a></h3>
 <ul>
+<li><strong>C# symbols and references come from a newer parser</strong> (tree-sitter-c-sharp
+0.25), which knows C# 15 syntax. Calls written <code>a?.B()</code> are now references,
+and <code>namespace X;</code> lines are symbols. Over 7,116 files of Newtonsoft.Json,
+Dapper and EF Core it finds about 1% more symbols, but two things get
+worse: code between <code>#elif</code> or <code>#else</code> and its <code>#endif</code> no longer has
+symbols or references, and a few files it cannot read lose many of theirs.
+Text and regex search are not affected. A saved index re-reads the symbols
+of all its files once, on the first start.</li>
 <li><strong>The web UI is easier to use with a keyboard or a screen reader.</strong> Each
 hit is announced with its line number and code instead of “open at line
 863”, files are headings, recent searches can be removed from the
@@ -8202,6 +8254,8 @@ mention them, so the same link could list 3,904 results for one person and
 51 for another.</li>
 <li>With <strong>Regex</strong> on, a search that finds nothing now says when <code>lang:</code>,
 <code>file:</code> or another operator was read as part of the pattern.</li>
+<li>Opening or reloading a link to a search no longer drops the recent
+searches list over its results. Click or type in the box to see it.</li>
 </ul>
 <h2 id="0270---2026-12-24"><a class="header" href="#0270---2026-12-24"><a href="https://github.com/jburrow/fast_code_search/compare/v0.26.1...v0.27.0">0.27.0</a> - 2026-12-24</a></h2>
 <p>Searches that find everything, and servers that don’t pause. Three cases

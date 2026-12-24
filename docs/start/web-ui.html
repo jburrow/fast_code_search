@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-71ee401c.js";
+            window.path_to_searchindex_js = "../searchindex-57d0804e.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-f9920e67.js"></script>
@@ -226,8 +226,19 @@ very broad search. A file cut at the
 end of a page says so: its badge reads “3 of 7 hits”, and <strong>Show 4 more
 hits in this file</strong> under its code fetches the rest in place. “7+” means
 the file reached the per-file cap and may hold more.</li>
-<li>Files whose <em>path</em> matches the query are listed in a <strong>FILES</strong> box above
-the results, so typing or pasting <code>src/web/api.rs</code> (or just <code>api.rs</code>)
+<li>Every file with hits is listed beside the results, best first and in the
+same order, each with its number of hits, so you can see what else there
+is when one file fills the first page. The file you are reading is marked.
+Click one to go to its hits. If <strong>Load more</strong> has not reached it yet, its
+hits are fetched and shown below <strong>Load more</strong>, with a note saying how
+many files rank in between; loading more moves it into its place. The
+first 200 files are listed and a button at the end shows the rest. The
+heading says “113+ files” when the search stopped at a limit, and a note
+under the list says which. <strong>Hide files</strong> above the results removes the
+column (kept in this browser). On a narrow screen the list is folded
+above the results.</li>
+<li>Files whose <em>path</em> matches the query are listed above the files with
+hits, so typing or pasting <code>src/web/api.rs</code> (or just <code>api.rs</code>)
 finds the file even when no line mentions it. File names rank first;
 click a path to open the file. Five show at first, <strong>Show more</strong> lists
 up to fifty. Text and regex searches only. The count above the results
@@ -318,6 +329,8 @@ the server has a <a href="../guides/configuration.html#open-files-in-an-editor-o
 <tr><td>Results</td><td><code>j</code> <code>k</code> or ↓ ↑</td><td>Next or previous hit</td></tr>
 <tr><td>Results</td><td><code>J</code> <code>K</code></td><td>First hit of the next or previous file</td></tr>
 <tr><td>Results</td><td>Enter</td><td>Open the file at the hit</td></tr>
+<tr><td>Results</td><td><code>f</code></td><td>To the list of files, at the one you are in</td></tr>
+<tr><td>List of files</td><td><code>j</code> <code>k</code> or ↓ ↑, Enter, Esc</td><td>Move, go to the file’s hits, back to the results</td></tr>
 <tr><td>Results, viewer</td><td><code>c</code></td><td>Copy <code>path:line</code></td></tr>
 <tr><td>Results, viewer</td><td><code>e</code></td><td>Open in the editor or code host, if set up</td></tr>
 <tr><td>Viewer</td><td><code>n</code> <code>p</code></td><td>Next or previous match</td></tr>

@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-71ee401c.js";
+            window.path_to_searchindex_js = "../searchindex-57d0804e.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-f9920e67.js"></script>
@@ -197,12 +197,28 @@ now opens recent searches when results are showing.</li>
 <li><strong>The file viewer steps through its matches</strong>: “↑ 3 of 81 ↓”, or <code>n</code> and
 <code>p</code>. It also has an outline of the file’s definitions (<code>o</code>) and a <strong>Copy
 path:line</strong> button.</li>
+<li><strong>Every file with hits is listed beside the web UI’s results</strong>, in the
+same rank order, with its number of hits, so one file filling the first
+page no longer hides what else there is. Click one, or press <code>f</code> and use
+the arrow keys, to go straight to its hits, even when <strong>Load more</strong> has
+not reached them. The results and their order are unchanged. <strong>Hide
+files</strong> removes the column. Path matches moved from above the results to
+the top of it. Scripts can ask for the same list with <code>hit_files=N</code> on
+<code>/api/search</code>.</li>
 <li><strong>Open a file in your editor or on your code host</strong> from the viewer, with
 the new <code>[server] source_link</code>, such as
 <code>vscode://file/home/me/code/{path}:{line}</code>. Without it nothing changes.</li>
 </ul>
 <h3 id="changed"><a class="header" href="#changed">Changed</a></h3>
 <ul>
+<li><strong>C# symbols and references come from a newer parser</strong> (tree-sitter-c-sharp
+0.25), which knows C# 15 syntax. Calls written <code>a?.B()</code> are now references,
+and <code>namespace X;</code> lines are symbols. Over 7,116 files of Newtonsoft.Json,
+Dapper and EF Core it finds about 1% more symbols, but two things get
+worse: code between <code>#elif</code> or <code>#else</code> and its <code>#endif</code> no longer has
+symbols or references, and a few files it cannot read lose many of theirs.
+Text and regex search are not affected. A saved index re-reads the symbols
+of all its files once, on the first start.</li>
 <li><strong>The web UI is easier to use with a keyboard or a screen reader.</strong> Each
 hit is announced with its line number and code instead of “open at line
 863”, files are headings, recent searches can be removed from the
@@ -223,6 +239,8 @@ mention them, so the same link could list 3,904 results for one person and
 51 for another.</li>
 <li>With <strong>Regex</strong> on, a search that finds nothing now says when <code>lang:</code>,
 <code>file:</code> or another operator was read as part of the pattern.</li>
+<li>Opening or reloading a link to a search no longer drops the recent
+searches list over its results. Click or type in the box to see it.</li>
 </ul>
 <h2 id="0270---2026-12-24"><a class="header" href="#0270---2026-12-24"><a href="https://github.com/jburrow/fast_code_search/compare/v0.26.1...v0.27.0">0.27.0</a> - 2026-12-24</a></h2>
 <p>Searches that find everything, and servers that don’t pause. Three cases
