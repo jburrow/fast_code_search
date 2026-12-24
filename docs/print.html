@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "searchindex-ebd029a1.js";
+            window.path_to_searchindex_js = "searchindex-08b44e9f.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-f9920e67.js"></script>
@@ -7701,7 +7701,8 @@ the worse run.</p>
 <p>The deep tree (<code>--shape deep</code>, job “Deep tree”, a five-minute stream) on
 the same runners: nightly run 49449944616 (2026-12-15, commit 675770d) /
 run 49704243066 (2026-12-16, commit 262f928). These two runs are behind
-<code>benches/scoreboard/targets-deep.toml</code>, set the same way.</p>
+<code>benches/scoreboard/targets-deep.toml</code>, set the same way, except for the
+branch-switch targets below.</p>
 <div class="table-wrapper">
 <table>
 <thead>
@@ -7733,9 +7734,20 @@ the watcher ignored: a save cost four events instead
 of two, and each file the server opened to index cost one more. It now
 asks only for the events it uses. On a 4-core VM with 16 busy threads, a
 40,000-file rewrite of the deep tree lost events in 6 of 6 runs before
-and in 0 of 6 after (and 0 of 16 on 2 cores, against 7 of 16 before). Apart from that, the deep
-tree measures close to the flat one; nothing was turned away, refused or
-failed, nothing crashed and the check found nothing.</p>
+and in 0 of 6 after (and 0 of 16 on 2 cores, against 7 of 16 before).</p>
+<p>The next three nights had no rescan: runs 50956877796, 51231103279 and
+51494291447 (2026-12-22 to 24) were fresh after 46.7, 47.2 and 25.3 s with
+1,095, 1,066 and 1,097 MB. The branch switch’s <code>fresh_secs</code> (62 s, was
+150) and <code>peak_anon_mb</code> (1,270 MB, was 1,670) come from those, and
+<code>rescans = 0</code> fails the night on any rescan, as a quick one can stay
+within both. The other targets are unchanged.</p>
+<p>The second of those nights failed on symbol p99 (815 ms after a restart,
+919 ms in the branch switch, #348). A server that had loaded a saved
+index rebuilt its symbol name dictionary while holding every search
+back, about 0.75 s each time. With that fixed (#349), the third night
+measured 149 and 507 ms.</p>
+<p>Apart from that, the deep tree measures close to the flat one; nothing
+was turned away, refused or failed, nothing crashed and the check found nothing.</p>
 <p>On 2026-10-25 (commit d943516, a 4 vCPU, 16 GB VM) the same scenarios
 measured: cold build ready in 618 s, branch switch fresh in 169 s,
 overflow fresh in 496 s, search p99 2.5 to 4.7 s and p50 1 to 2.5 s,
