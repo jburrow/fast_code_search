@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "commit": "c171721a9973dcb31c18836a5713f76c24e7fa77",
+ "commit": "b3673f1ff86a24017dd6693148ccaced0a57c76d",
  "instructions": {
   "index_build": 3656149612,
   "text/common": 40328208,
@@ -12,12 +12,12 @@
   "regex/literal": 12347323,
   "regex/case_insensitive": 4238951,
   "regex/no_literal": 60214994,
-  "regex/inner_literal": 9518040,
+  "regex/inner_literal": 9517912,
   "symbol/exact": 2686566,
   "symbol/prefix": 4380145,
   "symbol/references": 2289101,
   "incremental/modify_file": 174347,
   "index_save": 108803398,
-  "index_load": 122636011
+  "index_load": 122621833
  }
 }
