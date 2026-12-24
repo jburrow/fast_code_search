@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-08b44e9f.js";
+            window.path_to_searchindex_js = "../searchindex-b8814c41.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-f9920e67.js"></script>
@@ -237,6 +237,15 @@ default_theme = "bold"
 # server to use default_theme without asking (they can still change it from
 # the palette button in the header).
 theme_picker = true
+
+# Where the file viewer's "Open in editor" button goes. "" = no button.
+# {path} is the path as results show it, {root} the indexed folder's name,
+# {file} the path inside that folder, {line} the selected line.
+#   your own machine, folders indexed under /home/me/code:
+#     "vscode://file/home/me/code/{path}:{line}"
+#   a shared server, folders named after their repositories:
+#     "https://github.com/acme/{root}/blob/HEAD/{file}#L{line}"
+source_link = ""
 
 [search]
 # Search limits for every front end (web UI, REST, gRPC, fcs, MCP). The

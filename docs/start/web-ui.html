@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-08b44e9f.js";
+            window.path_to_searchindex_js = "../searchindex-b8814c41.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-f9920e67.js"></script>
@@ -282,9 +282,49 @@ definition is searched for as text. Each jump in the viewer leaves a
 <li>The <strong>deps</strong> chip on a file opens its importers and imports. The tree
 icon on a result (and <strong>Explore imports</strong> in the file viewer) opens the
 file in the dependency explorer.</li>
-<li><code>j</code>/<code>k</code> move the keyboard selection, Enter opens it, Escape closes any
-dialog; the copy button puts the path on the clipboard.</li>
+<li>The copy button on a file puts its path on the clipboard; <strong>Copy
+path:line</strong> in the viewer adds the selected line.</li>
 </ul>
+<h3 id="the-file-viewer"><a class="header" href="#the-file-viewer">The file viewer</a></h3>
+<p>The buttons above the file act on the selected line (the marked one):</p>
+<ul>
+<li><strong>↑ 3 of 81 ↓</strong> steps through the lines of the whole file that match the
+search, going round at either end. On a line that is not a match it says
+how many there are.</li>
+<li><strong>Outline</strong> lists what the file defines, nested as in the source, with
+the definition around the selected line marked. Click one to go there. It
+stays open for the next file you view. Kinds of file fcs does not parse
+say so.</li>
+<li><strong>Open in editor</strong>, or <strong>Open on github.com</strong> and the like, shows when
+the server has a <a href="../guides/configuration.html#open-files-in-an-editor-or-code-host"><code>source_link</code></a>.</li>
+</ul>
+<h3 id="keyboard"><a class="header" href="#keyboard">Keyboard</a></h3>
+<p><code>?</code> (or <strong>Shortcuts</strong> above the results) lists these on the page:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Where</th><th>Key</th><th>Does</th></tr>
+</thead>
+<tbody>
+<tr><td>Anywhere</td><td><code>/</code> or Ctrl+K (⌘K)</td><td>Go to the search box</td></tr>
+<tr><td>Search box</td><td>↓</td><td>Into the results, once they are for what the box says</td></tr>
+<tr><td>Search box</td><td>↑</td><td>Recent searches containing what you typed</td></tr>
+<tr><td>Search box</td><td>Esc</td><td>Close the recent searches; again to leave the box</td></tr>
+<tr><td>Results</td><td><code>j</code> <code>k</code> or ↓ ↑</td><td>Next or previous hit</td></tr>
+<tr><td>Results</td><td><code>J</code> <code>K</code></td><td>First hit of the next or previous file</td></tr>
+<tr><td>Results</td><td>Enter</td><td>Open the file at the hit</td></tr>
+<tr><td>Results, viewer</td><td><code>c</code></td><td>Copy <code>path:line</code></td></tr>
+<tr><td>Results, viewer</td><td><code>e</code></td><td>Open in the editor or code host, if set up</td></tr>
+<tr><td>Viewer</td><td><code>n</code> <code>p</code></td><td>Next or previous match</td></tr>
+<tr><td>Viewer</td><td><code>o</code></td><td>Show or hide the outline</td></tr>
+<tr><td>Viewer</td><td>Alt+←</td><td>Back after a jump to a definition</td></tr>
+<tr><td>Viewer</td><td>Esc</td><td>Close</td></tr>
+</tbody>
+</table>
+</div>
+<p><code>j</code> stops at every hit in rank order. Where a file has more hits than are
+shown it stops at <strong>Show N more hits</strong>, and after the last hit at <strong>Load
+more</strong>; Enter on either fetches them.</p>
 <h2 id="dependency-explorer"><a class="header" href="#dependency-explorer">Dependency explorer</a></h2>
 <p><strong>Graph</strong> (<code>/graph.html</code>) shows the import graph around one file, next to
 its source. Pick a file on the left (most connected first) and switch view:</p>

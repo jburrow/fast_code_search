@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-08b44e9f.js";
+            window.path_to_searchindex_js = "../searchindex-b8814c41.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-f9920e67.js"></script>
@@ -292,7 +292,8 @@ failed there. Locally, with a nightly compiler:</p>
 <h2 id="the-web-page"><a class="header" href="#the-web-page">The web page</a></h2>
 <p>The contract walk’s browser leg runs <code>scripts/e2e/web_walk.cjs</code> (and
 <code>viewer_history.cjs</code>: Back, Forward and Escape around the file viewer, and
-shared links) with
+shared links; and <code>keyboard.cjs</code>: every hit reached in order from the
+keyboard, and the viewer’s keys) with
 Playwright. Locally:</p>
 <pre><code class="language-text">npm install --no-save --prefix /tmp/pw playwright@1.65.1
 /tmp/pw/node_modules/.bin/playwright install chromium

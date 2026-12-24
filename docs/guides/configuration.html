@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-08b44e9f.js";
+            window.path_to_searchindex_js = "../searchindex-b8814c41.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-f9920e67.js"></script>
@@ -296,6 +296,43 @@ lived under <code>[server]</code> (<code>fast_rank_files</code>, <code>max_fast_
 <code>max_page_offset</code>); those spellings still work, with a warning at startup.</p>
 <p>See <a href="../imported/deployment.html">Deployment</a> for a reverse-proxy example and
 the system-wide systemd unit, and the <a href="../imported/security.html">security policy</a>.</p>
+<h2 id="open-files-in-an-editor-or-code-host"><a class="header" href="#open-files-in-an-editor-or-code-host">Open files in an editor or code host</a></h2>
+<p>The web UI’s file viewer shows a button that opens the selected line
+somewhere else when the server says where:</p>
+<pre><code class="language-toml">[server]
+# Your own machine, with the folders you index under /home/me/code:
+source_link = "vscode://file/home/me/code/{path}:{line}"
+# A shared server, with folders named after their repositories:
+# source_link = "https://github.com/acme/{root}/blob/HEAD/{file}#L{line}"
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Placeholder</th><th>For <code>tokio/src/lib.rs</code>, line 12</th></tr>
+</thead>
+<tbody>
+<tr><td><code>{path}</code></td><td><code>tokio/src/lib.rs</code>, the path as results show it</td></tr>
+<tr><td><code>{root}</code></td><td><code>tokio</code>, the indexed folder’s name</td></tr>
+<tr><td><code>{file}</code></td><td><code>src/lib.rs</code>, the path inside that folder</td></tr>
+<tr><td><code>{line}</code></td><td><code>12</code></td></tr>
+</tbody>
+</table>
+</div>
+<ul>
+<li>Any link scheme the reader’s machine handles works (<code>vscode://</code>,
+<code>cursor://</code>, <code>zed://</code>, <code>jetbrains://</code>). The button reads <strong>Open in
+editor</strong>, or <strong>Open on HOST</strong> for <code>http://</code> and <code>https://</code>.</li>
+<li>There is one link for every indexed folder and everyone who uses the
+server. An editor link holds a path on the reader’s own machine, so on a
+shared server use the code host.</li>
+<li>Paths are filled in as they are indexed. fcs does not know which commit a
+folder is at, so a code host shows its own version of the line, and a
+file in a <a href="branches.html">branch folder</a> links to that folder’s name.</li>
+<li>With <code>show_root_name = false</code> and one indexed folder, results show
+<code>src/lib.rs</code>: use <code>{path}</code>, as there is no folder name to split off.</li>
+<li>The server refuses to start on a link it cannot fill in: an unknown
+placeholder, no file in it, or a <code>javascript:</code> or <code>data:</code> link.</li>
+</ul>
 <h2 id="where-the-config-file-lives"><a class="header" href="#where-the-config-file-lives">Where the config file lives</a></h2>
 <p><code>--config FILE</code> wins; otherwise <code>$FCS_CONFIG</code>, then <code>./fast_code_search.toml</code>,
 then <code>~/.config/fast_code_search/config.toml</code> (<code>%APPDATA%\fast_code_search\config.toml</code>
