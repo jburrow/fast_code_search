@@ -22,6 +22,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the new `[server] source_link`, such as
   `vscode://file/home/me/code/{path}:{line}`. Without it nothing changes.
 
+### Changed
+
+- **The web UI is easier to use with a keyboard or a screen reader.** Each
+  hit is announced with its line number and code instead of "open at line
+  863", files are headings, recent searches can be removed from the
+  keyboard, and the dependency explorer's views and file list take one Tab
+  stop each, with arrow keys inside. The focus outline in the Bold theme and
+  the lighter code colours are darker, so they can be read on every
+  background.
+- **Clearer wording in the web UI.** The dependency explorer says "imports"
+  and "imported by" instead of upstream and downstream, the Index page says
+  what was checked and whether it passed, and an unreachable server or a
+  failed search says what to do next.
+
+### Fixed
+
+- **A link to a search shows everyone the same results.** The web UI added
+  the reader's own last-used modes and path filters to a link that did not
+  mention them, so the same link could list 3,904 results for one person and
+  51 for another.
+- With **Regex** on, a search that finds nothing now says when `lang:`,
+  `file:` or another operator was read as part of the pattern.
+
 ## [0.27.0] - 2026-12-24
 
 Searches that find everything, and servers that don't pause. Three cases

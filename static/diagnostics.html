@@ -26,6 +26,7 @@
     <script src="/shell.js" data-page="index"></script>
 
     <main class="max-w-[1440px] mx-auto p-6">
+        <h1 class="sr-only">Index</h1>
         <div id="content">
             <div class="loading">
                 Loading diagnostics…
@@ -114,10 +115,10 @@
                 <div class="sample-file"${warn ? ' style="color: var(--warn);"' : ''}><strong>${label}:</strong> ${escapeHtml(value)}</div>`;
             return `
                 <div class="card" style="margin-bottom: 1.5rem;">
-                    <h3>Index scrub</h3>
+                    <h3>Checked against disk</h3>
                     <div class="sample-files">
-                        ${row('Files checked against disk', `${n(scrub.files_checked)} (${n(scrub.passes)} full passes)`)}
-                        ${row('Out of step', driftTotal === 0 ? 'none'
+                        ${row('Files checked', `${n(scrub.files_checked)} (${n(scrub.passes)} full pass${Number(scrub.passes) === 1 ? '' : 'es'})`)}
+                        ${row('Files that differed', driftTotal === 0 ? 'none'
                             : `${n(driftTotal)}: ${drift.map(([k, v]) => `${k} ${n(v)}`).join(', ')}; queued to index again`, driftTotal > 0)}
                         ${row('Consistency checks', scrub.invariant_checks === 0 ? 'not run yet'
                             : `${n(scrub.invariant_checks)}, last ${violations.length === 0 ? 'clean'
@@ -131,8 +132,8 @@
             // file names in arbitrary indexed repositories: escape all of them.
             const status = ['healthy', 'degraded', 'unhealthy'].includes(data.status) ? data.status : 'unhealthy';
             const statusIcon = {healthy: 'i-check', degraded: 'i-warning'}[status] || 'i-error';
-            const statusText = status === 'healthy' ? 'All systems operational' :
-                status === 'degraded' ? 'Degraded performance' : 'Unhealthy';
+            const statusText = status === 'healthy' ? 'Healthy: all self-tests passed' :
+                status === 'degraded' ? 'Running, with problems' : 'Not healthy: self-tests failed';
             const index = data.index || {};
             const config = data.config || {};
             const summary = data.test_summary || {};
@@ -176,7 +177,7 @@
 
                     <div class="card">
                         <h3>Files by extension</h3>
-                        <div class="extension-list">
+                        <div class="extension-list" tabindex="0" role="group" aria-label="Files by extension">
                             ${(index.files_by_extension || []).slice(0, 10).map(ext => `
                                 <div class="extension-item">
                                     <span class="extension-name">${escapeHtml(extensionLabel(ext.extension))}</span>
@@ -188,7 +189,7 @@
 
                     <div class="card">
                         <h3>Sample indexed files</h3>
-                        <div class="sample-files">
+                        <div class="sample-files" tabindex="0" role="group" aria-label="Sample indexed files">
                             ${(index.sample_files || []).map(f => `
                                 <div class="sample-file">${escapeHtml(f)}</div>
                             `).join('')}
@@ -197,7 +198,7 @@
 
                     <div class="card">
                         <h3>Configuration</h3>
-                        <div class="sample-files">
+                        <div class="sample-files" tabindex="0" role="group" aria-label="Configuration">
                             <div class="sample-file"><strong>Indexed paths:</strong></div>
                             ${(config.indexed_paths || []).map(p => `
                                 <div class="sample-file">&nbsp;&nbsp;${escapeHtml(p)}</div>

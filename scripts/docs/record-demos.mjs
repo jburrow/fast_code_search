@@ -219,7 +219,7 @@ const demos = {
     await type(page, 'search/engine/mod');
     await wait(700);
     await click(page, '#files > *', { after: 2400 });
-    await click(page, '.gnode[aria-label="src/search/ranking.rs"], .gnode[data-key*="ranking"]', { after: 2400 });
+    await click(page, '.gnode[data-key*="ranking"]', { after: 2400 });
     await click(page, 'button[data-mode="impact"]', { after: 3200 });
   },
 };
