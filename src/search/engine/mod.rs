@@ -1,6 +1,7 @@
 use crate::dependencies::DependencyIndex;
 use crate::faults::{self, Limit};
 use crate::index::{LazyFileStore, Trigram, TrigramIndex};
+use crate::search::file_discovery::SkipReason;
 use crate::search::fold::{ascii_fold_suffices, fold_char, fold_str};
 use crate::search::path_filter::PathFilter;
 use crate::search::query_syntax::{ParsedQuery, SearchOptions};
@@ -1155,7 +1156,21 @@ impl PartialIndexedFile {
     ) -> std::io::Result<Option<(Self, bool)>> {
         match Self::process_inner(path, transcode_non_utf8, max_file_size, already_canonical) {
             Ok(file) => Ok(Some(file)),
-            Err(Unindexed::Skipped) => Ok(None),
+            Err(Unindexed::Skipped(_)) => Ok(None),
+            Err(Unindexed::Unreadable(e)) => Err(e),
+        }
+    }
+
+    /// Would the indexer index `path`? `Some` says why not. Reads the file
+    /// as the indexer does.
+    pub(crate) fn skip_reason(
+        path: &Path,
+        transcode_non_utf8: bool,
+        max_file_size: u64,
+    ) -> std::io::Result<Option<SkipReason>> {
+        match Self::process_inner(path, transcode_non_utf8, max_file_size, false) {
+            Ok(_) => Ok(None),
+            Err(Unindexed::Skipped(reason)) => Ok(Some(reason)),
             Err(Unindexed::Unreadable(e)) => Err(e),
         }
     }
@@ -1176,7 +1191,7 @@ impl PartialIndexedFile {
         let mut file = std::fs::File::open(path)?;
         let metadata = file.metadata()?;
         if metadata.len() > max_size {
-            return Err(Unindexed::Skipped);
+            return Err(Unindexed::Skipped(SkipReason::TooLarge));
         }
         // Capture what we are about to read so persistence records the indexed
         // content's identity, not the on-disk state at save time.
@@ -1228,7 +1243,7 @@ impl PartialIndexedFile {
                     path = %path.display(),
                     "Skipping binary-looking file during indexing"
                 );
-                return Err(Unindexed::Skipped);
+                return Err(Unindexed::Skipped(SkipReason::Binary));
             }
             // SAFETY: `inspect_file_bytes_fast` verified every byte is `< 0x80`.
             (
@@ -1246,7 +1261,7 @@ impl PartialIndexedFile {
                     path = %path.display(),
                     "Skipping binary-looking file during indexing"
                 );
-                return Err(Unindexed::Skipped);
+                return Err(Unindexed::Skipped(SkipReason::Binary));
             }
             match String::from_utf8(raw_bytes) {
                 Ok(s) => {
@@ -1264,7 +1279,7 @@ impl PartialIndexedFile {
                 }
                 Err(e) => {
                     if !transcode_non_utf8 {
-                        return Err(Unindexed::Skipped); // Transcoding disabled
+                        return Err(Unindexed::Skipped(SkipReason::NotUtf8)); // Transcoding disabled
                     }
                     let raw_bytes = e.into_bytes(); // Recover the original bytes
                     match crate::utils::transcode_to_utf8(&raw_bytes) {
@@ -1276,7 +1291,7 @@ impl PartialIndexedFile {
                             );
                             (result.content, true, None)
                         }
-                        _ => return Err(Unindexed::Skipped), // Binary or unrecognizable
+                        _ => return Err(Unindexed::Skipped(SkipReason::Binary)), // Binary or unrecognizable
                     }
                 }
             }
@@ -1288,7 +1303,7 @@ impl PartialIndexedFile {
                 path = %path.display(),
                 "Skipping binary-looking file during indexing"
             );
-            return Err(Unindexed::Skipped);
+            return Err(Unindexed::Skipped(SkipReason::Binary));
         }
 
         // Structural checks only gate tree-sitter: a file with a >100 KB line or
@@ -1377,7 +1392,7 @@ impl PartialIndexedFile {
 /// Why [`PartialIndexedFile::process_inner`] produced no file.
 enum Unindexed {
     /// Not indexed by the rules: gone, too large, binary, not UTF-8.
-    Skipped,
+    Skipped(SkipReason),
     /// Could not be read.
     Unreadable(std::io::Error),
 }
@@ -1387,7 +1402,7 @@ impl From<std::io::Error> for Unindexed {
         // A file that is gone is simply not indexed; its delete event (or
         // the sibling check) removes it.
         if e.kind() == std::io::ErrorKind::NotFound {
-            Unindexed::Skipped
+            Unindexed::Skipped(SkipReason::Gone)
         } else {
             Unindexed::Unreadable(e)
         }

@@ -122,9 +122,10 @@ RUSTFLAGS=-Zsanitizer=address ASAN_OPTIONS=detect_leaks=0 \
 The contract walk's browser leg runs `scripts/e2e/web_walk.cjs` (and
 `viewer_history.cjs`: Back, Forward and Escape around the file viewer, and
 shared links; `keyboard.cjs`: every hit reached in order from the
-keyboard, and the viewer's keys; and `file_list.cjs`: every file listed in
-rank order and its hits reached from there) with
-Playwright. Locally:
+keyboard, and the viewer's keys; `file_list.cjs`: every file listed in
+rank order and its hits reached from there; and `start_page.cjs`: the start
+page's examples, filters offered while typing, the Graph page's file chips
+and the Index page) with Playwright. Locally:
 
 ```text
 npm install --no-save --prefix /tmp/pw playwright@1.65.1

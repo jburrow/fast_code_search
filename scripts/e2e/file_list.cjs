@@ -57,7 +57,9 @@ async function main() {
         const lastPath = order.slice(0, 200).at(-1);
         const row = path => page.locator(`.hit-file[data-file-path="${path}"]`);
         await row(lastPath).click();
-        await page.waitForSelector('#picked-groups .result-group');
+        await page.waitForSelector('#picked-groups .result-group, .hit-files-error');
+        const failed = await page.locator('.hit-files-error').allTextContents();
+        check(!failed.length, `the page says: ${failed}`);
         check(await selectedFile() === lastPath, `a click selected ${await selectedFile()}, not ${lastPath}`);
         check(await currentFile() === lastPath, 'the file clicked is not marked in the list');
         const wanted = all.hit_files.find(f => f.file_path === lastPath);

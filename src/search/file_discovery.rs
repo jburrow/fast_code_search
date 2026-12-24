@@ -121,6 +121,9 @@ pub struct FileDiscoveryIterator {
     /// recorded ones ([`Self::for_restart`]).
     kept: rustc_hash::FxHashMap<PathBuf, crate::index::DirStamp>,
 
+    /// Files the rules left out, being counted ([`Self::counting_skips`]).
+    skips: Option<Skips>,
+
     /// Whether every walker ran to the end (stamps from a cut-short walk
     /// would hide the folders it never reached).
     finished: bool,
@@ -451,6 +454,7 @@ impl FileDiscoveryIterator {
             walk_errors: 0,
             recorder: None,
             kept: Default::default(),
+            skips: None,
             finished: false,
         }
     }
@@ -460,6 +464,19 @@ impl FileDiscoveryIterator {
     pub fn recording_stamps(mut self) -> Self {
         self.recorder = Some(crate::search::dir_stamps::StampRecorder::new());
         self
+    }
+
+    /// Count the files the rules leave out, for [`Self::take_skips`]. Files
+    /// in excluded or ignored folders, which are never entered, and files an
+    /// ignore file names are not seen, so not counted.
+    pub fn counting_skips(mut self) -> Self {
+        self.skips = Some(Skips::new());
+        self
+    }
+
+    /// What [`Self::counting_skips`] has counted so far.
+    pub fn take_skips(&mut self) -> Skips {
+        self.skips.take().unwrap_or_default()
     }
 
     #[cfg(test)]
@@ -552,6 +569,69 @@ impl From<ignore::Error> for WalkError {
     }
 }
 
+/// Why a file the walk came across is not in the index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkipReason {
+    /// Matches an exclude pattern or `exclude_files`.
+    Excluded,
+    /// Not one of `include_extensions`.
+    OtherExtension,
+    /// A binary extension, or content that is not text.
+    Binary,
+    /// Over `max_file_size`.
+    TooLarge,
+    /// Not UTF-8, with `transcode_non_utf8` off.
+    NotUtf8,
+    /// Deleted before it was read.
+    Gone,
+}
+
+impl SkipReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Excluded => "excluded",
+            Self::OtherExtension => "other_extension",
+            Self::Binary => "binary",
+            Self::TooLarge => "too_large",
+            Self::NotUtf8 => "not_utf8",
+            Self::Gone => "gone",
+        }
+    }
+}
+
+/// The files left out for one [`SkipReason`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SkippedFiles {
+    pub files: usize,
+    /// Files per extension as written, `(none)` without one.
+    pub by_extension: std::collections::BTreeMap<String, usize>,
+    /// The first few, for examples (the check moves them to its own list).
+    #[serde(skip)]
+    pub examples: Vec<PathBuf>,
+}
+
+/// Left-out files by [`SkipReason::as_str`].
+pub type Skips = std::collections::BTreeMap<String, SkippedFiles>;
+
+/// Example paths kept per reason, as many as `/api/check` can be asked for.
+const MAX_SKIP_EXAMPLES: usize = 100;
+
+/// Count `path` as left out for `reason`. A file that is gone is not.
+pub(crate) fn add_skip(skips: &mut Skips, reason: SkipReason, path: &Path) {
+    if reason == SkipReason::Gone {
+        return;
+    }
+    let entry = skips.entry(reason.as_str().to_string()).or_default();
+    entry.files += 1;
+    let ext = path
+        .extension()
+        .map_or("(none)".into(), |e| e.to_string_lossy().into_owned());
+    *entry.by_extension.entry(ext).or_default() += 1;
+    if entry.examples.len() < MAX_SKIP_EXAMPLES {
+        entry.examples.push(path.to_path_buf());
+    }
+}
+
 impl EligibilityProbe {
     /// Check if a path matches any exclude pattern.
     fn is_excluded(&self, path: &Path) -> bool {
@@ -601,23 +681,28 @@ impl EligibilityProbe {
 
     /// [`Self::accepts`] with the file size already known (skips the stat).
     fn accepts_with_size(&self, path: &Path, known_size: Option<u64>) -> bool {
+        self.rejects(path, known_size).is_none()
+    }
+
+    /// Why the rules leave `path` out; `None` when they accept it.
+    fn rejects(&self, path: &Path, known_size: Option<u64>) -> Option<SkipReason> {
         if self.is_excluded(path) {
-            return false;
+            return Some(SkipReason::Excluded);
         }
         if !self.compiled.include_extensions.is_empty() {
             match crate::utils::extension_fast(path) {
                 Some(ext) => {
                     let ext_lower = ext.to_string_lossy().to_lowercase();
                     if !self.compiled.include_extensions.contains(&ext_lower) {
-                        return false;
+                        return Some(SkipReason::OtherExtension);
                     }
                 }
-                None => return false, // no extension → skip when filter is active
+                None => return Some(SkipReason::OtherExtension), // no extension → skip when filter is active
             }
         }
         // `compiled.binary_extensions` is already a superset of `BINARY_EXTENSIONS`.
         if self.has_binary_ext(path) {
-            return false;
+            return Some(SkipReason::Binary);
         }
         let too_large = match (known_size, self.compiled.max_file_size) {
             (Some(size), Some(max)) => size > max,
@@ -625,9 +710,9 @@ impl EligibilityProbe {
         };
         if too_large {
             tracing::debug!(path = %path.display(), "Skipping file exceeding size limit");
-            return false;
+            return Some(SkipReason::TooLarge);
         }
-        true
+        None
     }
 }
 
@@ -673,6 +758,11 @@ impl Iterator for FileDiscoveryIterator {
                         if let Some(recorder) = &mut self.recorder {
                             if self.rules.accepts_with_size(&path, Some(0)) {
                                 recorder.count_file(&path);
+                            }
+                        }
+                        if let Some(skips) = &mut self.skips {
+                            if let Some(reason) = self.rules.rejects(&path, None) {
+                                add_skip(skips, reason, &path);
                             }
                         }
                         continue;

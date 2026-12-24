@@ -147,6 +147,10 @@ class SearchReadinessManager {
         
         // Callback when readiness changes
         this.onReadyChange = options.onReadyChange || (() => {});
+        // Fills the results area once the index is ready and nothing was searched.
+        this.showEmpty = options.showEmpty || ((el) => {
+            el.innerHTML = '<div class="empty-state"><p>Enter a search query to find code</p></div>';
+        });
         
         // Current state
         this.isReady = true; // optimistic: start enabled, disable only on confirmed failure
@@ -346,11 +350,7 @@ class SearchReadinessManager {
         if (this.isReady && resultsContainer) {
             const loadingState = resultsContainer.querySelector('.loading-index-state');
             if (loadingState) {
-                resultsContainer.innerHTML = `
-                    <div class="empty-state">
-                        <p>Enter a search query to find code</p>
-                    </div>
-                `;
+                this.showEmpty(resultsContainer);
             }
         }
     }
@@ -554,27 +554,37 @@ function clearSearchHistory(storageKey) {
  * @param {string} storageKey - localStorage key
  * @param {Function} onSelectQuery - Callback: (query) => void
  * @param {Function} onDelete - Callback: (query) => void (optional)
+ * @param {Array<{query: string, caret: number, label: string, hint: string, more: boolean}>} [completions]
+ *   Filters to offer above the recent searches (operatorCompletions).
+ * @param {Function} [onComplete] - Callback: (completion) => void
  */
-function showSearchHistoryDropdown(dropdownEl, queryInput, storageKey, onSelectQuery, onDelete = null) {
+function showSearchHistoryDropdown(dropdownEl, queryInput, storageKey, onSelectQuery, onDelete = null, completions = [], onComplete = null) {
     if (!dropdownEl) return;
     const filter = queryInput?.value?.trim() || '';
     const all = loadSearchHistory(storageKey);
     const matches = filter ? all.filter(q => q.toLowerCase().includes(filter.toLowerCase())) : all;
-    if (matches.length === 0) { hideSearchHistoryDropdown(dropdownEl, queryInput); return; }
+    if (matches.length === 0 && completions.length === 0) { hideSearchHistoryDropdown(dropdownEl, queryInput); return; }
 
     // A grid, because each row holds a search and its remove button. The search
     // box keeps the focus; aria-activedescendant names the row the arrows are on.
-    dropdownEl.innerHTML = '<div id="search-history-grid" role="grid" aria-label="Recent searches">' + matches.slice(0, 10).map((q, i) =>
+    const first = completions.length;
+    const label = first ? 'Filters and recent searches' : 'Recent searches';
+    dropdownEl.innerHTML = `<div id="search-history-grid" role="grid" aria-label="${label}">` + completions.map((c, i) =>
+        `<div role="row" class="history-item history-filter flex items-baseline gap-3 px-4 py-2 cursor-pointer hover:bg-hover font-mono text-xs text-on-surface" data-idx="${i}" data-query="${escapeHtml(c.query)}" data-caret="${c.caret}">
+            <span role="gridcell" id="search-history-${i}"><b>${escapeHtml(c.label)}</b> <span class="history-hint">${escapeHtml(c.hint)}</span></span>
+        </div>`
+    ).join('') + matches.slice(0, 10).map((q, m) => [q, m + first]).map(([q, i]) =>
         `<div role="row" class="history-item flex items-center gap-2 px-4 py-2 cursor-pointer hover:bg-hover font-mono text-xs text-on-surface" data-idx="${i}" data-query="${escapeHtml(q)}">
             <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" style="fill:var(--text-3);flex-shrink:0"><path d="M13 3c-4.97 0-9 4.03-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42A8.954 8.954 0 0 0 13 21c4.97 0 9-4.03 9-9s-4.03-9-9-9zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z"/></svg>
             <span role="gridcell" id="search-history-${i}" class="flex-1 truncate">${escapeHtml(q)}</span>
             <span role="gridcell" class="ml-auto flex-shrink-0"><button type="button" class="history-delete" style="color:var(--text-3);background:none;border:none;cursor:pointer;padding:0;display:flex" data-query="${escapeHtml(q)}" title="Remove from history" aria-label="Remove ${escapeHtml(q)} from history"><svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" style="fill:currentColor;pointer-events:none"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg></button></span>
         </div>`
-    ).join('') + `</div><div class="flex items-center justify-end px-4 py-1.5 border-t border-outline-variant">
+    ).join('') + '</div>' + (matches.length ? `<div class="flex items-center justify-end px-4 py-1.5 border-t border-outline-variant">
         <button id="clear-history-btn" class="font-label label-case text-[10px] text-outline hover:text-black transition-colors">Clear all history</button>
-    </div>`;
+    </div>` : '');
     dropdownEl.style.display = 'block';
     dropdownEl.dataset.focusedIdx = '-1'; // a fresh list has nothing picked yet
+    dropdownEl.dataset.typed = queryInput?.value ?? ''; // to go back to above the first row
     queryInput?.setAttribute('aria-expanded', 'true');
     queryInput?.removeAttribute('aria-activedescendant');
 
@@ -583,7 +593,9 @@ function showSearchHistoryDropdown(dropdownEl, queryInput, storageKey, onSelectQ
             if (e.target.classList.contains('history-delete')) return;
             e.preventDefault();
             hideSearchHistoryDropdown(dropdownEl, queryInput);
-            if (onSelectQuery) onSelectQuery(item.dataset.query);
+            const completion = completions[Number(item.dataset.idx)];
+            if (completion) onComplete?.(completion);
+            else if (onSelectQuery) onSelectQuery(item.dataset.query);
         });
     });
 
@@ -597,7 +609,7 @@ function showSearchHistoryDropdown(dropdownEl, queryInput, storageKey, onSelectQ
             const q = btn.dataset.query;
             try { let h = loadSearchHistory(storageKey).filter(x => x !== q); localStorage.setItem(storageKey, JSON.stringify(h)); } catch (_) {}
             if (onDelete) onDelete(q);
-            showSearchHistoryDropdown(dropdownEl, queryInput, storageKey, onSelectQuery, onDelete);
+            showSearchHistoryDropdown(dropdownEl, queryInput, storageKey, onSelectQuery, onDelete, completions, onComplete);
         };
         btn.addEventListener('mousedown', remove);
         btn.addEventListener('click', remove);
@@ -641,9 +653,14 @@ function navigateSearchHistoryDropdown(dropdownEl, queryInput, direction) {
     dropdownEl.dataset.focusedIdx = focusedIdx;
     items.forEach((el, i) => el.classList.toggle('history-picked', i === focusedIdx));
     if (focusedIdx >= 0 && queryInput) {
-        queryInput.value = items[focusedIdx].dataset.query;
+        const item = items[focusedIdx];
+        queryInput.value = item.dataset.query;
+        if (item.dataset.caret) queryInput.setSelectionRange(Number(item.dataset.caret), Number(item.dataset.caret));
+        item.scrollIntoView({ block: 'nearest' });
         queryInput.setAttribute('aria-activedescendant', `search-history-${focusedIdx}`);
     } else {
+        // Above the first row is what was typed.
+        if (queryInput) queryInput.value = dropdownEl.dataset.typed ?? '';
         queryInput?.removeAttribute('aria-activedescendant');
     }
     return true;

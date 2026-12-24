@@ -30,8 +30,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the new `[server] source_link`, such as
   `vscode://file/home/me/code/{path}:{line}`. Without it nothing changes.
 
+- **The web UI's start page has something to click**: up to four example
+  searches that find something in your index, and your last five searches.
+- **Filters are offered as you type.** `fi` offers `file:`, `la` offers
+  `lang:`, and `lang:` lists the languages; also `case:yes`, `word:yes` and
+  the `-file:` and `-lang:` forms. Pick one with ↓ and Enter or a click.
+  When a filter is offered, ↓ goes to it before the results.
+- **See which files are not indexed, and why.** The Index page counts them
+  on request (binary, too large, not UTF-8, excluded, another extension)
+  with examples. `fcs check --live` prints the same counts, and `/api/check`
+  has them as `skipped`. Files in folders left out whole, and files named by
+  `.gitignore`, are not counted.
+- `/api/stats` has `folders` and `index` (how current the index is), and
+  `/api/diagnostics` lists every file extension instead of the top 20.
+
 ### Changed
 
+- **The web UI's header says what is indexed and whether it is up to date**
+  ("6,624 files in tokio, django", "Up to date") instead of counts of
+  trigrams and dependencies, which are on the Index page.
+- **The Index page starts with what is indexed, how current it is and any
+  problems.** Service, the background check and the self-tests follow. The
+  lists of extensions and exclude patterns are complete (they stopped at 10
+  and 5 without saying so), and a list that scrolls says so.
+- **The Graph page keeps the source in view**: it lists ten importers and
+  ten imports above it, with **Show all**, where a busy file filled the
+  screen with 60.
+- **On phones and tablets the search button is inside the search box**, not
+  a row of its own. The mode buttons below it fill the width evenly, in two
+  rows of three on a phone, where they used to wrap unevenly.
 - **C# symbols and references come from a newer parser** (tree-sitter-c-sharp
   0.25), which knows C# 15 syntax. Calls written `a?.B()` are now references,
   and `namespace X;` lines are symbols. Over 7,116 files of Newtonsoft.Json,

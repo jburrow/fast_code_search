@@ -60,6 +60,9 @@ function graphApi(endpoint, query) {
     return getJson(`/api/graph/${endpoint}?${qs}`);
 }
 
+// File chips listed above the source before "Show all".
+const CHIPS_SHOWN = 10;
+
 const fileCache = new Map();
 const importsCache = new Map();
 const nearCache = new Map();
@@ -70,7 +73,10 @@ function cached(map, key, load) {
 const loadFile = (p) => cached(fileCache, p, () => getJson(`/api/file?file=${encodeURIComponent(p)}`));
 const loadImports = (p) => cached(importsCache, p, () => graphApi('imports', { file: p }));
 const loadNear = (p) => cached(nearCache, p + '|' + S.containment,
-    () => graphApi('neighborhood', { file: p, depth: 1, limit: 60 }));
+    () => graphApi('neighborhood', { file: p, depth: 1, limit: CHIPS_SHOWN }));
+/** The same with one side in full (the server lists at most 500 files). */
+const loadNearAll = (p, depth) => cached(nearCache, p + '|' + S.containment + '|' + depth,
+    () => graphApi('neighborhood', { file: p, depth: 1, limit: CHIPS_SHOWN, expand: depth }));
 
 // ---------- layout + svg ----------
 
@@ -442,21 +448,44 @@ async function renderSource(p, { line = null, importOf = null } = {}) {
 
     const resolved = imports.imports.filter(i => i.target && (S.containment || !i.containment));
     const external = imports.imports.filter(i => !i.target);
-    const chipList = (depth, cls) => {
+    const chipList = (near, depth, cls, full = false) => {
         if (!near) return '<span class="none">unavailable</span>';
         const nodes = near.nodes.filter(n => n.depth === depth);
         const hidden = near.hidden.find(h => h.depth === depth);
+        const total = nodes.length + (hidden ? hidden.count : 0);
         if (!nodes.length) return `<span class="none">${depth > 0 ? 'nothing indexed' : 'no indexed files'}</span>`;
         const names = distinctNames(nodes.map(n => n.path));
         return nodes.map(n => `<button class="chip${cls}" data-preview="${esc(n.path)}"${depth > 0 ? ` data-import-of="${esc(p)}"` : ''} title="${esc(n.path)}">${esc(names.get(n.path))}</button>`).join('') +
-            (hidden ? `<span class="none">+${hidden.count.toLocaleString()} more</span>` : '');
+            (hidden ? (full
+                ? `<span class="none">+${hidden.count.toLocaleString()} more</span>`
+                : `<button class="chip-all" data-chips="${depth}">${esc(showAllLabel(total))}</button>`) : '');
     };
     const searchHref = '/?include=' + encodeURIComponent(searchIncludeFor([p]));
     head.innerHTML = `<div class="p">${esc(p)}</div>
         <div class="m"><span>${esc(hljsLangForPath(p))} · ${plural(file.line_count, 'line')}</span><span>${plural(resolved.length, 'resolved import')} · ${external.length.toLocaleString()} external or unresolved</span>
         ${p !== S.center ? '<button class="btn" id="centreHere">Centre graph here</button>' : ''}<a class="btn" href="${esc(searchHref)}" title="Keyword search limited to this file">Search in file</a><a class="btn" href="${esc('/?rdeps=' + encodeURIComponent(p))}" title="Keyword search limited to this file and the files that import it (rdeps:)">Search importers</a><a class="btn" href="${esc('/?deps=' + encodeURIComponent(p))}" title="Keyword search limited to this file and the files it imports (deps:)">Search its imports</a></div>
-        <div class="chips"><em>Imported by</em>${chipList(1, '')}</div>
-        <div class="chips"><em>Imports</em>${chipList(-1, ' out')}</div>`;
+        <div class="chips" data-depth="1"><em>Imported by</em>${chipList(near, 1, '')}</div>
+        <div class="chips" data-depth="-1"><em>Imports</em>${chipList(near, -1, ' out')}</div>`;
+    head.querySelectorAll('.chip-all').forEach(btn => btn.addEventListener('click', async () => {
+        const depth = Number(btn.dataset.chips), row = btn.closest('.chips');
+        btn.disabled = true;
+        try {
+            const all = await loadNearAll(p, depth);
+            if (!row.isConnected) return;
+            const name = depth > 0 ? 'Imported by' : 'Imports';
+            const next = row.querySelectorAll('.chip').length;
+            row.innerHTML = `<em>${name}</em>${chipList(all, depth, depth > 0 ? '' : ' out', true)}`;
+            // Many files scroll in place, so the source stays in view.
+            row.classList.add('chips-open');
+            row.tabIndex = 0;
+            row.setAttribute('role', 'group');
+            row.setAttribute('aria-label', name);
+            row.querySelectorAll('.chip')[next]?.focus({ preventScroll: true });
+        } catch (e) {
+            btn.disabled = false;
+            btn.textContent = `Could not load: ${e.message}`;
+        }
+    }));
 
     const lines = linesOf(p, file.content);
     const byLine = new Map();

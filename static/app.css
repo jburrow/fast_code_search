@@ -520,7 +520,7 @@ code.hljs { padding: 3px 5px; }
     background: var(--surface-1); border: 1px solid var(--border-soft); border-radius: var(--radius); padding: 0.5rem;
     max-height: 150px; overflow-y: auto; font-family: var(--font-mono); font-size: 0.75rem;
 }
-.sample-file { padding: 0.25rem 0; color: var(--text-2); word-break: break-all; }
+.sample-file { padding: 0.25rem 0; color: var(--text-2); overflow-wrap: anywhere; }
 .test-results { background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius); box-shadow: var(--shadow-sm); overflow: hidden; }
 .test-results-header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; padding: 1rem; border-bottom: 1px solid var(--border); }
 .test-summary { display: flex; gap: 1rem; font-size: 0.875rem; }

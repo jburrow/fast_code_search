@@ -101,6 +101,15 @@ function capModuleMap(map, max) {
     };
 }
 
+/** Files the server lists for one side at most (`expand`). */
+const LEVEL_MAX = 500;
+
+/** The button after the first few files; honest when not all can be listed. */
+function showAllLabel(total) {
+    const n = Number(total).toLocaleString('en-US');
+    return total > LEVEL_MAX ? `Show ${LEVEL_MAX} of ${n}` : `Show all ${n}`;
+}
+
 /** File names that say nothing without their folder. */
 const FOLDER_NAMED = /^(__init__\.pyi?|mod\.rs|index\.[a-z]+)$/;
 
@@ -129,5 +138,5 @@ function distinctNames(paths) {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { graphBaseName, graphFolderOf, searchIncludeFor, layerFolders, capModuleMap, distinctNames };
+    module.exports = { graphBaseName, graphFolderOf, searchIncludeFor, layerFolders, capModuleMap, distinctNames, showAllLabel };
 }

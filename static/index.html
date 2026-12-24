@@ -504,13 +504,37 @@
         .suggestion-btn:hover { background: var(--hover); }
         .suggestion-btn code { overflow-wrap: anywhere; }
         .suggestion-label { font-weight: 700; }
+        .start-page h2 { font-size: 0.75rem; font-weight: 700; color: var(--text-2); margin-top: 1.75rem; }
+        #search-history-grid { max-height: 17rem; overflow-y: auto; }
+        .history-hint { color: var(--text-3); }
+        .history-picked .history-hint { color: inherit; }
+        #search-btn-phone { position: absolute; top: 1px; right: 1px; bottom: 1px; width: 48px; align-items: center; justify-content: center; background: var(--accent); color: var(--on-accent); border-left: 1px solid var(--line-strong); border-radius: 0 var(--radius) var(--radius) 0; cursor: pointer; }
+        #search-btn-phone:disabled { opacity: 0.55; cursor: not-allowed; }
+        @media (max-width: 1023px) {
+            #search-btn-phone { display: flex; }
+            .start-page .suggestion-btn { min-height: 44px; justify-content: center; }
+        }
+        @media (max-width: 640px) {
+            .start-page { padding: 1.5rem 0; }
+            #start-examples .suggestion-list { display: grid; grid-template-columns: 1fr 1fr; }
+        }
         .suggestion-count { font-weight: 400; color: var(--text-3); }
         .regex-error pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--surface); border: 1px solid var(--danger); padding: 0.5rem; margin: 0.5rem 0; color: var(--text); }
         .regex-error .suggestion-list { justify-content: flex-start; }
-        /* Phone width: the toggles wrap instead of FILTER being cut off */
+        /* The group has the rounded corners, not the buttons inside it */
+        #mode-toggle-group > * { border-radius: 0; }
+        /* Below 1024px the buttons have a row of their own: fill it */
+        @media (max-width: 1023px) {
+            #mode-toggle-group > * { flex-grow: 1; justify-content: center; min-height: 44px; }
+        }
+        /* Phone width */
         @media (max-width: 767px) {
-            #mode-toggle-group { flex-wrap: wrap; flex-shrink: 1; }
-            #mode-toggle-group > * { flex-grow: 1; justify-content: center; border-bottom: 1px solid var(--line-strong); margin-bottom: -1px; }
+            /* Six equal cells, three to a row, with words instead of icons.
+               The lines are the group's own colour showing through the gaps. */
+            #mode-toggle-group { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px; background: var(--line-strong); }
+            #mode-toggle-group > * { padding-inline: 0.25rem; border: 0; }
+            #mode-toggle-group .icon, #mode-toggle-group .match-case-sign, #mode-toggle-group .match-case-said { display: none; }
+            #mode-toggle-group .match-case-words { display: inline; }
         }
         /* FILTER toggle: number of path filters set */
         .filter-count { min-width: 1.1rem; padding: 0 0.3rem; background: var(--primary-hover); color: var(--on-primary-hover); font-size: 0.65rem; line-height: 1.1rem; text-align: center; }
@@ -580,8 +604,16 @@
         /* >=1024px: the box (~355px with a 260px input) takes the stats' place;
            at 1024px its left edge is ~617, right of the nav links. */
         @media (min-width: 1024px) {
-            header.nav-compact #header-stats { visibility: hidden; }
+            header.nav-compact #header-index { visibility: hidden; }
         }
+        #header-index { display: none; }
+        @media (min-width: 1024px) {
+            #header-index:not([hidden]) { display: flex; align-items: center; gap: 0.75rem; min-width: 0; margin: 0 1.5rem 0 auto; font-family: var(--font-label); font-size: 0.75rem; color: var(--text-2); text-transform: none; letter-spacing: normal; }
+            #header-index:hover { text-decoration: underline; }
+        }
+        #header-files { max-width: 24rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        #header-state { white-space: nowrap; color: var(--text-3); }
+        #header-state.header-warn { max-width: 16rem; overflow: hidden; text-overflow: ellipsis; color: var(--warn); font-weight: 700; }
         #nav-search-icon {
             display: flex;
             align-items: center;
@@ -638,14 +670,8 @@
                    tabindex="-1" aria-label="Quick search query"/>
             <button id="nav-search-btn" tabindex="-1" title="Run search" class="label-case">Run ↵</button>
         </div>
-        <!-- Index stats row (hidden while the compact search occupies its track) -->
-        <div id="header-stats" class="hidden lg:flex items-center gap-4 text-[10px] font-label label-case text-outline">
-            <span title="Total number of source files in the index">Files: <span id="stat-files" class="text-on-surface font-bold">-</span></span>
-            <span title="Total size of all indexed file content">Content: <span id="stat-content" class="text-on-surface font-bold">-</span></span>
-            <span title="Number of unique 3-character sequences">Trigrams: <span id="stat-trigrams" class="text-on-surface font-bold">-</span></span>
-            <span title="Number of import/dependency edges used to boost relevance scoring">Deps: <span id="stat-deps" class="text-on-surface font-bold">-</span></span>
-        </div>
-        
+        <!-- What is indexed and how current it is (hidden while the compact search occupies its track) -->
+        <a id="header-index" href="/diagnostics.html" hidden><span id="header-files"></span><span id="header-state"></span></a>
     </template>
     <!-- Shared header, icon sprite and phone tab bar (shell.js) -->
     <script src="/shell.js" data-page="search"></script>
@@ -679,17 +705,21 @@
             <div class="flex flex-col lg:flex-row gap-3">
                 <!-- Search input -->
                 <div class="flex-grow relative">
-                    <div class="absolute inset-y-0 left-4 flex items-center pointer-events-none">
+                    <div class="absolute inset-y-0 left-4 hidden lg:flex items-center pointer-events-none">
                         <span class="text-outline flex items-center"><svg class="icon" width="20" height="20" aria-hidden="true"><use href="#i-search"/></svg></span>
                     </div>
                     <label for="query" class="sr-only">Search query</label>
                     <input type="text" id="query" role="combobox" aria-haspopup="grid" aria-expanded="false" aria-controls="search-history-grid" placeholder="Search the repository…" autocomplete="off" autofocus
-                        class="w-full bg-surface-container-lowest border border-black rounded pl-12 pr-4 lg:pr-24 py-4 font-mono text-base focus:outline-hidden focus:ring-1 focus:ring-focus placeholder:text-outline"/>
+                        class="w-full bg-surface-container-lowest border border-black rounded pl-4 lg:pl-12 pr-14 lg:pr-24 py-4 font-mono text-base focus:outline-hidden focus:ring-1 focus:ring-focus placeholder:text-outline"/>
                     <div class="absolute inset-y-0 right-4 flex items-center gap-2">
                         <span id="focus-shortcut" class="bg-surface-container-high px-2 py-0.5 text-[10px] font-label label-case border border-outline-variant hidden lg:inline" title="Focus the search box">Ctrl+K</span>
                     </div>
-                    <!-- Search history dropdown -->
-                    <div id="search-history-dropdown" style="display:none" class="absolute top-full left-0 right-0 z-50 bg-white border border-black border-t-0 shadow-md max-h-64 overflow-y-auto"></div>
+                    <!-- Below 1024px the search button is in the box, not a row of its own -->
+                    <button type="button" id="search-btn-phone" class="lg:hidden" aria-label="Search">
+                        <svg class="icon" width="20" height="20" aria-hidden="true"><use href="#i-search"/></svg>
+                    </button>
+                    <!-- Filters for the word being typed, and recent searches -->
+                    <div id="search-history-dropdown" style="display:none" class="absolute top-full left-0 right-0 z-50 bg-white border border-black border-t-0 shadow-md"></div>
                 </div>
                 <!-- Toggle group -->
                 <div id="mode-toggle-group" class="flex gap-0 border border-black rounded overflow-hidden flex-shrink-0">
@@ -702,9 +732,9 @@
                          names, so they match case either way. -->
                     <label class="mode-toggle flex items-center gap-1.5 px-3 py-2 cursor-pointer bg-surface-container-low hover:bg-hover transition-colors text-xs font-label label-case font-bold border-r border-black" title="Match case exactly. Off: upper and lower case are the same. References always match case.">
                         <input type="checkbox" id="case-mode" class="sr-only">
-                        <span aria-hidden="true" class="as-typed" style="font-family:var(--font-mono)">Aa</span>
-                        <span class="hidden xl:inline">Match case</span>
-                        <span class="sr-only xl:hidden">Match case</span>
+                        <span aria-hidden="true" class="as-typed match-case-sign" style="font-family:var(--font-mono)">Aa</span>
+                        <span class="match-case-words hidden xl:inline">Match case</span>
+                        <span class="match-case-said sr-only xl:hidden">Match case</span>
                     </label>
                     <label class="mode-toggle flex items-center gap-1.5 px-3 py-2 cursor-pointer bg-surface-container-low hover:bg-hover transition-colors text-xs font-label label-case font-bold border-r border-black" title="Enable regular expression syntax">
                         <input type="checkbox" id="regex-mode" class="sr-only">
@@ -714,6 +744,7 @@
                     <button type="button" id="regex-help-btn" aria-expanded="false" aria-controls="regex-help" aria-label="Regex help and examples" title="Regex help and examples"
                         class="flex items-center px-2 py-2 cursor-pointer bg-surface-container-low hover:bg-hover transition-colors border-r border-black">
                         <svg class="icon" width="14" height="14" aria-hidden="true"><use href="#i-help-outline"/></svg>
+                        <span class="md:hidden text-xs font-label label-case font-bold">Regex help</span>
                     </button>
                     <label class="mode-toggle flex items-center gap-1.5 px-3 py-2 cursor-pointer bg-surface-container-low hover:bg-hover transition-colors text-xs font-label label-case font-bold border-r border-black" title="Only match symbol definitions">
                         <input type="checkbox" id="symbols-mode" class="sr-only">
@@ -734,7 +765,7 @@
                     </button>
                 </div>
                 <!-- Execute button -->
-                <button id="search-btn" class="rounded bg-primary-container text-on-accent font-label label-case font-bold px-4 lg:px-8 py-4 border border-black hover:bg-primary-hover hover:text-on-primary-hover transition-all active:translate-x-[2px] active:translate-y-[2px] flex-shrink-0 whitespace-nowrap">
+                <button id="search-btn" class="hidden lg:block rounded bg-primary-container text-on-accent font-label label-case font-bold px-4 lg:px-8 py-4 border border-black hover:bg-primary-hover hover:text-on-primary-hover transition-all active:translate-x-[2px] active:translate-y-[2px] flex-shrink-0 whitespace-nowrap">
                     Search
                 </button>
             </div>
@@ -919,10 +950,10 @@
             }
         });
         // Execute button triggers search (records history via submitSearch)
-        document.getElementById('search-btn')?.addEventListener('click', () => {
+        ['search-btn', 'search-btn-phone'].forEach(id => document.getElementById(id)?.addEventListener('click', () => {
             if (typeof submitSearch === 'function') submitSearch();
             else if (typeof performSearch === 'function') performSearch();
-        });
+        }));
 
         // ===== COMPACT NAV SEARCH =====
         // Shows when the main search section scrolls past the sticky header
