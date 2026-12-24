@@ -101,6 +101,33 @@ function capModuleMap(map, max) {
     };
 }
 
+/** File names that say nothing without their folder. */
+const FOLDER_NAMED = /^(__init__\.pyi?|mod\.rs|index\.[a-z]+)$/;
+
+/**
+ * The shortest name that tells each file in a list from the others: the file
+ * name, with as many of its folders as that takes (`cache/tests.py`).
+ * @param {string[]} paths distinct file paths
+ * @returns {Map<string, string>} name by path
+ */
+function distinctNames(paths) {
+    const names = new Map();
+    let left = [...paths];
+    for (let depth = 1; left.length; depth++) {
+        const tail = p => p.split('/').slice(-depth).join('/');
+        const count = new Map();
+        paths.forEach(p => count.set(tail(p), (count.get(tail(p)) || 0) + 1));
+        left = left.filter(p => {
+            const whole = p.split('/').length <= depth;
+            const bare = depth === 1 && FOLDER_NAMED.test(tail(p));
+            if (!whole && (bare || count.get(tail(p)) > 1)) return true;
+            names.set(p, tail(p));
+            return false;
+        });
+    }
+    return names;
+}
+
 if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { graphBaseName, graphFolderOf, searchIncludeFor, layerFolders, capModuleMap };
+    module.exports = { graphBaseName, graphFolderOf, searchIncludeFor, layerFolders, capModuleMap, distinctNames };
 }

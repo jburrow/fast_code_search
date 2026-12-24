@@ -31,6 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stop each, with arrow keys inside. The focus outline in the Bold theme and
   the lighter code colours are darker, so they can be read on every
   background.
+- **The dependency explorer's file chips can be told apart.** Files of the
+  same name show their folder, such as `cache/tests.py` and
+  `auth_tests/tests.py`, instead of a row of `tests.py`.
 - **Clearer wording in the web UI.** The dependency explorer says "imports"
   and "imported by" instead of upstream and downstream, the Index page says
   what was checked and whether it passed, and an unreachable server or a
