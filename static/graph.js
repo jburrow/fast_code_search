@@ -307,7 +307,8 @@ function drawImpact(data) {
         return `<span class="summary">Nothing imports <b>${esc(base(data.file))}</b>, so a change here affects no other indexed file.</span>`;
     }
     const shownTests = data.tests.slice(0, 8);
-    const testChips = shownTests.map(t => `<button class="chip" data-preview="${esc(t)}" title="${esc(t)}">${esc(base(t))}</button>`).join(' ');
+    const testNames = distinctNames(shownTests);
+    const testChips = shownTests.map(t => `<button class="chip" data-preview="${esc(t)}" title="${esc(t)}">${esc(testNames.get(t))}</button>`).join(' ');
     const moreTests = data.tests_total > shownTests.length ? ` and ${(data.tests_total - shownTests.length).toLocaleString()} more` : '';
     return `<span class="summary">Changing <b>${esc(base(data.file))}</b> can affect <b>${data.affected.toLocaleString()}</b> files over <b>${plural(data.levels, 'level')}</b>, including <b>${plural(data.tests_total, 'test file')}</b>${data.tests_total ? ': ' + testChips + moreTests : ''}.</span>`;
 }
@@ -453,7 +454,8 @@ async function renderSource(p, { line = null, importOf = null } = {}) {
         const hidden = near.hidden.find(h => h.depth === depth);
         const total = nodes.length + (hidden ? hidden.count : 0);
         if (!nodes.length) return `<span class="none">${depth > 0 ? 'nothing indexed' : 'no indexed files'}</span>`;
-        return nodes.map(n => `<button class="chip${cls}" data-preview="${esc(n.path)}"${depth > 0 ? ` data-import-of="${esc(p)}"` : ''} title="${esc(n.path)}">${esc(base(n.path))}</button>`).join('') +
+        const names = distinctNames(nodes.map(n => n.path));
+        return nodes.map(n => `<button class="chip${cls}" data-preview="${esc(n.path)}"${depth > 0 ? ` data-import-of="${esc(p)}"` : ''} title="${esc(n.path)}">${esc(names.get(n.path))}</button>`).join('') +
             (hidden ? (full
                 ? `<span class="none">+${hidden.count.toLocaleString()} more</span>`
                 : `<button class="chip-all" data-chips="${depth}">${esc(showAllLabel(total))}</button>`) : '');

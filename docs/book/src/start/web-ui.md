@@ -211,6 +211,10 @@ module) are hidden by default since they are structure rather than
 dependencies; **Show mod declarations** brings them back. Imports are
 resolved for Rust, Python and JavaScript/TypeScript.
 
+Files of the
+same name show as much of their folder as it takes to tell them apart, such
+as `cache/tests.py`; hover one for the full path.
+
 For JavaScript/TypeScript, tsconfig `paths` and `baseUrl`, workspace
 packages imported by name and, without a tsconfig, the repository root are
 followed; [How the import graph is built](../how-it-works/dependency-graph.md)
