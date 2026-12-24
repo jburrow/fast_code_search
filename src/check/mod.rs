@@ -15,11 +15,12 @@ pub mod search;
 
 use crate::config::IndexerConfig;
 use crate::search::{FileDiscoveryIterator, PartialIndexedFile, PreIndexedFile, SearchEngine};
+use crate::utils::transcode_to_utf8;
 use anyhow::{Context, Result};
 use rayon::prelude::*;
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 /// An in-memory index of some trees, built the way the server builds one.
 pub struct Corpus {
@@ -27,6 +28,21 @@ pub struct Corpus {
     pub roots: Vec<PathBuf>,
     /// Display paths of every indexed file.
     pub indexed: HashSet<String>,
+    /// See [`Corpus::converted`].
+    converted: OnceLock<Vec<ConvertedFile>>,
+}
+
+/// An indexed file fcs converted to UTF-8 from an encoding rg does not
+/// recognise by itself.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ConvertedFile {
+    /// The encoding fcs read it as, a label `rg -E` takes.
+    pub encoding: &'static str,
+    pub root: PathBuf,
+    /// Its path below `root`.
+    pub rel: String,
+    /// Its display path.
+    pub display: String,
 }
 
 impl Corpus {
@@ -62,6 +78,7 @@ impl Corpus {
             engine,
             roots,
             indexed,
+            converted: OnceLock::new(),
         })
     }
 
@@ -159,6 +176,7 @@ impl Corpus {
             engine,
             roots,
             indexed,
+            converted: OnceLock::new(),
         })
     }
 
@@ -175,16 +193,46 @@ impl Corpus {
 
     /// The content of the file shown as `file` (a display path).
     pub fn read_display(&self, file: &str) -> Option<String> {
+        let (root, rel) = self.locate(file)?;
+        let bytes = std::fs::read(root.join(rel)).ok()?;
+        Some(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// The root of the file shown as `file`, and its path below it.
+    fn locate<'a>(&self, file: &'a str) -> Option<(&PathBuf, &'a str)> {
         // Display paths start with the root's own name.
         let (root_name, rel) = file.split_once('/').unwrap_or(("", file));
-        self.roots
-            .iter()
-            .find(|r| {
-                r.file_name()
-                    .is_some_and(|n| n.to_string_lossy() == root_name)
-            })
-            .and_then(|r| std::fs::read(r.join(rel)).ok())
-            .map(|b| String::from_utf8_lossy(&b).into_owned())
+        let root = self.roots.iter().find(|r| {
+            r.file_name()
+                .is_some_and(|n| n.to_string_lossy() == root_name)
+        })?;
+        Some((root, rel))
+    }
+
+    /// The indexed files that are not UTF-8 and that rg would match as raw
+    /// bytes (Latin-1, Shift-JIS and so on), sorted. UTF-16 files with a byte
+    /// order mark are left out: rg converts those too. Reads every indexed
+    /// file the first time.
+    pub fn converted(&self) -> &[ConvertedFile] {
+        self.converted.get_or_init(|| {
+            let mut files: Vec<ConvertedFile> = self
+                .indexed
+                .par_iter()
+                .filter_map(|display| {
+                    let (root, rel) = self.locate(display)?;
+                    let bytes = std::fs::read(root.join(rel)).ok()?;
+                    let encoding = transcode_to_utf8(&bytes).ok()??.encoding_name;
+                    (!encoding.starts_with("UTF-")).then(|| ConvertedFile {
+                        encoding,
+                        root: root.clone(),
+                        rel: rel.to_string(),
+                        display: display.clone(),
+                    })
+                })
+                .collect();
+            files.sort_unstable();
+            files
+        })
     }
 }
 

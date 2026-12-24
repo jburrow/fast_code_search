@@ -77,7 +77,8 @@
 use anyhow::{bail, Context, Result};
 use clap::Parser;
 use fast_code_search::check::search::{
-    count, flatten, generate, generate_regex, line_text, rg_hits, shrink, Hits, RgFlags, TextQuery,
+    count, flatten, generate, generate_regex, line_text, rg_hits, rg_hits_converted, shrink, Hits,
+    RgFlags, TextQuery,
 };
 use fast_code_search::check::{Corpus, History};
 use fast_code_search::search::engine::{
@@ -532,14 +533,15 @@ fn defaults_problem(
     Ok(Some(format!("defaults ({label}): {}", problems.join(", "))))
 }
 
-/// Files where every non-ASCII line differs from rg for a reason
-/// matching.md documents: a Latin-1 file, which fcs converts to UTF-8 and
-/// rg matches as raw bytes (`naïveprobe` and its `known` row in
-/// rg_backtest.toml). Generated queries leave their lines out; seed
-/// 49038612274 made `na\w+`, which fcs finds there and rg does not.
-fn known_divergent_file(path: &str) -> bool {
-    path.replace('\\', "/")
-        .ends_with("backtest/encodings/latin1.txt")
+/// What rg finds for `q`. A made-up query may land on a line of a Latin-1
+/// file, where rg by itself differs for a documented reason that
+/// hand-written `known` rows cover, so rg is told the encoding there.
+fn rg_expected(c: &Corpus, rg: &str, q: &Query, pattern: &str, flags: RgFlags) -> Result<Hits> {
+    if q.generated {
+        rg_hits_converted(c, rg, pattern, flags)
+    } else {
+        rg_hits(c, rg, pattern, flags, &q.globs)
+    }
 }
 
 struct Outcome {
@@ -561,7 +563,7 @@ fn compare_regex(
         ignore_case: q.case == Some(false),
         ..Default::default()
     };
-    let expected = in_scope(graph, q, rg_hits(c, rg, &q.q, flags, &q.globs)?)?;
+    let expected = in_scope(graph, q, rg_expected(c, rg, q, &q.q, flags)?)?;
     let (e, f) = (flatten(&expected), flatten(fcs));
     Ok(Outcome {
         missing: e.difference(&f).cloned().collect(),
@@ -625,7 +627,7 @@ fn compare_text(
             note: "no text: fcs should return nothing".into(),
         });
     }
-    let expected = in_scope(graph, q, rg_hits(c, rg, &text, flags, &q.globs)?)?;
+    let expected = in_scope(graph, q, rg_expected(c, rg, q, &text, flags)?)?;
     let (e, f) = (flatten(&expected), flatten(fcs));
     Ok(Outcome {
         missing: e.difference(&f).cloned().collect(),
@@ -776,16 +778,10 @@ fn main() -> Result<()> {
             continue;
         }
         let (fcs, filename_hits) = fcs_hits(&corpus.engine, q)?;
-        let mut out = match q.mode.as_str() {
+        let out = match q.mode.as_str() {
             "regex" => compare_regex(&corpus, graph, &args.rg, q, &fcs)?,
             _ => compare_text(&corpus, graph, &args.rg, q, &fcs)?,
         };
-        if q.generated {
-            // A generated query may land on a line where fcs and rg differ
-            // for a documented reason that hand-written rows already cover.
-            out.missing.retain(|h| !known_divergent_file(&h.0));
-            out.extra.retain(|h| !known_divergent_file(&h.0));
-        }
         // Generated queries check the line sets only.
         let paging = if q.generated {
             None

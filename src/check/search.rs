@@ -14,11 +14,12 @@
 //! never show up as search differences. Filename hits (line 0) have no rg
 //! counterpart and are left out.
 
-use super::Corpus;
+use super::{ConvertedFile, Corpus};
 use crate::search::engine::{RankMode, SearchLimits};
 use crate::search::{parse_query, ParsedQuery, SearchEngine};
 use anyhow::{bail, Context, Result};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::path::Path;
 use std::process::Command;
 
 /// display path -> 1-based line numbers.
@@ -50,65 +51,106 @@ pub struct RgFlags {
 pub fn rg_hits(c: &Corpus, rg: &str, pattern: &str, f: RgFlags, globs: &[String]) -> Result<Hits> {
     let mut hits = Hits::new();
     for root in &c.roots {
-        let mut cmd = Command::new(rg);
-        cmd.current_dir(root)
-            .args(["--json", "--no-config", "-uu", "--crlf", "--no-messages"]);
-        if f.fixed {
-            cmd.arg("-F");
-        }
-        if f.ignore_case {
-            cmd.arg("-i");
-        }
-        if f.word {
-            cmd.arg("-w");
-        }
-        if f.multiline {
-            cmd.arg("-U");
-        }
-        for g in globs {
-            cmd.args(["-g", g]);
-        }
-        cmd.args(["-e", pattern, "--", "."]);
-        let out = cmd
-            .output()
-            .with_context(|| format!("running {rg} (is ripgrep installed?)"))?;
-        // 0 = matches, 1 = none, 2 = error (unreadable files are fine:
-        // --no-messages, and only indexed files count anyway).
-        if out.status.code() == Some(2) && out.stdout.is_empty() {
-            bail!(
-                "rg failed for {pattern:?}: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-        }
-        for line in out.stdout.split(|&b| b == b'\n') {
-            if line.is_empty() {
-                continue;
+        let mut args: Vec<&str> = globs.iter().flat_map(|g| ["-g", g.as_str()]).collect();
+        args.extend(["-e", pattern, "--", "."]);
+        run_rg(c, rg, pattern, f, root, &args, &mut hits)?;
+    }
+    hits.retain(|_, v| !v.is_empty());
+    Ok(hits)
+}
+
+/// [`rg_hits`] over every file, with rg told the encoding of each file fcs
+/// converted to UTF-8 ([`Corpus::converted`]).
+///
+/// By itself rg matches such a file as raw bytes, where a non-ASCII letter
+/// is no character at all: `.` and `\w` pass over it, and `-w` sees a word
+/// boundary beside it. matching.md documents that difference, so a made-up
+/// query that lands on such a line is no bug (seeds 49038612274 and
+/// 51581702364). With `-E`, both tools read the same text and must agree.
+pub fn rg_hits_converted(c: &Corpus, rg: &str, pattern: &str, f: RgFlags) -> Result<Hits> {
+    let mut hits = rg_hits(c, rg, pattern, f, &[])?;
+    let same_run =
+        |a: &ConvertedFile, b: &ConvertedFile| (a.encoding, &a.root) == (b.encoding, &b.root);
+    for group in c.converted().chunk_by(same_run) {
+        // In parts, to stay below the command line's length limit.
+        for files in group.chunks(100) {
+            let mut args = vec!["-E", files[0].encoding, "-e", pattern, "--"];
+            for file in files {
+                hits.remove(&file.display);
+                args.push(&file.rel);
             }
-            let v: serde_json::Value = serde_json::from_slice(line)?;
-            if v["type"] != "match" {
-                continue;
-            }
-            let d = &v["data"];
-            let Some(rel) = d["path"]["text"].as_str() else {
-                continue; // non-UTF-8 path
-            };
-            let rel = rel.strip_prefix("./").unwrap_or(rel);
-            let display = c.engine.make_display_path(&root.join(rel));
-            if !c.indexed.contains(&display) {
-                continue;
-            }
-            let first = d["line_number"].as_u64().unwrap_or(0) as usize;
-            let text = d["lines"]["text"].as_str().unwrap_or("");
-            let set = hits.entry(display).or_default();
-            for sm in d["submatches"].as_array().into_iter().flatten() {
-                let start = sm["start"].as_u64().unwrap_or(0) as usize;
-                let before = text.get(..start).unwrap_or("");
-                set.insert(first + before.bytes().filter(|&b| b == b'\n').count());
-            }
+            run_rg(c, rg, pattern, f, &files[0].root, &args, &mut hits)?;
         }
     }
     hits.retain(|_, v| !v.is_empty());
     Ok(hits)
+}
+
+/// One `rg` run in `root` with `f`'s flags and then `args`, its hits on
+/// indexed files added to `hits`.
+fn run_rg(
+    c: &Corpus,
+    rg: &str,
+    pattern: &str,
+    f: RgFlags,
+    root: &Path,
+    args: &[&str],
+    hits: &mut Hits,
+) -> Result<()> {
+    let mut cmd = Command::new(rg);
+    cmd.current_dir(root)
+        .args(["--json", "--no-config", "-uu", "--crlf", "--no-messages"]);
+    if f.fixed {
+        cmd.arg("-F");
+    }
+    if f.ignore_case {
+        cmd.arg("-i");
+    }
+    if f.word {
+        cmd.arg("-w");
+    }
+    if f.multiline {
+        cmd.arg("-U");
+    }
+    let out = cmd
+        .args(args)
+        .output()
+        .with_context(|| format!("running {rg} (is ripgrep installed?)"))?;
+    // 0 = matches, 1 = none, 2 = error (unreadable files are fine:
+    // --no-messages, and only indexed files count anyway).
+    if out.status.code() == Some(2) && out.stdout.is_empty() {
+        bail!(
+            "rg failed for {pattern:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    for line in out.stdout.split(|&b| b == b'\n') {
+        if line.is_empty() {
+            continue;
+        }
+        let v: serde_json::Value = serde_json::from_slice(line)?;
+        if v["type"] != "match" {
+            continue;
+        }
+        let d = &v["data"];
+        let Some(rel) = d["path"]["text"].as_str() else {
+            continue; // non-UTF-8 path
+        };
+        let rel = rel.strip_prefix("./").unwrap_or(rel);
+        let display = c.engine.make_display_path(&root.join(rel));
+        if !c.indexed.contains(&display) {
+            continue;
+        }
+        let first = d["line_number"].as_u64().unwrap_or(0) as usize;
+        let text = d["lines"]["text"].as_str().unwrap_or("");
+        let set = hits.entry(display).or_default();
+        for sm in d["submatches"].as_array().into_iter().flatten() {
+            let start = sm["start"].as_u64().unwrap_or(0) as usize;
+            let before = text.get(..start).unwrap_or("");
+            set.insert(first + before.bytes().filter(|&b| b == b'\n').count());
+        }
+    }
+    Ok(())
 }
 
 /// Whether `rg` runs.
@@ -218,7 +260,7 @@ pub fn compare(c: &Corpus, rg: &str, q: &TextQuery) -> Result<Comparison> {
             word: parsed.options.whole_word,
             multiline: false,
         };
-        rg_hits(c, rg, &parsed.text, flags, &[])?
+        rg_hits_converted(c, rg, &parsed.text, flags)?
     };
     let (e, f) = (flatten(&rg), flatten(&fcs));
     Ok(Comparison {
@@ -516,6 +558,52 @@ pub fn line_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// rg matches a Latin-1 file as raw bytes, where `é` is no letter: seed
+    /// 51581702364 made `viter.*?crasement`, which only fcs found, and
+    /// `fcs check` called such a line a bug.
+    #[test]
+    fn rg_reads_a_latin1_file_as_fcs_does() {
+        if !rg_available("rg") {
+            eprintln!("skipped: rg is not installed");
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        std::fs::write(root.join("old.css"), b"/* \xe9viter \xe9crasement */\n").unwrap();
+        std::fs::write(root.join("new.css"), "/* éviter écrasement */\n").unwrap();
+        let c = Corpus::build_default(&[root]).unwrap();
+        let converted: Vec<_> = c
+            .converted()
+            .iter()
+            .map(|f| (f.encoding, &*f.rel))
+            .collect();
+        assert_eq!(converted, [("windows-1252", "old.css")]);
+
+        let regex = RgFlags::default();
+        let raw = rg_hits(&c, "rg", "viter.*?crasement", regex, &[]).unwrap();
+        assert_eq!(raw.len(), 1, "rg alone: {raw:?}");
+        let both = rg_hits_converted(&c, "rg", "viter.*?crasement", regex).unwrap();
+        assert_eq!(both.len(), 2, "{both:?}");
+
+        // Whole word: `viter` is part of `éviter`, but a word in raw bytes.
+        for (q, files) in [("viter", 0), ("éviter", 2)] {
+            let q = TextQuery {
+                q: q.into(),
+                case: None,
+                word: Some(true),
+                why: String::new(),
+            };
+            let cmp = compare(&c, "rg", &q).unwrap();
+            assert!(
+                !cmp.differs(),
+                "missing {:?} extra {:?}",
+                cmp.missing,
+                cmp.extra
+            );
+            assert_eq!(cmp.fcs.len(), files);
+        }
+    }
 
     /// A UTF-16 file is indexed as text, but its raw bytes are full of
     /// NULs, and a query with one cannot be handed to `rg`: seed

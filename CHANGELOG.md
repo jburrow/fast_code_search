@@ -22,6 +22,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the new `[server] source_link`, such as
   `vscode://file/home/me/code/{path}:{line}`. Without it nothing changes.
 
+### Fixed
+
+- **`fcs check` no longer reports a false difference in Latin-1 and other
+  non-UTF-8 files.** fcs converts such files to UTF-8, while ripgrep by
+  itself reads their raw bytes, so a made-up query that landed on a line
+  with an accented letter could be called a bug. The check now tells
+  ripgrep the file's encoding, and the two must agree there too. Search
+  results are unchanged.
+
 ## [0.27.0] - 2026-12-24
 
 Searches that find everything, and servers that don't pause. Three cases
