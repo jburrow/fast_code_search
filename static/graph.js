@@ -167,8 +167,9 @@ function drawGraph(cols, opts) {
         el('rect', { class: 'box', width: n.w, height: n.h }, g);
         if (n.path) el('rect', { class: 'side', width: 4, height: n.h, fill: 'transparent' }, g);
         el('text', { class: 't', x: 12, y: 18 }, g).textContent = clip(n.label || base(n.path), 24);
-        el('text', { class: 's', x: 12, y: 33 }, g).textContent = n.sub != null ? clip(n.sub, 32) : nodeSub(n);
-        g.setAttribute('aria-label', n.more ? `${n.label} ${n.sub}, expand` : (n.path || n.label));
+        // The name below says this line in words (full folder, no arrows).
+        el('text', { class: 's', x: 12, y: 33, 'aria-hidden': 'true' }, g).textContent = n.sub != null ? clip(n.sub, 32) : nodeSub(n);
+        g.setAttribute('aria-label', nodeName(n));
         g.addEventListener('click', () => opts.onClick(n));
         g.addEventListener('dblclick', () => opts.onOpen && opts.onOpen(n));
         g.addEventListener('keydown', (ev) => keyNav(ev, n, opts));
@@ -181,6 +182,14 @@ function drawGraph(cols, opts) {
     else wrap.scrollTo({ left: 0, top: 0 });
 }
 
+/** What a screen reader says for a box: its visible name first. */
+function nodeName(n) {
+    const name = n.label || base(n.path);
+    if (n.more) return `${name} ${n.sub}, expand`;
+    if (!n.path) return n.sub ? `${name}, ${n.sub}` : name;
+    const counts = n.imports != null ? `, imported by ${n.imported_by}, imports ${n.imports}` : '';
+    return `${name}, ${n.path}${counts}`;
+}
 function nodeSub(n) {
     const counts = n.imports != null ? `  ↓${n.imported_by} ↑${n.imports}` : '';
     return clipLeft((dirOf(n.path) || '(root)') + '/', 29 - counts.length) + counts;
@@ -272,7 +281,7 @@ function drawHood(data) {
         onClick: fileClick, onOpen: fileOpen,
     });
     const me = data.nodes.find(n => n.depth === 0) || { imports: 0, imported_by: 0 };
-    return `<span class="summary"><b>${esc(base(data.file))}</b> imports <b>${me.imports}</b> files directly and is imported by <b>${me.imported_by}</b>. Within ${plural(data.depth, 'hop')}: <b>${data.upstream.toLocaleString()}</b> upstream, <b>${data.downstream.toLocaleString()}</b> downstream.</span>
+    return `<span class="summary"><b>${esc(base(data.file))}</b> imports <b>${me.imports}</b> files directly and is imported by <b>${me.imported_by}</b>. Within ${plural(data.depth, 'hop')}: it imports <b>${data.upstream.toLocaleString()}</b>, and <b>${data.downstream.toLocaleString()}</b> import it.</span>
         <label class="toggle" for="depthSel">Hops <select id="depthSel" class="btn">${[1, 2, 3, 4].map(d => `<option ${d === S.depth ? 'selected' : ''}>${d}</option>`).join('')}</select></label>`;
 }
 
@@ -492,12 +501,22 @@ async function loadFiles() {
     const rows = res.files.map(f => `<button class="file${f.path === S.center ? ' on' : ''}" data-go="${esc(f.path)}" title="${esc(f.path)}"><span class="nm">${esc(base(f.path))}</span><span class="deg">${f.imported_by} · ${f.imports}</span><span class="dr">${esc(dirOf(f.path) || '(root)')}/&lrm;</span></button>`);
     const note = res.total > res.files.length ? `<div class="note">Showing the ${res.files.length} most connected of ${res.total.toLocaleString()}. Filter to find others.</div>` : '';
     $('#files').innerHTML = rows.length ? note + rows.join('') : '<div class="empty">No files match.</div>';
+    markCurrentFile();
     $('#allfiles').innerHTML = res.files.map(f => `<option value="${esc(f.path)}">`).join('');
     if (!S.filter) $('#stats').textContent = `${res.total.toLocaleString()} files in the import graph`;
     return res;
 }
 function markCurrentFile() {
-    document.querySelectorAll('#files .file').forEach(b => b.classList.toggle('on', b.dataset.go === S.center));
+    // One Tab stop for the list: the current file, else the first.
+    const files = [...document.querySelectorAll('#files .file')];
+    const stop = files.find(b => b.dataset.go === S.center) || files[0];
+    files.forEach(b => {
+        const on = b.dataset.go === S.center;
+        b.classList.toggle('on', on);
+        if (on) b.setAttribute('aria-current', 'true');
+        else b.removeAttribute('aria-current');
+        b.tabIndex = b === stop ? 0 : -1;
+    });
 }
 
 // ---------- view loading ----------
@@ -555,7 +574,10 @@ function shownFiles() {
 }
 
 function renderChrome(summary) {
-    document.querySelectorAll('.tabs button').forEach(b => b.setAttribute('aria-selected', String(b.dataset.mode === S.mode)));
+    document.querySelectorAll('.tabs button').forEach(b => {
+        b.setAttribute('aria-pressed', String(b.dataset.mode === S.mode));
+        b.tabIndex = b.dataset.mode === S.mode ? 0 : -1;
+    });
     const title = { hood: 'Neighbourhood', impact: 'Impact of a change', path: 'Import chain', map: 'Module map' }[S.mode];
     // The pane label is uppercase; the path is shown exactly as named.
     const titleEl = $('#graphTitle');
@@ -581,7 +603,7 @@ function renderChrome(summary) {
         <nav class="crumbs" aria-label="History">${recent.map(p => `<button data-go="${esc(p)}" title="${esc(p)}">${esc(base(p))}</button><i>›</i>`).join('')}${S.center ? `<span class="cur">${esc(base(S.center))}</span>` : ''}</nav>${summary}${search}`;
     $('#legend').innerHTML = S.mode === 'map'
         ? `<span><i class="sw" style="border-color:var(--dep)"></i>folder imports folder (thicker = more imports)</span><span><i class="sw" style="border-color:var(--danger)"></i>import cycle</span><span>↓ imported by · ↑ imports</span>`
-        : `<span><i class="sw" style="border-color:var(--dep)"></i>imports (upstream)</span><span><i class="sw" style="border-color:var(--rdep)"></i>imported by (downstream)</span><span><i class="sw" style="border-color:var(--danger)"></i>cycle</span>${S.containment ? '<span><i class="sw" style="border-color:var(--text-4);border-top-style:dotted"></i><code>mod</code> declaration</span>' : ''}<span>dashed box = test file · ↓ imported by · ↑ imports</span>`;
+        : `<span><i class="sw" style="border-color:var(--dep)"></i>imports</span><span><i class="sw" style="border-color:var(--rdep)"></i>imported by</span><span><i class="sw" style="border-color:var(--danger)"></i>cycle</span>${S.containment ? '<span><i class="sw" style="border-color:var(--text-4);border-top-style:dotted"></i><code>mod</code> declaration</span>' : ''}<span>dashed box = test file · ↓ imported by · ↑ imports</span>`;
     syncUrl();
 }
 
@@ -670,6 +692,23 @@ document.addEventListener('click', (ev) => {
         loadView();
     }
 });
+
+/** Arrow keys, Home and End move the focus within `box`, a single Tab stop. */
+function arrowKeys(box, selector, back, forward) {
+    box.addEventListener('keydown', (ev) => {
+        const items = [...box.querySelectorAll(selector)];
+        const i = items.indexOf(document.activeElement);
+        const to = { [back]: i - 1, [forward]: i + 1, Home: 0, End: items.length - 1 }[ev.key];
+        if (i < 0 || to === undefined || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+        ev.preventDefault();
+        const next = items[Math.max(0, Math.min(items.length - 1, to))];
+        items[i].tabIndex = -1;
+        next.tabIndex = 0;
+        next.focus();
+    });
+}
+arrowKeys(document.querySelector('.tabs'), 'button', 'ArrowLeft', 'ArrowRight');
+arrowKeys($('#files'), '.file', 'ArrowUp', 'ArrowDown');
 
 document.addEventListener('change', (ev) => {
     const t = ev.target;

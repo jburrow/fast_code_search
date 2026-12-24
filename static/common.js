@@ -120,7 +120,7 @@ function showError(containerId, message) {
     const container = document.getElementById(containerId);
     if (container) {
         container.innerHTML = `
-            <div class="error-message">
+            <div class="error-message" role="alert">
                 <strong>Error:</strong> ${escapeHtml(message)}
             </div>
         `;
@@ -276,7 +276,7 @@ class SearchReadinessManager {
                         box-shadow: var(--shadow-sm);
                     ">
                         <div style="font-size: 2rem; margin-bottom: 0.75rem; opacity: 0.45; line-height: 1;">&#9888;</div>
-                        <div style="font-weight: 700; font-size: 0.9rem; color: var(--text); margin-bottom: 0.5rem; text-transform: var(--label-case); letter-spacing: 0.07em;">Server Not Running</div>
+                        <div style="font-weight: 700; font-size: 0.9rem; color: var(--text); margin-bottom: 0.5rem; text-transform: var(--label-case); letter-spacing: 0.07em;">Server not running</div>
                         <div style="color: var(--text-3); font-size: 0.76rem; max-width: 340px; margin: 0 auto; line-height: 1.65;">
                             The search server could not be reached.<br>
                             Start the server and this page will reconnect automatically.
@@ -560,50 +560,69 @@ function showSearchHistoryDropdown(dropdownEl, queryInput, storageKey, onSelectQ
     const filter = queryInput?.value?.trim() || '';
     const all = loadSearchHistory(storageKey);
     const matches = filter ? all.filter(q => q.toLowerCase().includes(filter.toLowerCase())) : all;
-    if (matches.length === 0) { dropdownEl.style.display = 'none'; return; }
+    if (matches.length === 0) { hideSearchHistoryDropdown(dropdownEl, queryInput); return; }
 
-    dropdownEl.innerHTML = matches.slice(0, 10).map((q, i) =>
-        `<div class="history-item flex items-center gap-2 px-4 py-2 cursor-pointer hover:bg-hover font-mono text-xs text-on-surface" data-idx="${i}" data-query="${escapeHtml(q)}">
+    // A grid, because each row holds a search and its remove button. The search
+    // box keeps the focus; aria-activedescendant names the row the arrows are on.
+    dropdownEl.innerHTML = '<div id="search-history-grid" role="grid" aria-label="Recent searches">' + matches.slice(0, 10).map((q, i) =>
+        `<div role="row" class="history-item flex items-center gap-2 px-4 py-2 cursor-pointer hover:bg-hover font-mono text-xs text-on-surface" data-idx="${i}" data-query="${escapeHtml(q)}">
             <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" style="fill:var(--text-3);flex-shrink:0"><path d="M13 3c-4.97 0-9 4.03-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42A8.954 8.954 0 0 0 13 21c4.97 0 9-4.03 9-9s-4.03-9-9-9zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z"/></svg>
-            <span class="flex-1 truncate">${escapeHtml(q)}</span>
-            <button type="button" class="history-delete ml-auto flex-shrink-0" style="color:var(--text-3);background:none;border:none;cursor:pointer;padding:0;display:flex" data-query="${escapeHtml(q)}" title="Remove from history" aria-label="Remove from history"><svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" style="fill:currentColor;pointer-events:none"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg></button>
+            <span role="gridcell" id="search-history-${i}" class="flex-1 truncate">${escapeHtml(q)}</span>
+            <span role="gridcell" class="ml-auto flex-shrink-0"><button type="button" class="history-delete" style="color:var(--text-3);background:none;border:none;cursor:pointer;padding:0;display:flex" data-query="${escapeHtml(q)}" title="Remove from history" aria-label="Remove ${escapeHtml(q)} from history"><svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" style="fill:currentColor;pointer-events:none"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg></button></span>
         </div>`
-    ).join('') + `<div class="flex items-center justify-end px-4 py-1.5 border-t border-outline-variant">
+    ).join('') + `</div><div class="flex items-center justify-end px-4 py-1.5 border-t border-outline-variant">
         <button id="clear-history-btn" class="font-label label-case text-[10px] text-outline hover:text-black transition-colors">Clear all history</button>
     </div>`;
     dropdownEl.style.display = 'block';
     dropdownEl.dataset.focusedIdx = '-1'; // a fresh list has nothing picked yet
+    queryInput?.setAttribute('aria-expanded', 'true');
+    queryInput?.removeAttribute('aria-activedescendant');
 
     dropdownEl.querySelectorAll('.history-item').forEach(item => {
         item.addEventListener('mousedown', (e) => {
             if (e.target.classList.contains('history-delete')) return;
             e.preventDefault();
-            dropdownEl.style.display = 'none';
+            hideSearchHistoryDropdown(dropdownEl, queryInput);
             if (onSelectQuery) onSelectQuery(item.dataset.query);
         });
     });
 
+    // The mouse acts on mousedown, before the box loses focus. A click that
+    // reaches the button then comes from the keyboard.
     dropdownEl.querySelectorAll('.history-delete').forEach(btn => {
-        btn.addEventListener('mousedown', (e) => {
+        const remove = (e) => {
             e.preventDefault();
             e.stopPropagation();
+            if (e.type === 'click') queryInput?.focus();
             const q = btn.dataset.query;
             try { let h = loadSearchHistory(storageKey).filter(x => x !== q); localStorage.setItem(storageKey, JSON.stringify(h)); } catch (_) {}
             if (onDelete) onDelete(q);
             showSearchHistoryDropdown(dropdownEl, queryInput, storageKey, onSelectQuery, onDelete);
-        });
+        };
+        btn.addEventListener('mousedown', remove);
+        btn.addEventListener('click', remove);
     });
 
     const clearBtn = document.getElementById('clear-history-btn');
-    if (clearBtn) clearBtn.addEventListener('mousedown', (e) => { e.preventDefault(); clearSearchHistory(storageKey); dropdownEl.style.display = 'none'; });
+    const clear = (e) => {
+        e.preventDefault();
+        clearSearchHistory(storageKey);
+        if (e.type === 'click') queryInput?.focus();
+        hideSearchHistoryDropdown(dropdownEl, queryInput);
+    };
+    clearBtn?.addEventListener('mousedown', clear);
+    clearBtn?.addEventListener('click', clear);
 }
 
 /**
  * Hide history dropdown.
  * @param {HTMLElement} dropdownEl - Dropdown to hide
+ * @param {HTMLInputElement} [queryInput] - The box it belongs to
  */
-function hideSearchHistoryDropdown(dropdownEl) {
+function hideSearchHistoryDropdown(dropdownEl, queryInput) {
     if (dropdownEl) dropdownEl.style.display = 'none';
+    queryInput?.setAttribute('aria-expanded', 'false');
+    queryInput?.removeAttribute('aria-activedescendant');
 }
 
 /**
@@ -620,8 +639,13 @@ function navigateSearchHistoryDropdown(dropdownEl, queryInput, direction) {
     let focusedIdx = parseInt(dropdownEl.dataset.focusedIdx || '-1', 10);
     focusedIdx = Math.max(-1, Math.min(items.length - 1, focusedIdx + direction));
     dropdownEl.dataset.focusedIdx = focusedIdx;
-    items.forEach((el, i) => el.classList.toggle('bg-primary-container', i === focusedIdx));
-    if (focusedIdx >= 0 && queryInput) queryInput.value = items[focusedIdx].dataset.query;
+    items.forEach((el, i) => el.classList.toggle('history-picked', i === focusedIdx));
+    if (focusedIdx >= 0 && queryInput) {
+        queryInput.value = items[focusedIdx].dataset.query;
+        queryInput.setAttribute('aria-activedescendant', `search-history-${focusedIdx}`);
+    } else {
+        queryInput?.removeAttribute('aria-activedescendant');
+    }
     return true;
 }
 
