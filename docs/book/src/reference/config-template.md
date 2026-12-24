@@ -59,6 +59,15 @@ default_theme = "bold"
 # the palette button in the header).
 theme_picker = true
 
+# Where the file viewer's "Open in editor" button goes. "" = no button.
+# {path} is the path as results show it, {root} the indexed folder's name,
+# {file} the path inside that folder, {line} the selected line.
+#   your own machine, folders indexed under /home/me/code:
+#     "vscode://file/home/me/code/{path}:{line}"
+#   a shared server, folders named after their repositories:
+#     "https://github.com/acme/{root}/blob/HEAD/{file}#L{line}"
+source_link = ""
+
 [search]
 # Search limits for every front end (web UI, REST, gRPC, fcs, MCP). The
 # defaults were measured on a 372k-file corpus; see the "Limits" page of the

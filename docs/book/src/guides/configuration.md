@@ -156,6 +156,40 @@ lived under `[server]` (`fast_rank_files`, `max_fast_rank_files`,
 See [Deployment](../imported/deployment.md) for a reverse-proxy example and
 the system-wide systemd unit, and the [security policy](../imported/security.md).
 
+## Open files in an editor or code host
+
+The web UI's file viewer shows a button that opens the selected line
+somewhere else when the server says where:
+
+```toml
+[server]
+# Your own machine, with the folders you index under /home/me/code:
+source_link = "vscode://file/home/me/code/{path}:{line}"
+# A shared server, with folders named after their repositories:
+# source_link = "https://github.com/acme/{root}/blob/HEAD/{file}#L{line}"
+```
+
+| Placeholder | For `tokio/src/lib.rs`, line 12 |
+|---|---|
+| `{path}` | `tokio/src/lib.rs`, the path as results show it |
+| `{root}` | `tokio`, the indexed folder's name |
+| `{file}` | `src/lib.rs`, the path inside that folder |
+| `{line}` | `12` |
+
+- Any link scheme the reader's machine handles works (`vscode://`,
+  `cursor://`, `zed://`, `jetbrains://`). The button reads **Open in
+  editor**, or **Open on HOST** for `http://` and `https://`.
+- There is one link for every indexed folder and everyone who uses the
+  server. An editor link holds a path on the reader's own machine, so on a
+  shared server use the code host.
+- Paths are filled in as they are indexed. fcs does not know which commit a
+  folder is at, so a code host shows its own version of the line, and a
+  file in a [branch folder](branches.md) links to that folder's name.
+- With `show_root_name = false` and one indexed folder, results show
+  `src/lib.rs`: use `{path}`, as there is no folder name to split off.
+- The server refuses to start on a link it cannot fill in: an unknown
+  placeholder, no file in it, or a `javascript:` or `data:` link.
+
 ## Where the config file lives
 
 `--config FILE` wins; otherwise `$FCS_CONFIG`, then `./fast_code_search.toml`,

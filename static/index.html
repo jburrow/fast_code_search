@@ -202,24 +202,25 @@
             flex-direction: column;
             overflow: hidden;
         }
-        .file-modal-header {
+        .file-modal-header, .file-modal-tools {
             background: var(--surface-head);
-            border-bottom: 1px solid var(--line-strong);
-            padding: 0.5rem 1rem;
+            padding: 0.4rem 0.75rem;
             display: flex;
-            justify-content: space-between;
             align-items: center;
+            gap: 0.5rem;
             flex-shrink: 0;
         }
+        .file-modal-tools { flex-wrap: wrap; padding-top: 0; border-bottom: 1px solid var(--line-strong); }
         .file-modal-path {
+            flex: 1;
+            min-width: 0;
+            overflow-wrap: anywhere;
             font-family: var(--font-mono);
             font-size: 0.78rem;
             font-weight: 600;
             color: var(--text);
         }
-        .file-modal-explore {
-            margin-left: auto;
-            margin-right: 0.75rem;
+        .file-modal-explore, .file-modal-tools .ctx-nav button {
             padding: 0.15rem 0.5rem;
             border: 1px solid var(--line-strong);
             background: var(--surface);
@@ -228,10 +229,38 @@
             font-size: 0.72rem;
             text-decoration: none;
             white-space: nowrap;
+            cursor: pointer;
         }
-        .file-modal-explore:hover { background: var(--hover); }
-        .file-modal-explore + .file-modal-explore { margin-left: 0; }
-        .file-modal-back { margin-left: 0; margin-right: 0.75rem; }
+        .file-modal-explore:hover, .file-modal-explore[aria-expanded="true"],
+        .file-modal-tools .ctx-nav button:hover { background: var(--hover); }
+        .file-modal-tools .ctx-nav { margin-right: 0.25rem; font-family: var(--font-label); font-size: 0.72rem; color: var(--text); }
+        .file-modal-tools .ctx-nav-pos { min-width: 4.5rem; text-align: center; font-variant-numeric: tabular-nums; }
+        .file-modal-main { display: flex; flex: 1; min-height: 0; }
+        .file-outline { flex: 0 0 15rem; overflow-y: auto; border-right: 1px solid var(--line-strong); background: var(--surface); padding: 0.25rem 0; }
+        .file-outline[hidden] { display: none; }
+        .file-outline button {
+            display: block; width: 100%; padding: 0.15rem 0.6rem; border: 0; border-left: 3px solid transparent; background: none;
+            font-family: var(--font-mono); font-size: 0.72rem; text-align: left; color: var(--text); cursor: pointer;
+            white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        }
+        .file-outline button:hover, .file-outline button:focus-visible { background: var(--hover); outline: none; }
+        .file-outline button[aria-current] { background: var(--accent-wash); border-left-color: var(--accent-ink); }
+        .file-outline-kind { color: var(--text-3); }
+        .file-outline-note { padding: 0.35rem 0.75rem; font-family: var(--font-label); font-size: 0.75rem; color: var(--text-2); }
+        @media (max-width: 767px) {
+            .file-modal-main { flex-direction: column; }
+            .file-outline { flex: 0 0 auto; max-height: 30vh; border-right: 0; border-bottom: 1px solid var(--line-strong); }
+        }
+        /* Keyboard shortcuts (?) */
+        #shortcuts-modal { z-index: 3100; }
+        .shortcuts-dialog { max-width: 34rem; }
+        .shortcuts-title { flex: 1; font-family: var(--font-label); font-size: 0.85rem; font-weight: 700; color: var(--text); }
+        .shortcuts-body { overflow-y: auto; padding: 0.75rem 1rem 1rem; border-top: 1px solid var(--line-strong); font-family: var(--font-label); font-size: 0.8rem; color: var(--text); }
+        .shortcuts-body section + section { margin-top: 0.9rem; }
+        .shortcuts-body h3 { font-weight: 700; margin-bottom: 0.3rem; }
+        .shortcuts-body dl > div { display: flex; gap: 1rem; padding: 0.15rem 0; }
+        .shortcuts-body dt { flex: 0 0 9rem; }
+        .shortcuts-body kbd { display: inline-block; min-width: 1.5rem; padding: 0 0.35rem; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--surface-2); font-family: var(--font-mono); font-size: 0.72rem; text-align: center; }
         .file-meta-hint { float: right; color: var(--text-4); }
         /* Go to definition: the name under the pointer while Ctrl/Cmd is held */
         ::highlight(fcs-defn) { color: var(--defn); text-decoration: underline; text-decoration-thickness: 2px; }
@@ -363,6 +392,10 @@
         .result-code + .result-code { border-top: 1px dashed var(--border-faint); }
         .hit-line { display: flex; align-items: baseline; border-left: 3px solid transparent; }
         .hit-line.hit-match { background: var(--hl-line-bg); border-left-color: var(--hl-left-border); }
+        /* The hit j/k is on; the margins keep it clear of the page header and tab bar */
+        .hit-line.hit-selected { box-shadow: inset 0 0 0 2px var(--accent-ink); }
+        .group-more-btn.hit-selected { outline: 2px solid var(--accent-ink); outline-offset: 2px; }
+        .group-head, .result-code, .group-more-btn { scroll-margin: 4.5rem 0; }
         .hit-num { flex: 0 0 3.25rem; text-align: right; padding-right: 0.75rem; color: var(--text-3); font-size: 0.72rem; font-variant-numeric: tabular-nums; user-select: none; }
         button.hit-num { background: none; border: 0; font-family: inherit; line-height: inherit; cursor: pointer; color: var(--text-2); font-weight: 700; border-radius: 0; }
         button.hit-num:hover, button.hit-num:focus-visible { color: var(--text); text-decoration: underline; outline: none; }
@@ -688,6 +721,7 @@
                     <span id="results-count" class="font-label label-case text-xs font-bold bg-black text-on-ink px-2 py-0.5"></span>
                     <span id="search-meta" class="font-label text-xs text-outline"></span>
                     <button type="button" id="ranking-help-btn" class="ranking-help-link font-label text-xs text-outline" aria-expanded="false" aria-controls="ranking-help" title="How results are ordered">Best matches first</button>
+                    <button type="button" id="shortcuts-btn" class="ranking-help-link font-label text-xs text-outline" title="Keyboard shortcuts (?)">Shortcuts</button>
                     <button type="button" id="more-files-btn" class="font-label label-case text-xs font-bold underline hover:text-black" style="display: none;"></button>
                     <span id="index-freshness" class="font-label text-xs text-outline" style="display: none;"></span>
                     <span id="search-scope" class="font-label text-xs text-outline" style="display: none;"></span>

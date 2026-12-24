@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **The web UI's results work from the keyboard, hit by hit.** After a
+  search, ↓ goes from the box into the results. `j`/`k` now stop at every
+  hit (they used to move a whole file at a time, and Enter always opened the
+  file's first hit); `J`/`K` move by file. `c` copies `path:line`, Escape
+  leaves the search box, and `?` lists the shortcuts. In the search box ↑
+  now opens recent searches when results are showing.
+- **The file viewer steps through its matches**: "↑ 3 of 81 ↓", or `n` and
+  `p`. It also has an outline of the file's definitions (`o`) and a **Copy
+  path:line** button.
+- **Open a file in your editor or on your code host** from the viewer, with
+  the new `[server] source_link`, such as
+  `vscode://file/home/me/code/{path}:{line}`. Without it nothing changes.
+
 ## [0.27.0] - 2026-12-24
 
 Searches that find everything, and servers that don't pause. Three cases

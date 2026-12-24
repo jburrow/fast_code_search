@@ -478,6 +478,16 @@ pub struct ServerConfig {
     /// people can still change theme from the header.
     #[serde(default = "default_true")]
     pub theme_picker: bool,
+
+    /// Where the file viewer's "Open in editor" (or "Open on HOST") button
+    /// goes: a link with `{path}` (the path as results show it) or `{file}`
+    /// (the path inside the indexed folder), and optionally `{root}` (the
+    /// indexed folder's name) and `{line}`. Empty (the default) = no button.
+    ///
+    /// Examples: `vscode://file/home/me/code/{path}:{line}`,
+    /// `https://github.com/acme/{root}/blob/HEAD/{file}#L{line}`
+    #[serde(default)]
+    pub source_link: String,
 }
 
 /// A web UI theme (the token blocks in `static/app.css`).
@@ -696,6 +706,7 @@ impl Default for ServerConfig {
             static_dir: None,
             default_theme: UiTheme::default(),
             theme_picker: true,
+            source_link: String::new(),
         }
     }
 }
@@ -1105,6 +1116,7 @@ impl Config {
             "diagnostics.min_interval_secs must be 0 or more (got {})",
             d.min_interval_secs
         );
+        self.validate_source_link()?;
         if let Some(index_path) = &self.indexer.index_path {
             let p = Path::new(index_path);
             if let Some(parent) = p.parent() {
@@ -1131,6 +1143,56 @@ impl Config {
             );
         }
         Ok(warnings)
+    }
+
+    /// `server.source_link` must be a link the viewer can fill in: a scheme
+    /// that opens something (never one that runs a script in the page), the
+    /// file's path, and no misspelt placeholder.
+    fn validate_source_link(&self) -> Result<()> {
+        let link = &self.server.source_link;
+        if link.is_empty() {
+            return Ok(());
+        }
+        let scheme = link.split_once("://").map_or("", |(scheme, _)| scheme);
+        let scheme_ok = scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
+            && !["javascript", "vbscript", "data"]
+                .iter()
+                .any(|bad| scheme.eq_ignore_ascii_case(bad));
+        anyhow::ensure!(
+            scheme_ok,
+            "server.source_link must start with a link scheme such as https:// or \
+             vscode:// (got {link})"
+        );
+        let mut names = Vec::new();
+        let mut rest = link.as_str();
+        while let Some((_, after)) = rest.split_once('{') {
+            let Some((name, tail)) = after.split_once('}') else {
+                anyhow::bail!("server.source_link has a {{ without its }} (got {link})");
+            };
+            anyhow::ensure!(
+                ["path", "root", "file", "line"].contains(&name),
+                "server.source_link does not know {{{name}}}: use {{path}}, {{root}}, \
+                 {{file}} and {{line}}"
+            );
+            names.push(name);
+            rest = tail;
+        }
+        anyhow::ensure!(
+            names.contains(&"path") || names.contains(&"file"),
+            "server.source_link needs {{path}} or {{file}} to say which file (got {link})"
+        );
+        anyhow::ensure!(
+            self.indexer.show_root_name
+                || self.indexer.paths.len() > 1
+                || !(names.contains(&"root") || names.contains(&"file")),
+            "server.source_link: with indexer.show_root_name = false a path has no folder \
+             name, so {{path}} is already the path inside the folder: use it instead of \
+             {{root}} and {{file}}"
+        );
+        Ok(())
     }
 
     /// `[search]` and `[mcp]` values that contradict each other are errors
@@ -1276,6 +1338,15 @@ default_theme = "bold"
 # server to use default_theme without asking (they can still change it from
 # the palette button in the header).
 theme_picker = true
+
+# Where the file viewer's "Open in editor" button goes. "" = no button.
+# {path} is the path as results show it, {root} the indexed folder's name,
+# {file} the path inside that folder, {line} the selected line.
+#   your own machine, folders indexed under /home/me/code:
+#     "vscode://file/home/me/code/{path}:{line}"
+#   a shared server, folders named after their repositories:
+#     "https://github.com/acme/{root}/blob/HEAD/{file}#L{line}"
+source_link = ""
 
 [search]
 # Search limits for every front end (web UI, REST, gRPC, fcs, MCP). The
@@ -1695,6 +1766,40 @@ paths = ["/code/project"]
         let defaults = Config::default();
         assert_eq!(defaults.server.default_theme, UiTheme::Bold);
         assert!(defaults.server.theme_picker);
+    }
+
+    #[test]
+    fn test_source_link_is_checked_at_startup() {
+        let mut cfg = Config::default();
+        assert_eq!(cfg.server.source_link, "");
+        for good in [
+            "",
+            "vscode://file/home/me/code/{path}:{line}",
+            "https://github.com/acme/{root}/blob/HEAD/{file}#L{line}",
+            "jetbrains://idea/navigate/reference?project=app&path={file}:{line}",
+        ] {
+            cfg.server.source_link = good.to_string();
+            assert!(cfg.validate().is_ok(), "{good}");
+        }
+        for (bad, says) in [
+            ("/home/me/{path}", "link scheme"),
+            ("{path}://x", "link scheme"),
+            ("javascript://%0aalert(1)/{path}", "link scheme"),
+            ("JavaScript://%0aalert(1)/{path}", "link scheme"),
+            ("vscode://file/{path}:{lnie}", "{lnie}"),
+            ("vscode://file/{path", "without its }"),
+            ("https://example.com/{root}#L{line}", "which file"),
+        ] {
+            cfg.server.source_link = bad.to_string();
+            let err = cfg.validate().unwrap_err().to_string();
+            assert!(err.contains(says), "{bad}: {err}");
+        }
+        // Without the folder's name in the path there is nothing to split off.
+        cfg.indexer.show_root_name = false;
+        cfg.server.source_link = "https://example.com/{file}".to_string();
+        assert!(cfg.validate().is_err());
+        cfg.server.source_link = "https://example.com/{path}".to_string();
+        assert!(cfg.validate().is_ok());
     }
 
     #[test]
