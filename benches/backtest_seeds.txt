@@ -7,5 +7,6 @@
 # every machine).
 49038612274 na\w+ matched the Latin-1 fixture (documented divergence); generated queries now skip that file (#292)
 51045585749 a query made up from the raw bytes of the UTF-16 fixture had a NUL, which rg cannot be given (#344)
+51581702364 viter.*?crasement matched Django's Latin-1 nonutf8.css (documented divergence); rg is now told the encoding of such files (#359)
 watch 4 spawn_blocking rdeps:tokio/src/runtime/blocking/pool.rs:* missed tokio/tests/task_builder.rs: `use tokio::...` was not retried when tokio's Cargo.toml or lib.rs arrived after it (#339)
 watch 6 the same miss in another fill order (#339)
