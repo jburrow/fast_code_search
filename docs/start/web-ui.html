@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-b8814c41.js";
+            window.path_to_searchindex_js = "../searchindex-71ee401c.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-f9920e67.js"></script>
@@ -201,9 +201,11 @@ results.</li>
 page size, context lines and the path filters (<strong>SEARCH ONLY
 IN</strong> and <strong>SKIP PATHS</strong>: globs separated by <code>,</code> or <code>;</code>). While a path
 filter is set, FILTER shows a count and the summary line shows each filter
-with an × to remove it. Path filters are remembered between visits.</li>
-<li><strong>MATCH CASE</strong> (<code>Aa</code>) matches upper and lower case exactly, in every mode;
-off, case is ignored in plain text and regex alike. The summary line
+with an × to remove it. Path filters and modes are remembered between
+visits, but never applied to a link that holds a search.</li>
+<li><strong>MATCH CASE</strong> (<code>Aa</code>) matches upper and lower case exactly in text, regex
+and symbol searches; off, case is ignored. <strong>REFERENCES</strong> always match
+case. The summary line
 says which applied (“ignoring case” or “matching case”).</li>
 <li>What you type is searched for as written, like <code>rg -F</code>: several words are
 one phrase, and quotes and a leading <code>-</code> are part of the text. The
@@ -230,7 +232,9 @@ finds the file even when no line mentions it. File names rank first;
 click a path to open the file. Five show at first, <strong>Show more</strong> lists
 up to fifty. Text and regex searches only. The count above the results
 includes them (“1 RESULT · 2 PATHS MATCH”).</li>
-<li>The URL carries the query and modes, so a link reproduces a search; Back
+<li>The URL carries the query, modes and path filters. A link shows everyone
+the same search, whatever modes and filters they used last; only page
+size and context lines stay the reader’s own. Back
 returns to the previous one. The browser tab is named after the query, or
 after the file when one is open.</li>
 </ul>
@@ -249,7 +253,8 @@ plain query that looks like one, or two or three words in any order on
 one line) and offers the ones that find something. It also says when a
 filter did not do what it looks like: <code>lang:nosuch</code> is not a language
 name, so it only matches files ending in <code>.nosuch</code>, and <code>path:src</code> is
-text here (use <code>file:src</code>).</li>
+text here (use <code>file:src</code>). With <strong>REGEX</strong> on, <code>lang:</code>, <code>file:</code> and the
+other operators are part of the pattern, not filters, and it says so.</li>
 <li>An invalid regex shows where the pattern is wrong and offers to search
 the text literally or with its special characters escaped.</li>
 </ul>
@@ -325,6 +330,10 @@ the server has a <a href="../guides/configuration.html#open-files-in-an-editor-o
 <p><code>j</code> stops at every hit in rank order. Where a file has more hits than are
 shown it stops at <strong>Show N more hits</strong>, and after the last hit at <strong>Load
 more</strong>; Enter on either fetches them.</p>
+<p>For screen readers each hit is announced with its line number and code, and
+each file is a heading. The recent searches are a grid: ↓ ↑ pick one, and
+its remove button is reached with Tab. In the dependency explorer the views
+and the file list are one Tab stop each; arrow keys move inside them.</p>
 <h2 id="dependency-explorer"><a class="header" href="#dependency-explorer">Dependency explorer</a></h2>
 <p><strong>Graph</strong> (<code>/graph.html</code>) shows the import graph around one file, next to
 its source. Pick a file on the left (most connected first) and switch view:</p>
