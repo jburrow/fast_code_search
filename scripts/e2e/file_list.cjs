@@ -92,11 +92,17 @@ async function main() {
         const inOrder = await page.evaluate(() => _render.groups.map(g => g.filePath));
         check(JSON.stringify(inOrder) === JSON.stringify((await page.evaluate(() => _currentSearch.last.hit_files.map(f => f.file_path))).slice(0, inOrder.length)), 'Load more left rank order');
 
-        // Hidden and shown again; the browser remembers.
+        // Hidden and shown again; the browser remembers. The query is a
+        // recent search by then, and that list must not open over the
+        // results of a page that was only loaded.
+        await page.press('#query', 'Enter');
+        await page.waitForSelector('#results .result-group');
         await page.click('#files-toggle');
         check(!await page.locator('#hit-files').isVisible(), 'Hide files left the list on the page');
         await page.reload();
         await page.waitForSelector('#results .result-group');
+        await page.waitForTimeout(300);
+        check(!await page.locator('#search-history-dropdown').isVisible(), 'recent searches opened over the results on load');
         check(!await page.locator('#hit-files').isVisible(), 'the choice to hide the list was forgotten');
         await page.click('#files-toggle');
         check(await page.locator('#hit-files').isVisible(), 'Show files did not bring the list back');

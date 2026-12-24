@@ -30,6 +30,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the new `[server] source_link`, such as
   `vscode://file/home/me/code/{path}:{line}`. Without it nothing changes.
 
+### Fixed
+
+- Opening or reloading a link to a search no longer drops the recent
+  searches list over its results. Click or type in the box to see it.
+
 ## [0.27.0] - 2026-12-24
 
 Searches that find everything, and servers that don't pause. Three cases

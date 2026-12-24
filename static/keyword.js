@@ -3488,6 +3488,9 @@ queryInput.addEventListener('blur', () => {
     recordSettledQuery();
 });
 queryInput.addEventListener('focus', () => {
+    // The page focuses the box as it loads. On a link to a search, recent
+    // searches would open over its results without anyone asking.
+    if (queryInput.value.trim() && navigator.userActivation?.hasBeenActive === false) return;
     showHistoryDropdown(queryInput.value.trim());
 });
 document.addEventListener('click', (e) => {
