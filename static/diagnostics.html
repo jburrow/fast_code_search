@@ -15,6 +15,7 @@
         .extension-item:last-child { border-bottom: none; }
         .extension-name { font-family: var(--font-mono); color: var(--accent-ink); font-size: 0.825rem; }
         .extension-count { color: var(--text-2); }
+        .cards-small { grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); }
         .scroll-list { max-height: 220px; }
         .scroll-hint { font-size: 0.75rem; color: var(--text-3); margin-top: 0.4rem; }
         .list-count { font-weight: 400; color: var(--text-3); text-transform: none; letter-spacing: normal; }
@@ -331,7 +332,7 @@
                 </div>
 
                 <h2 class="section-title">Server and self-checks</h2>
-                <div class="cards-grid">
+                <div class="cards-grid cards-small">
                     ${renderService(data.service)}
                     ${renderScrub(data.scrub)}
                     <div class="card">

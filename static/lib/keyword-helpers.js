@@ -483,7 +483,7 @@ const START_EXAMPLES = [
     ].map(query => ({ query }))],
     ['In one language', [
         'rust', 'python', 'typescript', 'javascript', 'go', 'java', 'cpp', 'csharp', 'c', 'ruby', 'php',
-    ].map(lang => ({ query: `error lang:${lang}` }))],
+    ].flatMap(lang => [{ query: `error lang:${lang}` }, { query: `return lang:${lang}` }])],
     ['Either word, as a regex', ['TODO|FIXME', 'error|warning', '\\w+Error\\b']
         .map(query => ({ query, regex: true }))],
     ['Where a name is defined', ['main', 'init', 'get', 'test'].map(query => ({ query, symbols: true }))],

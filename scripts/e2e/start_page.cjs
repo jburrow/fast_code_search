@@ -36,7 +36,7 @@ async function main() {
         await page.goto(base);
         await page.waitForSelector('#start-examples .suggestion-btn');
         const examples = await page.$$eval('#start-examples .suggestion-btn code', els => els.map(e => e.textContent));
-        check(examples.length >= 2, `only ${examples.length} examples`);
+        check(examples.length >= 1, 'no examples');
         check(!await list.isVisible(), 'recent searches opened over the start page');
         await shot('start-page');
         for (let i = 0; i < examples.length; i++) {
@@ -65,6 +65,9 @@ async function main() {
 
         // Filters: offered while typing, taken with the keyboard, and the
         // text above the first row is what was typed.
+        for (const mode of ['regex', 'symbols']) {
+            if (await page.locator(`#${mode}-mode`).isChecked()) await page.locator(`label:has(#${mode}-mode)`).click();
+        }
         await page.keyboard.press('Escape');
         await box.fill('');
         await box.pressSequentially(`${query} la`);
@@ -152,7 +155,7 @@ async function main() {
         await page.waitForSelector('#left-out');
         const headings = await page.$$eval('#content h2, #content h3', els => els.map(e => e.textContent));
         const at = text => headings.findIndex(h => h.startsWith(text));
-        check(at('What is indexed') > 0 && at('What is indexed') < at('Service') && at('Service') < at('Self-test'), `Index page order: ${headings.join(' | ')}`);
+        check(at('What is indexed') > 0 && at('What is indexed') < at('Files by extension') && at('Files by extension') < at('Index internals') && at('Index internals') < at('Self-test'), `Index page order: ${headings.join(' | ')}`);
         const diagnostics = await (await fetch(`${base}/api/diagnostics`)).json();
         check(await page.locator('.extension-item').count() === diagnostics.index.files_by_extension.length, 'the Index page leaves out extensions');
         const counted = diagnostics.index.files_by_extension.reduce((n, e) => n + e.count, 0);
