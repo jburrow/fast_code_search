@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-24
+
+A web UI that is quicker to find your way around, and an index that tells
+you what it left out. Results work from the keyboard hit by hit, every file
+with hits is listed beside them, and the file viewer steps through its
+matches. The Index page and `fcs check --live` now say which files are not
+indexed and why. A link to a search shows everyone the same results.
+
+**Upgrading:** replace the binaries and restart. Indexes saved by 0.27.0 are
+still used, but the first start reads the symbols of every file again,
+because C# has a newer parser. That happens once, whatever languages you
+index, and makes that one start slower. No config change is needed. In the
+web UI `j`/`k` now move by hit; `J`/`K` move by file, as `j`/`k` used to.
+
 ### Added
 
 - **The web UI's results work from the keyboard, hit by hit.** After a
@@ -29,7 +43,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Open a file in your editor or on your code host** from the viewer, with
   the new `[server] source_link`, such as
   `vscode://file/home/me/code/{path}:{line}`. Without it nothing changes.
-
 - **The web UI's start page has something to click**: up to four example
   searches that find something in your index, and your last five searches.
 - **Filters are offered as you type.** `fi` offers `file:`, `la` offers
@@ -3037,7 +3050,8 @@ brew install protobuf
 cargo build --release
 ```
 
-[Unreleased]: https://github.com/jburrow/fast_code_search/compare/v0.27.0...HEAD
+[Unreleased]: https://github.com/jburrow/fast_code_search/compare/v0.28.0...HEAD
+[0.28.0]: https://github.com/jburrow/fast_code_search/compare/v0.27.0...v0.28.0
 [0.27.0]: https://github.com/jburrow/fast_code_search/compare/v0.26.1...v0.27.0
 [0.26.1]: https://github.com/jburrow/fast_code_search/compare/v0.26.0...v0.26.1
 [0.26.0]: https://github.com/jburrow/fast_code_search/compare/v0.25.0...v0.26.0
