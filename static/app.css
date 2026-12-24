@@ -41,7 +41,7 @@
     --text: #1d1c0f;
     --text-2: #494831;          /* secondary */
     --text-3: #5f5d48;          /* muted (4.5:1 on --page) */
-    --text-4: #7a785f;          /* faint: hints, placeholders */
+    --text-4: #78765d;          /* faint: hints, placeholders */
     --on-ink: #fff;             /* text on --ink */
 
     /* Accent: the match highlight and primary actions */
@@ -61,7 +61,7 @@
     --hover: var(--accent);             /* hover wash on secondary controls */
     --primary-hover: var(--ink);        /* primary button on hover */
     --on-primary-hover: var(--accent);
-    --focus: var(--accent);             /* focus ring on inputs */
+    --focus: var(--accent-ink);         /* focus ring on inputs; yellow does not show on cream */
     --focus-border: var(--line-strong); /* border of a focused input */
 
     /* Status */
@@ -110,9 +110,10 @@
     --badge-border: rgba(0, 0, 0, 0.2);          /* on light badges */
     --badge-border-light: rgba(255, 255, 255, 0.38); /* on dark badges */
 
-    /* Syntax highlighting (highlight.js classes, GitHub light) */
-    --syn-text: #24292e; --syn-keyword: #d73a49; --syn-title: #6f42c1; --syn-constant: #005cc5;
-    --syn-string: #032f62; --syn-builtin: #e36209; --syn-comment: #6a737d; --syn-tag: #22863a;
+    /* Syntax highlighting (highlight.js classes, GitHub light, darkened to read
+       at 4.5:1 on every line background; static/tests/contrast.test.js) */
+    --syn-text: #24292e; --syn-keyword: #c82536; --syn-title: #6f42c1; --syn-constant: #005cc5;
+    --syn-string: #032f62; --syn-builtin: #ae4b06; --syn-comment: #616a73; --syn-tag: #1e7833;
     --syn-bullet: #735c0f; --syn-add-bg: #f0fff4; --syn-del: #b31d28; --syn-del-bg: #ffeef0;
 
     color-scheme: light;
@@ -191,8 +192,8 @@
     --badge-border: rgba(31, 35, 40, 0.15);
     --badge-border-light: rgba(255, 255, 255, 0.38);
 
-    --syn-text: #1f2328; --syn-keyword: #cf222e; --syn-title: #8250df; --syn-constant: #0550ae;
-    --syn-string: #0a3069; --syn-builtin: #953800; --syn-comment: #6e7781; --syn-tag: #116329;
+    --syn-text: #1f2328; --syn-keyword: #cf222e; --syn-title: #7e4bde; --syn-constant: #0550ae;
+    --syn-string: #0a3069; --syn-builtin: #953800; --syn-comment: #656d76; --syn-tag: #116329;
     --syn-bullet: #3b2300; --syn-add-bg: #dafbe1; --syn-del: #82071e; --syn-del-bg: #ffebe9;
 
     color-scheme: light;
@@ -272,7 +273,7 @@
     --badge-border-light: rgba(255, 255, 255, 0.25);
 
     --syn-text: #e6edf3; --syn-keyword: #ff7b72; --syn-title: #d2a8ff; --syn-constant: #79c0ff;
-    --syn-string: #a5d6ff; --syn-builtin: #ffa657; --syn-comment: #8b949e; --syn-tag: #7ee787;
+    --syn-string: #a5d6ff; --syn-builtin: #ffa657; --syn-comment: #9199a3; --syn-tag: #7ee787;
     --syn-bullet: #f2cc60; --syn-add-bg: #033a16; --syn-del: #ffa198; --syn-del-bg: #67060c;
 
     color-scheme: dark;
@@ -316,6 +317,7 @@ input::placeholder, textarea::placeholder { color: var(--text-4); }
 select { background-color: var(--surface); color: var(--text); }
 /* Focus: the forms plugin draws a fixed blue ring; use the theme's. */
 input:focus, select:focus, textarea:focus { --tw-ring-color: var(--focus); border-color: var(--focus-border); }
+:is(input, select, textarea):not([type="checkbox"], [type="radio"], #nav-query):focus-visible { outline: 2px solid var(--focus); outline-offset: 0; }
 
 /* ===== App header and navigation (drawn by shell.js) ===== */
 .app-header {
@@ -472,6 +474,9 @@ code.hljs { padding: 3px 5px; }
     padding: 1rem 1.5rem; background: var(--danger-soft); border: 1px solid var(--danger);
     color: var(--on-danger-soft); font-family: var(--font-mono); font-size: 0.82rem; border-radius: var(--radius);
 }
+/* The recent search the arrow keys are on */
+.history-item.history-picked { background: var(--accent); color: var(--on-accent); }
+.history-picked .history-delete { color: inherit !important; }
 #query:disabled { opacity: 0.6; cursor: not-allowed; }
 
 /* ===== Index page (diagnostics.html) ===== */

@@ -20,11 +20,11 @@
         .app { height: calc(100vh - 3.5rem); display: grid; grid-template-rows: auto auto 1fr; }
         .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px; padding: 10px 16px; background: var(--surface-1); border-bottom: 1px solid var(--border); }
         .bar h1 { font-family: var(--font-display); font-weight: 700; font-size: 17px; letter-spacing: -0.01em; }
-        .tabs { display: flex; border: 1px solid var(--line-strong); border-radius: var(--radius); overflow: hidden; }
+        .tabs { display: flex; flex-wrap: wrap; border: 1px solid var(--line-strong); border-radius: var(--radius); overflow: hidden; }
         .tabs button { background: var(--surface); color: var(--text); border: 0; border-radius: 0; border-right: 1px solid var(--border); padding: 5px 12px; font-family: var(--font-label); font-size: 12px; cursor: pointer; text-transform: var(--label-case); letter-spacing: 0.04em; }
         .tabs button:last-child { border-right: 0; }
-        .tabs button[aria-selected="true"] { background: var(--accent); color: var(--on-accent); font-weight: 700; }
-        .tabs button:hover:not([aria-selected="true"]) { background: var(--hover); }
+        .tabs button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); font-weight: 700; }
+        .tabs button:hover:not([aria-pressed="true"]) { background: var(--hover); }
         .toggle { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-3); cursor: pointer; }
         .toggle input { accent-color: var(--accent-ink); }
         .stats { margin-left: auto; font-family: var(--font-mono); font-size: 11px; color: var(--text-3); font-variant-numeric: tabular-nums; }
@@ -131,14 +131,14 @@
     <!-- Shared header, icon sprite and phone tab bar (shell.js) -->
     <script src="/shell.js" data-page="graph"></script>
 
-    <div class="app">
+    <main class="app">
         <div class="bar">
             <h1>Dependency explorer</h1>
-            <div class="tabs" role="tablist" aria-label="Graph view">
-                <button role="tab" data-mode="hood" aria-selected="true">Neighbourhood</button>
-                <button role="tab" data-mode="impact" aria-selected="false">Impact</button>
-                <button role="tab" data-mode="path" aria-selected="false">Path</button>
-                <button role="tab" data-mode="map" aria-selected="false">Module map</button>
+            <div class="tabs" role="toolbar" aria-label="Graph view">
+                <button type="button" data-mode="hood" aria-pressed="true" tabindex="0">Neighbourhood</button>
+                <button type="button" data-mode="impact" aria-pressed="false" tabindex="-1">Impact</button>
+                <button type="button" data-mode="path" aria-pressed="false" tabindex="-1">Path</button>
+                <button type="button" data-mode="map" aria-pressed="false" tabindex="-1">Module map</button>
             </div>
             <label class="toggle" for="modToggle" title="Rust `mod foo;` declares a child module. It is structure rather than a dependency, and would put every parent and child module in a cycle."><input type="checkbox" id="modToggle"> Show <code>mod</code> declarations</label>
             <div class="stats" id="stats"></div>
@@ -148,7 +148,7 @@
             <section class="pane files-pane" aria-label="Files">
                 <div class="pane-h"><span class="t">Files</span><span style="margin-left:auto">in · out</span></div>
                 <input class="filter" id="filter" type="search" placeholder="Filter files…" aria-label="Filter files">
-                <div class="files" id="files"></div>
+                <div class="files" id="files" role="toolbar" aria-orientation="vertical" aria-label="Files in the import graph"></div>
             </section>
             <section class="pane" aria-label="Import graph">
                 <div class="pane-h"><span class="t" id="graphTitle">Import graph</span></div>
@@ -160,7 +160,7 @@
                 <div class="code" id="code"></div>
             </section>
         </div>
-    </div>
+    </main>
     <div class="tip" id="tip" hidden></div>
     <datalist id="allfiles"></datalist>
 

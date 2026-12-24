@@ -34,7 +34,7 @@ async function main() {
         // Which file and hit are selected, and whether focus and the frame agree.
         const at = () => page.evaluate(() => {
             const groups = [...document.querySelectorAll('#results .result-group')];
-            const file = groups.findIndex(g => g.getAttribute('aria-selected') === 'true');
+            const file = groups.findIndex(g => g.getAttribute('aria-current') === 'true');
             const stops = file < 0 ? [] : [...groups[file].querySelectorAll('.hit-num-open, .group-more-btn')];
             const hit = stops.indexOf(document.activeElement);
             const framed = [...document.querySelectorAll('.hit-selected')];
@@ -96,7 +96,7 @@ async function main() {
         await press('/');
         check(await inBox(), '/ did not go to the search box');
         await press('ArrowUp');
-        check(await page.locator('#search-history-dropdown .bg-primary-container').count() === 1, 'Up did not pick a recent search');
+        check(await page.locator('#search-history-dropdown .history-picked').count() === 1, 'Up did not pick a recent search');
         await press('Escape');
         await press('ArrowDown');
         await expectAt(0, 0, 'Down again');

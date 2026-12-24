@@ -80,7 +80,10 @@ function saveSettingsToStorage() {
 
 /**
  * Load settings from localStorage and apply to form fields.
- * URL params take precedence over stored settings (applied afterwards).
+ * How results are shown (page size, context lines) is this reader's choice on
+ * every visit. What is searched for (modes, match case, path filters) is
+ * restored only on a visit without a search in the URL: a link means the
+ * same for everyone who opens it (see isSearchLink).
  */
 function loadSettingsFromStorage() {
     try {
@@ -92,6 +95,7 @@ function loadSettingsFromStorage() {
             setSelectValue(contextLinesSelect, s.context);
             _contextChosen = true;
         }
+        if (isSearchLink(location.search)) return;
         if (includeFilterInput && s.include) includeFilterInput.value = s.include;
         if (excludeFilterInput && s.exclude) excludeFilterInput.value = s.exclude;
         if (regexModeCheckbox) regexModeCheckbox.checked = s.regex === true;
@@ -260,7 +264,7 @@ function showHistoryDropdown(filter) {
 }
 
 function hideHistoryDropdown() {
-    hideSearchHistoryDropdown(searchHistoryDropdown);
+    hideSearchHistoryDropdown(searchHistoryDropdown, queryInput);
 }
 
 function navigateHistoryDropdown(dir) {
@@ -479,7 +483,7 @@ function renderBackendStatus(keywordUp, serverProblems = 0) {
     const banner = document.getElementById('backend-banner');
     if (!banner) return;
 
-    updateBackendBadge('keyword-status-badge', keywordUp, 'Keyword');
+    updateBackendBadge('keyword-status-badge', keywordUp, 'Server');
 
     const msgEl = document.getElementById('backend-banner-msg');
     if (keywordUp && serverProblems > 0) {
@@ -507,7 +511,7 @@ function renderBackendStatus(keywordUp, serverProblems = 0) {
     banner.style.color = 'var(--on-danger-soft)';
     banner.style.display = 'flex';
     if (msgEl) {
-        msgEl.textContent = 'Keyword search backend not running \u2014 start fast_code_search on port 8080';
+        msgEl.textContent = `Can't reach the server at ${location.host}. This page reconnects when it is back.`;
     }
 }
 
@@ -1212,8 +1216,9 @@ async function performSearch(opts = {}) {
 
     // Keep URL/history in sync so searches can be shared and navigated
     writeUrlState(trigger);
-    // Persist settings to localStorage
-    saveSettingsToStorage();
+    // Persist settings to localStorage. Opening a link or going Back is not
+    // the reader choosing settings, so it leaves theirs as they were.
+    if (trigger !== 'history') saveSettingsToStorage();
 
     if (!query) {
         _currentSearch = null;
@@ -1260,7 +1265,7 @@ async function performSearch(opts = {}) {
         if (search.isRegex && /regex/i.test(error.message)) {
             showRegexError(search, error.message);
         } else {
-            showError('results', error.message);
+            showError('results', searchErrorText(error));
         }
     }
 }
@@ -1320,7 +1325,7 @@ async function showNoResultSuggestions(search) {
     const candidates = names
         ? operatorFixes(search.query).map(f => ({ label: f.label, query: f.query, regex: false }))
         : noResultSuggestions(search.query, search.isRegex, search.matchCase);
-    const notes = search.isRegex ? []
+    const notes = search.isRegex ? regexFilterNotes(search.query)
         : names ? operatorFixes(search.query).map(f => f.note) : noResultNotes(search.query);
     const notesHtml = notes.map(n => `<p class="suggestion-hint">${escapeHtml(n)}</p>`).join('');
     const caseTip = search.matchCase ? '<span class="label-case">Match case</span> is on. ' : '';
@@ -1456,7 +1461,7 @@ async function loadMoreResults() {
         console.error('Load more error:', error);
         const row = document.getElementById('load-more-row');
         if (row) {
-            row.innerHTML = `<div class="error-message"><strong>Error:</strong> ${escapeHtml(error.message)}</div>`;
+            row.innerHTML = `<div class="error-message" role="alert"><strong>Error:</strong> ${escapeHtml(searchErrorText(error))}</div>`;
         }
     } finally {
         search.loading = false;
@@ -1514,7 +1519,6 @@ function renderSearch(search, durationMs, opts = {}) {
 
     if (search.results.length === 0) {
         resetRenderState();
-        resultsContainer.removeAttribute('role');
         resultsContainer.removeAttribute('aria-label');
         const noHits = data.files && data.files.length
             ? `No lines match "${escapeHtml(query)}"; the files above match by path.`
@@ -1545,9 +1549,9 @@ function renderSearch(search, durationMs, opts = {}) {
     // "Load more" re-render keeps at least what was on screen before.
     resetRenderState();
 
-    // The groups are a keyboard-selectable list (j/k, Enter); the listbox
-    // role gives aria-selected on each group meaning.
-    resultsContainer.setAttribute('role', 'listbox');
+    // A labelled region of groups, one per file, each under a heading with the
+    // file's name. Not a listbox: its options could not hold the buttons and
+    // links a group has.
     resultsContainer.setAttribute('aria-label', `Search results for ${query}`);
     // Paging: LOAD MORE asks for a longer list (loadMoreRequest).
     resultsContainer.innerHTML =
@@ -1987,7 +1991,7 @@ function renderGroupHtml(group) {
 
     const depBadge = depCount > 0
         ? `<button type="button" class="deps-badge result-badge"
-            aria-label="${depCount} dependents; show files that import this file"
+            aria-label="imported by ${depCount}: show the files that import this file"
             data-file-path="${escapeHtml(group.filePath)}" title="Files that import this one">imported by ${depCount}</button>`
         : '';
     // With a branch layout, say which branch's folder holds the file (the
@@ -2037,7 +2041,7 @@ function renderGroupHtml(group) {
         const openBtn = `<button type="button" class="hit-open view-file-btn" data-file-path="${escapeHtml(result.file_path)}" data-line-number="${viewLine}"
             aria-label="View file at ${isFilenameHit ? 'the top' : 'line ' + result.line_number}" title="Preview the file (click to keep it open)">${iconSvg('open_in_new', 16)}</button>`;
         const matchNum = `<button type="button" class="hit-num hit-num-open" data-file-path="${escapeHtml(result.file_path)}" data-line-number="${viewLine}"
-            aria-label="Open file at ${isFilenameHit ? 'the top' : 'line ' + result.line_number}" title="${title}">${isFilenameHit ? 'file' : result.line_number}</button>`;
+            aria-label="${escapeHtml(hitLabel(result))}" title="${title}">${isFilenameHit ? 'file' : result.line_number}</button>`;
 
         // With context, every line of the window; without, the match line
         // alone (its offsets are into `content` rather than the full line).
@@ -2065,13 +2069,13 @@ function renderGroupHtml(group) {
     }).join('');
 
     return `
-        <div class="result-group bg-white border border-black rounded overflow-hidden" style="box-shadow:var(--shadow-sm)" role="option" tabindex="-1" aria-selected="false" aria-label="${escapeHtml(group.filePath)}, ${hitsLabel.text}" data-file-path="${escapeHtml(group.filePath)}" data-line-number="${groupViewLine}">
+        <div class="result-group bg-white border border-black rounded overflow-hidden" style="box-shadow:var(--shadow-sm)" role="group" tabindex="-1" aria-label="${escapeHtml(group.filePath)}, ${hitsLabel.text}" data-file-path="${escapeHtml(group.filePath)}" data-line-number="${groupViewLine}">
             <div class="group-head">
-                <button type="button" class="group-open" data-file-path="${escapeHtml(group.filePath)}" data-line-number="${groupViewLine}"
+                <h2 class="group-heading"><button type="button" class="group-open" data-file-path="${escapeHtml(group.filePath)}" data-line-number="${groupViewLine}"
                     title="Open ${escapeHtml(group.filePath)}">
                     ${iconSvg(fileIcon, 16)}
                     <span class="group-path font-mono">${dirPath ? `<span class="group-dir">${escapeHtml(dirPath)}</span>` : ''}<span class="group-name">${escapeHtml(fileName)}</span></span>
-                </button>
+                </button></h2>
                 <span class="result-badge group-count"${hitsLabel.title ? ` title="${escapeHtml(hitsLabel.title)}"` : ''}>${hitsLabel.text}</span>
                 <span class="group-badges">${branchBadge}${langBadge}${depBadge}</span>
                 <span class="group-actions">
@@ -2267,7 +2271,7 @@ function groupStops(group) {
 
 /**
  * Reflect the selection in the DOM: an outline on the file's group and a
- * frame on the hit, aria-selected and a roving tabindex (the selected group,
+ * frame on the hit, aria-current and a roving tabindex (the selected group,
  * or the first, is the one Tab reaches). Real focus moves to the hit, so
  * screen readers follow j/k and Enter opens it.
  * @param {HTMLElement[]} groups
@@ -2278,7 +2282,8 @@ function highlightSelectedGroup(groups, opts = {}) {
     resultsContainer.querySelectorAll('.hit-selected').forEach(el => el.classList.remove('hit-selected'));
     groups.forEach((g, i) => {
         const selected = i === _selectedGroupIndex;
-        g.setAttribute('aria-selected', selected ? 'true' : 'false');
+        if (selected) g.setAttribute('aria-current', 'true');
+        else g.removeAttribute('aria-current');
         g.setAttribute('tabindex', selected || (_selectedGroupIndex < 0 && i === 0) ? '0' : '-1');
         g.style.outline = selected ? '3px solid var(--accent-ink)' : '';
         g.style.outlineOffset = selected ? '2px' : '';
@@ -3556,8 +3561,9 @@ searchReadiness.storeDefaultPlaceholder();
 // Load persisted settings from localStorage first (URL params will override below)
 loadSettingsFromStorage();
 
-// Restore state from URL on page load; a URL param that is present wins over
-// storage (including `regex=false`), an absent one leaves the stored value.
+// Restore state from URL on page load. A param that is present wins over
+// storage; loadSettingsFromStorage left the absent ones at their defaults when
+// the URL holds a search.
 applyUrlState(new URLSearchParams(location.search));
 // Give the initial history entry a state object so Back can return to it.
 history.replaceState({ typed: false }, '', location.href);

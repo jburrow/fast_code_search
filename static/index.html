@@ -239,7 +239,7 @@
         .file-outline { flex: 0 0 15rem; overflow-y: auto; border-right: 1px solid var(--line-strong); background: var(--surface); padding: 0.25rem 0; }
         .file-outline[hidden] { display: none; }
         .file-outline button {
-            display: block; width: 100%; padding: 0.15rem 0.6rem; border: 0; border-left: 3px solid transparent; background: none;
+            display: block; width: 100%; min-height: 1.5rem; padding: 0.15rem 0.6rem; border: 0; border-left: 3px solid transparent; background: none;
             font-family: var(--font-mono); font-size: 0.72rem; text-align: left; color: var(--text); cursor: pointer;
             white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
         }
@@ -261,7 +261,7 @@
         .shortcuts-body dl > div { display: flex; gap: 1rem; padding: 0.15rem 0; }
         .shortcuts-body dt { flex: 0 0 9rem; }
         .shortcuts-body kbd { display: inline-block; min-width: 1.5rem; padding: 0 0.35rem; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--surface-2); font-family: var(--font-mono); font-size: 0.72rem; text-align: center; }
-        .file-meta-hint { float: right; color: var(--text-4); }
+        .file-meta-hint { float: right; color: var(--text-3); }
         /* Go to definition: the name under the pointer while Ctrl/Cmd is held */
         ::highlight(fcs-defn) { color: var(--defn); text-decoration: underline; text-decoration-thickness: 2px; }
         body.defn-hover .file-line-content,
@@ -374,6 +374,7 @@
            copy and the dependency explorer show on hover), then each hit as
            its code with the line numbers in a gutter. */
         .group-head { display: flex; align-items: center; gap: 0.5rem; padding: 0.35rem 0.75rem; background: var(--surface-head); border-bottom: 1px solid var(--line-strong); min-width: 0; }
+        .group-heading { display: flex; min-width: 0; flex: 0 1 auto; }
         .group-open { display: flex; align-items: center; gap: 0.5rem; min-width: 0; flex: 0 1 auto; background: none; border: 0; padding: 0; cursor: pointer; color: var(--text); text-align: left; }
         .group-path { font-size: 0.75rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
         .group-dir { color: var(--text-3); }
@@ -384,10 +385,10 @@
         .deps-badge { cursor: pointer; }
         .deps-badge:hover { background: var(--hover); color: var(--text); }
         .group-badges { display: flex; gap: 0.4rem; margin-left: auto; flex-shrink: 0; }
-        .group-actions { display: flex; align-items: center; gap: 0.6rem; flex-shrink: 0; opacity: 0; transition: opacity 0.1s; }
-        .group-actions a, .group-actions button { display: flex; color: var(--text-3); background: none; border: 0; padding: 0; cursor: pointer; }
+        .group-actions { display: flex; align-items: center; gap: 0.1rem; flex-shrink: 0; opacity: 0; transition: opacity 0.1s; }
+        .group-actions a, .group-actions button { display: flex; color: var(--text-3); background: none; border: 0; padding: 4px; cursor: pointer; }
         .group-actions a:hover, .group-actions button:hover { color: var(--accent-ink); }
-        .result-group:hover .group-actions, .result-group:focus-within .group-actions, .result-group[aria-selected="true"] .group-actions { opacity: 1; }
+        .result-group:hover .group-actions, .result-group:focus-within .group-actions, .result-group[aria-current="true"] .group-actions { opacity: 1; }
         @media (hover: none) { .group-actions { opacity: 1; } }
         .result-code + .result-code { border-top: 1px dashed var(--border-faint); }
         .hit-line { display: flex; align-items: baseline; border-left: 3px solid transparent; }
@@ -599,6 +600,7 @@
             width: 120px;
         }
         @media (min-width: 1024px) { #nav-query { width: 260px; } }
+        #nav-search:focus-within { outline: 2px solid var(--focus); }
         #nav-query::placeholder { color: var(--text-3); }
         #nav-search-btn {
             display: flex;
@@ -663,12 +665,14 @@
         <svg class="icon" width="16" height="16" aria-hidden="true"><use href="#i-warning"/></svg>
         <span id="backend-banner-msg" class="flex-1" style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
         <div class="flex items-center gap-2 flex-shrink-0">
-            <span id="keyword-status-badge" class="status-badge">Keyword</span>
+            <span id="keyword-status-badge" class="status-badge">Server</span>
         </div>
     </div>
 
     <!-- ===== MAIN ===== -->
     <main class="max-w-[1440px] mx-auto p-6 space-y-6">
+
+        <h1 class="sr-only">Search code</h1>
 
         <!-- Search Execution Section -->
         <section id="search-section" class="space-y-3">
@@ -679,7 +683,7 @@
                         <span class="text-outline flex items-center"><svg class="icon" width="20" height="20" aria-hidden="true"><use href="#i-search"/></svg></span>
                     </div>
                     <label for="query" class="sr-only">Search query</label>
-                    <input type="text" id="query" placeholder="Search the repository…" autocomplete="off" autofocus
+                    <input type="text" id="query" role="combobox" aria-haspopup="grid" aria-expanded="false" aria-controls="search-history-grid" placeholder="Search the repository…" autocomplete="off" autofocus
                         class="w-full bg-surface-container-lowest border border-black rounded pl-12 pr-4 lg:pr-24 py-4 font-mono text-base focus:outline-hidden focus:ring-1 focus:ring-focus placeholder:text-outline"/>
                     <div class="absolute inset-y-0 right-4 flex items-center gap-2">
                         <span id="focus-shortcut" class="bg-surface-container-high px-2 py-0.5 text-[10px] font-label label-case border border-outline-variant hidden lg:inline" title="Focus the search box">Ctrl+K</span>
@@ -694,8 +698,9 @@
                          (syncToggleVisuals), so URL/storage/history changes
                          always look the way they behave. -->
                     <!-- Case is not a mode: it combines with any of them. Off = ignore
-                         case in every mode (regex included); on = match it exactly. -->
-                    <label class="mode-toggle flex items-center gap-1.5 px-3 py-2 cursor-pointer bg-surface-container-low hover:bg-hover transition-colors text-xs font-label label-case font-bold border-r border-black" title="Match case exactly (off: upper and lower case are the same, in every mode)">
+                         case (regex included); on = match it exactly. References are
+                         names, so they match case either way. -->
+                    <label class="mode-toggle flex items-center gap-1.5 px-3 py-2 cursor-pointer bg-surface-container-low hover:bg-hover transition-colors text-xs font-label label-case font-bold border-r border-black" title="Match case exactly. Off: upper and lower case are the same. References always match case.">
                         <input type="checkbox" id="case-mode" class="sr-only">
                         <span aria-hidden="true" class="as-typed" style="font-family:var(--font-mono)">Aa</span>
                         <span class="hidden xl:inline">Match case</span>

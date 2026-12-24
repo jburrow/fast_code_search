@@ -405,6 +405,32 @@ test('operatorFixes explains filters that did not apply', () => {
     }
 });
 
+test('regexFilterNotes says that a filter in a regex is part of the pattern', () => {
+    assert.deepEqual(H.regexFilterNotes('fn \\w+'), []);
+    assert.deepEqual(H.regexFilterNotes('path:sync spawn'), []);
+    assert.deepEqual(H.regexFilterNotes('lang:rust spawn'),
+        ['With Regex on, lang:rust is part of the pattern, not a filter.']);
+});
+
+test('isSearchLink tells a link to a search from a plain visit', () => {
+    for (const s of ['', '?', '?max=100', '?context=3', '?utm=x']) assert.equal(H.isSearchLink(s), false, s);
+    for (const s of ['?q=spawn', '?include=src/**', '?rdeps=a.rs', '?regex=false', '?max=100&q=x']) {
+        assert.equal(H.isSearchLink(s), true, s);
+    }
+});
+
+test('hitLabel reads the line and its code', () => {
+    assert.equal(H.hitLabel({ line_number: 863, content: '    pub fn spawn() {' }), '863: pub fn spawn() {');
+    assert.equal(H.hitLabel({ line_number: 0, content: 'src/a.rs' }), 'file name match: open the file');
+    const long = H.hitLabel({ line_number: 1, content: '\u{1F600}'.repeat(500) });
+    assert.equal(long, `1: ${'\u{1F600}'.repeat(200)}…`);
+});
+
+test("searchErrorText replaces the browser's words for a failed request", () => {
+    assert.match(H.searchErrorText(new TypeError('Failed to fetch')), /did not reach the server/);
+    assert.equal(H.searchErrorText(new Error('Query too long')), 'Query too long');
+});
+
 test('noResultNotes says that words are a phrase, and why a filter did nothing', () => {
     assert.deepEqual(H.noResultNotes('spawn'), []);
     assert.deepEqual(H.noResultNotes('lang:rust spawn'), []);
