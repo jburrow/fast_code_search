@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-823579b1.js";
+            window.path_to_searchindex_js = "../searchindex-bd4e6b8a.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-f9920e67.js"></script>
@@ -272,6 +272,35 @@ keep their speed while it runs: on tokio + Django under a search loop,
 search p95 was 4.8 ms during checks and 4.7 ms between them (it was
 224 ms during checks in 0.25.0 and earlier, when the check shared the search
 threads).</p>
+<h2 id="files-that-are-not-indexed"><a class="header" href="#files-that-are-not-indexed">Files that are not indexed</a></h2>
+<p>When a file you expect never shows up in results, it may have been left
+out. The check counts the files it came across that fcs does not index, and
+says why. They are not problems and do not change the exit status:</p>
+<pre><code class="language-text">left out: 1384 files (not counted as problems)
+  binary: 1384
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Reason</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>binary</code></td><td>A binary extension (<code>.png</code>, <code>.mo</code>), or content that is not text</td></tr>
+<tr><td><code>too_large</code></td><td>Over <code>max_file_size</code></td></tr>
+<tr><td><code>not_utf8</code></td><td>Not UTF-8, with <code>transcode_non_utf8</code> off</td></tr>
+<tr><td><code>excluded</code></td><td>Matches <code>exclude_patterns</code>, or named in <code>exclude_files</code></td></tr>
+<tr><td><code>other_extension</code></td><td>Not in <code>include_extensions</code>, when that is set</td></tr>
+<tr><td><code>gone</code></td><td>Deleted while the check ran</td></tr>
+</tbody>
+</table>
+</div>
+<p><code>--show-paths</code> adds example files, and <code>--json</code> (or <code>skipped</code> in
+<code>/api/check</code>) the number of files per extension. <strong>Count them</strong> under
+<strong>Files not indexed</strong> on the web UI’s Index page shows the same. It walks
+the indexed folders, so on a very large index it takes a while.</p>
+<p>Not in the count: files in a folder that is left out whole (<code>.git</code>,
+<code>node_modules</code> with an exclude pattern for it), and files that <code>.gitignore</code>
+or <code>.ignore</code> name. The walk never sees them.</p>
 <h2 id="the-background-scrub"><a class="header" href="#the-background-scrub">The background scrub</a></h2>
 <p>The server also checks itself continuously, a few files at a time
 (<code>[diagnostics] scrub</code>, on by default):</p>
@@ -285,8 +314,8 @@ the watcher lost. So does a file whose trigrams are missing. Drift is
 logged as a warning, counted, and queued for the watcher to index again.</li>
 <li>The invariants are checked every hour (<code>scrub_invariants_minutes</code>).</li>
 </ul>
-<p>The counts are in <code>fcs check --live</code>, on the diagnostics page (Index
-scrub) and in <code>/api/diagnostics</code> under <code>scrub</code>. Any non-zero drift is
+<p>The counts are in <code>fcs check --live</code>, on the Index page (Checked
+against disk) and in <code>/api/diagnostics</code> under <code>scrub</code>. Any non-zero drift is
 worth reporting: it means a change was lost and would have stayed lost.</p>
 <h2 id="where-the-checks-also-run"><a class="header" href="#where-the-checks-also-run">Where the checks also run</a></h2>
 <ul>

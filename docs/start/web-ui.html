@@ -36,7 +36,7 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "../searchindex-823579b1.js";
+            window.path_to_searchindex_js = "../searchindex-bd4e6b8a.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-f9920e67.js"></script>
@@ -197,6 +197,17 @@ pause). <code>Ctrl</code>/<code>Cmd</code>+<code>K</code> focuses the box from a
 Focusing the box lists recent searches (kept in this browser): one
 counts once you press Enter, pause for two seconds or move on to the
 results.</li>
+<li>While the box is empty the page offers up to four searches to try (in some
+files, in one language, a regex, a definition) and your last five. The
+examples are ones that find something in your index: the page tries them
+first, once per browser tab, and leaves out any that find nothing.</li>
+<li>As you type the start of a filter (<code>fi</code>, <code>la</code>, <code>ca</code>, <code>wo</code>, or <code>-f</code> and
+<code>-l</code> to leave files out), the box offers it with a line on what it does;
+after <code>lang:</code> it lists the languages. Pick one with ↓ and Enter, or a
+click. It is only an offer: Enter without ↓ searches for what you typed.
+<strong>REGEX</strong> has no filters, so nothing is offered there.</li>
+<li>The header says how many files are indexed, from which folders, and
+whether the index is up to date. Click it for the Index page.</li>
 <li><strong>REGEX</strong>, <strong>SYMBOLS</strong> and <strong>REFERENCES</strong> switch modes; <strong>FILTER</strong> opens
 page size, context lines and the path filters (<strong>SEARCH ONLY
 IN</strong> and <strong>SKIP PATHS</strong>: globs separated by <code>,</code> or <code>;</code>). While a path
@@ -323,7 +334,7 @@ the server has a <a href="../guides/configuration.html#open-files-in-an-editor-o
 </thead>
 <tbody>
 <tr><td>Anywhere</td><td><code>/</code> or Ctrl+K (⌘K)</td><td>Go to the search box</td></tr>
-<tr><td>Search box</td><td>↓</td><td>Into the results, once they are for what the box says</td></tr>
+<tr><td>Search box</td><td>↓</td><td>To the filters offered, if there are any; else into the results, once they are for what the box says</td></tr>
 <tr><td>Search box</td><td>↑</td><td>Recent searches containing what you typed</td></tr>
 <tr><td>Search box</td><td>Esc</td><td>Close the recent searches; again to leave the box</td></tr>
 <tr><td>Results</td><td><code>j</code> <code>k</code> or ↓ ↑</td><td>Next or previous hit</td></tr>
@@ -360,6 +371,10 @@ files among them.</li>
 <li><strong>Module map</strong>: folders laid out so each only imports folders to its
 left; red marks import cycles.</li>
 </ul>
+<p>Above the source are the files that import it and the files it imports, ten
+of each, most connected first. <strong>Show all 61</strong> lists the rest in place, in
+a box that scrolls. The server lists at most 500 for one side; over that
+the link says “Show 500 of 799” and the list ends with “+299 more”.</p>
 <p>Click a box to read the file (import lines are marked beside its
 scrollbar) and a line to open the import statement it stands for; double-click (or Enter) to centre the graph on it. Import lines
 in the source are highlighted and link to their target; imports of
@@ -369,7 +384,7 @@ files</strong> runs a keyword search limited to the files on screen.</p>
 module) are hidden by default since they are structure rather than
 dependencies; <strong>Show mod declarations</strong> brings them back. Imports are
 resolved for Rust, Python and JavaScript/TypeScript.</p>
-<p>The chips above the source list its importers and imports. Files of the
+<p>Files of the
 same name show as much of their folder as it takes to tell them apart, such
 as <code>cache/tests.py</code>; hover one for the full path.</p>
 <p>For JavaScript/TypeScript, tsconfig <code>paths</code> and <code>baseUrl</code>, workspace
@@ -390,11 +405,17 @@ header, which previews on hover the same way. The choice is kept in your browser
 <a href="../guides/configuration.html">Configuration</a>).</p>
 <h2 id="other-pages"><a class="header" href="#other-pages">Other pages</a></h2>
 <ul>
-<li><strong>Index</strong> (<code>/diagnostics.html</code>): file counts, extension breakdown, the
-configuration in effect, and self-tests that search for sampled files.
-Its <strong>Service</strong> card says whether the web UI and gRPC started, where the
-index is saved (or that it is memory only or read-only), and any startup
-or storage problems. When there are some, the search page shows “Server
+<li><strong>Index</strong> (<code>/diagnostics.html</code>): what is indexed and how current it is,
+then every file extension, folder and exclude pattern. <strong>Files not
+indexed</strong> counts on request the files that were left out and says why
+(binary, too large, not UTF-8, excluded, another extension), with
+examples; see
+<a href="../guides/checking-the-index.html#files-that-are-not-indexed">Checking a live index</a>.
+Below are the <strong>Service</strong> card (whether the web UI and gRPC started, and
+where the index is saved, or that it is memory only or read-only), the
+background check against the disk, and self-tests that search for sampled
+files. Startup and storage problems are listed at the top of the page.
+When there are some, the search page shows “Server
 started with N problems” with a link to it.</li>
 <li><strong>Docs</strong> (<code>/docs.html</code>): a one-page cheat sheet (query operators, regex,
 keys, <code>fcs</code> and MCP, the main API calls) with links into this book.</li>

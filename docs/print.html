@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "searchindex-823579b1.js";
+            window.path_to_searchindex_js = "searchindex-bd4e6b8a.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-f9920e67.js"></script>
@@ -656,6 +656,17 @@ pause). <code>Ctrl</code>/<code>Cmd</code>+<code>K</code> focuses the box from a
 Focusing the box lists recent searches (kept in this browser): one
 counts once you press Enter, pause for two seconds or move on to the
 results.</li>
+<li>While the box is empty the page offers up to four searches to try (in some
+files, in one language, a regex, a definition) and your last five. The
+examples are ones that find something in your index: the page tries them
+first, once per browser tab, and leaves out any that find nothing.</li>
+<li>As you type the start of a filter (<code>fi</code>, <code>la</code>, <code>ca</code>, <code>wo</code>, or <code>-f</code> and
+<code>-l</code> to leave files out), the box offers it with a line on what it does;
+after <code>lang:</code> it lists the languages. Pick one with ↓ and Enter, or a
+click. It is only an offer: Enter without ↓ searches for what you typed.
+<strong>REGEX</strong> has no filters, so nothing is offered there.</li>
+<li>The header says how many files are indexed, from which folders, and
+whether the index is up to date. Click it for the Index page.</li>
 <li><strong>REGEX</strong>, <strong>SYMBOLS</strong> and <strong>REFERENCES</strong> switch modes; <strong>FILTER</strong> opens
 page size, context lines and the path filters (<strong>SEARCH ONLY
 IN</strong> and <strong>SKIP PATHS</strong>: globs separated by <code>,</code> or <code>;</code>). While a path
@@ -782,7 +793,7 @@ the server has a <a href="#open-files-in-an-editor-or-code-host"><code>source_li
 </thead>
 <tbody>
 <tr><td>Anywhere</td><td><code>/</code> or Ctrl+K (⌘K)</td><td>Go to the search box</td></tr>
-<tr><td>Search box</td><td>↓</td><td>Into the results, once they are for what the box says</td></tr>
+<tr><td>Search box</td><td>↓</td><td>To the filters offered, if there are any; else into the results, once they are for what the box says</td></tr>
 <tr><td>Search box</td><td>↑</td><td>Recent searches containing what you typed</td></tr>
 <tr><td>Search box</td><td>Esc</td><td>Close the recent searches; again to leave the box</td></tr>
 <tr><td>Results</td><td><code>j</code> <code>k</code> or ↓ ↑</td><td>Next or previous hit</td></tr>
@@ -819,6 +830,10 @@ files among them.</li>
 <li><strong>Module map</strong>: folders laid out so each only imports folders to its
 left; red marks import cycles.</li>
 </ul>
+<p>Above the source are the files that import it and the files it imports, ten
+of each, most connected first. <strong>Show all 61</strong> lists the rest in place, in
+a box that scrolls. The server lists at most 500 for one side; over that
+the link says “Show 500 of 799” and the list ends with “+299 more”.</p>
 <p>Click a box to read the file (import lines are marked beside its
 scrollbar) and a line to open the import statement it stands for; double-click (or Enter) to centre the graph on it. Import lines
 in the source are highlighted and link to their target; imports of
@@ -828,7 +843,7 @@ files</strong> runs a keyword search limited to the files on screen.</p>
 module) are hidden by default since they are structure rather than
 dependencies; <strong>Show mod declarations</strong> brings them back. Imports are
 resolved for Rust, Python and JavaScript/TypeScript.</p>
-<p>The chips above the source list its importers and imports. Files of the
+<p>Files of the
 same name show as much of their folder as it takes to tell them apart, such
 as <code>cache/tests.py</code>; hover one for the full path.</p>
 <p>For JavaScript/TypeScript, tsconfig <code>paths</code> and <code>baseUrl</code>, workspace
@@ -849,11 +864,17 @@ header, which previews on hover the same way. The choice is kept in your browser
 <a href="#configuration-cookbook">Configuration</a>).</p>
 <h2 id="other-pages"><a class="header" href="#other-pages">Other pages</a></h2>
 <ul>
-<li><strong>Index</strong> (<code>/diagnostics.html</code>): file counts, extension breakdown, the
-configuration in effect, and self-tests that search for sampled files.
-Its <strong>Service</strong> card says whether the web UI and gRPC started, where the
-index is saved (or that it is memory only or read-only), and any startup
-or storage problems. When there are some, the search page shows “Server
+<li><strong>Index</strong> (<code>/diagnostics.html</code>): what is indexed and how current it is,
+then every file extension, folder and exclude pattern. <strong>Files not
+indexed</strong> counts on request the files that were left out and says why
+(binary, too large, not UTF-8, excluded, another extension), with
+examples; see
+<a href="#files-that-are-not-indexed">Checking a live index</a>.
+Below are the <strong>Service</strong> card (whether the web UI and gRPC started, and
+where the index is saved, or that it is memory only or read-only), the
+background check against the disk, and self-tests that search for sampled
+files. Startup and storage problems are listed at the top of the page.
+When there are some, the search page shows “Server
 started with N problems” with a link to it.</li>
 <li><strong>Docs</strong> (<code>/docs.html</code>): a one-page cheat sheet (query operators, regex,
 keys, <code>fcs</code> and MCP, the main API calls) with links into this book.</li>
@@ -1297,7 +1318,7 @@ serialized, so a crash mid-save leaves the previous file intact.</p>
 <tr><td><code>gRPC API NOT started</code> / <code>Web UI ... NOT started</code> at startup</td><td>Port already in use by another instance (perhaps started by hand)</td><td>The server keeps running on the other API; <code>ss -ltnp | grep :PORT</code> finds the holder. Stop it, change <code>address</code> / <code>web_address</code>, or set <code>enable_grpc = false</code></td></tr>
 <tr><td>Nothing indexed, <code>paths_count=0</code></td><td>No config file found: without <code>--config</code> only <code>$FCS_CONFIG</code>, <code>./fast_code_search.toml</code> and <code>~/.config/fast_code_search/config.toml</code> are read</td><td>Pass <code>--config FILE</code>; the <code>Configuration source</code> log line says which file was used. Add <code>--verbose</code> (or <code>RUST_LOG=debug</code>) to see each path and ignore file</td></tr>
 <tr><td><code>Index NOT writable: another fast_code_search server is already using this index</code></td><td>Two servers share one <code>index_path</code> (often an old one still running)</td><td>The log names the other PID and ports. Stop it, or give each config its own <code>index_path</code>; until then this server loads the index read-only</td></tr>
-<tr><td>“Server started with N problems” on the search page</td><td>A port was busy, the index belongs to another server, or storage is low</td><td>Open the Index page: its Service card lists each problem (<code>/api/diagnostics</code> has the same list)</td></tr>
+<tr><td>“Server started with N problems” on the search page</td><td>A port was busy, the index belongs to another server, or storage is low</td><td>Open the Index page: it lists each problem at the top (<code>/api/diagnostics</code> has the same list)</td></tr>
 <tr><td><code>No space left on device</code> when saving, while <code>df -h</code> shows free space</td><td>The filesystem ran out of inodes</td><td>The log says whether bytes or inodes ran out; <code>df -i</code> confirms. Free inodes (often many small files) or move <code>index_path</code> elsewhere. The server also warns at startup when either is low</td></tr>
 <tr><td>Index rebuilt on every start</td><td><code>index_path</code> unset (startup warns) or unwritable</td><td>Set it to a writable location; the log names the path it tried</td></tr>
 <tr><td>Windows: <code>C:\Users\NAME~1\…</code> paths</td><td>Short-name spelling of a root</td><td>Harmless; roots are compared in canonical form</td></tr>
@@ -1553,6 +1574,35 @@ keep their speed while it runs: on tokio + Django under a search loop,
 search p95 was 4.8 ms during checks and 4.7 ms between them (it was
 224 ms during checks in 0.25.0 and earlier, when the check shared the search
 threads).</p>
+<h2 id="files-that-are-not-indexed"><a class="header" href="#files-that-are-not-indexed">Files that are not indexed</a></h2>
+<p>When a file you expect never shows up in results, it may have been left
+out. The check counts the files it came across that fcs does not index, and
+says why. They are not problems and do not change the exit status:</p>
+<pre><code class="language-text">left out: 1384 files (not counted as problems)
+  binary: 1384
+</code></pre>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Reason</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td><code>binary</code></td><td>A binary extension (<code>.png</code>, <code>.mo</code>), or content that is not text</td></tr>
+<tr><td><code>too_large</code></td><td>Over <code>max_file_size</code></td></tr>
+<tr><td><code>not_utf8</code></td><td>Not UTF-8, with <code>transcode_non_utf8</code> off</td></tr>
+<tr><td><code>excluded</code></td><td>Matches <code>exclude_patterns</code>, or named in <code>exclude_files</code></td></tr>
+<tr><td><code>other_extension</code></td><td>Not in <code>include_extensions</code>, when that is set</td></tr>
+<tr><td><code>gone</code></td><td>Deleted while the check ran</td></tr>
+</tbody>
+</table>
+</div>
+<p><code>--show-paths</code> adds example files, and <code>--json</code> (or <code>skipped</code> in
+<code>/api/check</code>) the number of files per extension. <strong>Count them</strong> under
+<strong>Files not indexed</strong> on the web UI’s Index page shows the same. It walks
+the indexed folders, so on a very large index it takes a while.</p>
+<p>Not in the count: files in a folder that is left out whole (<code>.git</code>,
+<code>node_modules</code> with an exclude pattern for it), and files that <code>.gitignore</code>
+or <code>.ignore</code> name. The walk never sees them.</p>
 <h2 id="the-background-scrub"><a class="header" href="#the-background-scrub">The background scrub</a></h2>
 <p>The server also checks itself continuously, a few files at a time
 (<code>[diagnostics] scrub</code>, on by default):</p>
@@ -1566,8 +1616,8 @@ the watcher lost. So does a file whose trigrams are missing. Drift is
 logged as a warning, counted, and queued for the watcher to index again.</li>
 <li>The invariants are checked every hour (<code>scrub_invariants_minutes</code>).</li>
 </ul>
-<p>The counts are in <code>fcs check --live</code>, on the diagnostics page (Index
-scrub) and in <code>/api/diagnostics</code> under <code>scrub</code>. Any non-zero drift is
+<p>The counts are in <code>fcs check --live</code>, on the Index page (Checked
+against disk) and in <code>/api/diagnostics</code> under <code>scrub</code>. Any non-zero drift is
 worth reporting: it means a change was lost and would have stayed lost.</p>
 <h2 id="where-the-checks-also-run"><a class="header" href="#where-the-checks-also-run">Where the checks also run</a></h2>
 <ul>
@@ -2150,12 +2200,12 @@ when the request timeout is hit.</p>
 <tr><td><code>POST /mcp</code></td><td>Model Context Protocol for coding agents. See <a href="#mcp-coding-agents">MCP</a></td></tr>
 <tr><td><code>GET /api/graph/…</code></td><td>The import graph: neighbourhoods, impact, import chains, the folder map. See <a href="#import-graph">Import graph</a></td></tr>
 <tr><td><code>GET /api/branches?q=…</code></td><td>Branch folders by name, with their file counts (<code>q</code>: a glob, or text a name contains; <code>offset</code>, <code>limit</code> up to 1,000). Empty without a <a href="https://github.com/jburrow/fast_code_search/blob/main/docs/book/src/guides/branches.md">branch layout</a></td></tr>
-<tr><td><code>GET /api/stats</code></td><td>Index statistics (files, trigrams, dependency edges, content bytes)</td></tr>
+<tr><td><code>GET /api/stats</code></td><td>Index statistics (files, trigrams, dependency edges, content bytes), <code>folders</code> (the names of the configured folders) and <code>index</code> (see <a href="#index-freshness">Index freshness</a>)</td></tr>
 <tr><td><code>GET /api/status</code></td><td>Indexing progress, and how current the index is (see <a href="#index-freshness">Index freshness</a>)</td></tr>
 <tr><td><code>GET /api/health</code></td><td>Liveness (<code>{"status":"healthy","version":…,"problems":N}</code>); <code>problems</code> counts startup and storage problems</td></tr>
 <tr><td><code>GET /api/ready</code></td><td>Readiness: 200 once there is an index to search, 503 otherwise</td></tr>
 <tr><td><code>GET /api/diagnostics</code></td><td>Index health, extension breakdown, self-tests, and <code>service</code>: web UI and gRPC status, where the index is saved, and the problems (a problem marks the status <code>degraded</code>)</td></tr>
-<tr><td><code>GET /api/check</code></td><td>Check the live index against itself and the disk: invariant violations, content and discovery differences, and the background scrub’s findings, as counts with example paths. Parameters <code>content</code> (files to read, default 2000), <code>all</code>, <code>discovery</code> (default true), <code>examples</code> (default 5). One at a time (429 while one runs). See the book’s “Checking a live index”</td></tr>
+<tr><td><code>GET /api/check</code></td><td>Check the live index against itself and the disk: invariant violations, content and discovery differences, and the background scrub’s findings, as counts with example paths; <code>skipped</code> counts the files left out of the index by reason (<code>binary</code>, <code>too_large</code>, <code>not_utf8</code>, <code>excluded</code>, <code>other_extension</code>) and extension. Parameters <code>content</code> (files to read, default 2000), <code>all</code>, <code>discovery</code> (default true), <code>examples</code> (default 5). One at a time (429 while one runs). See the book’s “Checking a live index”</td></tr>
 <tr><td><code>GET /metrics</code></td><td>Prometheus text format (request counters, latency histogram, index gauges)</td></tr>
 <tr><td><code>WS /ws/progress</code></td><td>Live indexing progress frames</td></tr>
 </tbody>
@@ -6694,9 +6744,10 @@ failed there. Locally, with a nightly compiler:</p>
 <p>The contract walk’s browser leg runs <code>scripts/e2e/web_walk.cjs</code> (and
 <code>viewer_history.cjs</code>: Back, Forward and Escape around the file viewer, and
 shared links; <code>keyboard.cjs</code>: every hit reached in order from the
-keyboard, and the viewer’s keys; and <code>file_list.cjs</code>: every file listed in
-rank order and its hits reached from there) with
-Playwright. Locally:</p>
+keyboard, and the viewer’s keys; <code>file_list.cjs</code>: every file listed in
+rank order and its hits reached from there; and <code>start_page.cjs</code>: the start
+page’s examples, filters offered while typing, the Graph page’s file chips
+and the Index page) with Playwright. Locally:</p>
 <pre><code class="language-text">npm install --no-save --prefix /tmp/pw playwright@1.65.1
 /tmp/pw/node_modules/.bin/playwright install chromium
 NODE_PATH=/tmp/pw/node_modules FCS_REQUIRE_BROWSER=1 cargo test --release --test contract_walk
@@ -8206,29 +8257,71 @@ and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semant
 <h2 id="unreleased"><a class="header" href="#unreleased"><a href="https://github.com/jburrow/fast_code_search/compare/v0.27.0...HEAD">Unreleased</a></a></h2>
 <h3 id="added"><a class="header" href="#added">Added</a></h3>
 <ul>
-<li><strong>The web UI’s results work from the keyboard, hit by hit.</strong> After a
+<li>
+<p><strong>The web UI’s results work from the keyboard, hit by hit.</strong> After a
 search, ↓ goes from the box into the results. <code>j</code>/<code>k</code> now stop at every
 hit (they used to move a whole file at a time, and Enter always opened the
 file’s first hit); <code>J</code>/<code>K</code> move by file. <code>c</code> copies <code>path:line</code>, Escape
 leaves the search box, and <code>?</code> lists the shortcuts. In the search box ↑
-now opens recent searches when results are showing.</li>
-<li><strong>The file viewer steps through its matches</strong>: “↑ 3 of 81 ↓”, or <code>n</code> and
+now opens recent searches when results are showing.</p>
+</li>
+<li>
+<p><strong>The file viewer steps through its matches</strong>: “↑ 3 of 81 ↓”, or <code>n</code> and
 <code>p</code>. It also has an outline of the file’s definitions (<code>o</code>) and a <strong>Copy
-path:line</strong> button.</li>
-<li><strong>Every file with hits is listed beside the web UI’s results</strong>, in the
+path:line</strong> button.</p>
+</li>
+<li>
+<p><strong>Every file with hits is listed beside the web UI’s results</strong>, in the
 same rank order, with its number of hits, so one file filling the first
 page no longer hides what else there is. Click one, or press <code>f</code> and use
 the arrow keys, to go straight to its hits, even when <strong>Load more</strong> has
 not reached them. The results and their order are unchanged. <strong>Hide
 files</strong> removes the column. Path matches moved from above the results to
 the top of it. Scripts can ask for the same list with <code>hit_files=N</code> on
-<code>/api/search</code>.</li>
-<li><strong>Open a file in your editor or on your code host</strong> from the viewer, with
+<code>/api/search</code>.</p>
+</li>
+<li>
+<p><strong>Open a file in your editor or on your code host</strong> from the viewer, with
 the new <code>[server] source_link</code>, such as
-<code>vscode://file/home/me/code/{path}:{line}</code>. Without it nothing changes.</li>
+<code>vscode://file/home/me/code/{path}:{line}</code>. Without it nothing changes.</p>
+</li>
+<li>
+<p><strong>The web UI’s start page has something to click</strong>: up to four example
+searches that find something in your index, and your last five searches.</p>
+</li>
+<li>
+<p><strong>Filters are offered as you type.</strong> <code>fi</code> offers <code>file:</code>, <code>la</code> offers
+<code>lang:</code>, and <code>lang:</code> lists the languages; also <code>case:yes</code>, <code>word:yes</code> and
+the <code>-file:</code> and <code>-lang:</code> forms. Pick one with ↓ and Enter or a click.
+When a filter is offered, ↓ goes to it before the results.</p>
+</li>
+<li>
+<p><strong>See which files are not indexed, and why.</strong> The Index page counts them
+on request (binary, too large, not UTF-8, excluded, another extension)
+with examples. <code>fcs check --live</code> prints the same counts, and <code>/api/check</code>
+has them as <code>skipped</code>. Files in folders left out whole, and files named by
+<code>.gitignore</code>, are not counted.</p>
+</li>
+<li>
+<p><code>/api/stats</code> has <code>folders</code> and <code>index</code> (how current the index is), and
+<code>/api/diagnostics</code> lists every file extension instead of the top 20.</p>
+</li>
 </ul>
 <h3 id="changed"><a class="header" href="#changed">Changed</a></h3>
 <ul>
+<li><strong>The web UI’s header says what is indexed and whether it is up to date</strong>
+(“6,624 files in tokio, django”, “Up to date”) instead of counts of
+trigrams and dependencies, which are on the Index page.</li>
+<li><strong>The Index page starts with what is indexed, how current it is and any
+problems.</strong> Service, the background check and the self-tests follow. The
+lists of extensions and exclude patterns are complete (they stopped at 10
+and 5 without saying so), and a list that scrolls says so.</li>
+<li><strong>The Graph page keeps the source in view</strong>: it lists ten importers and
+ten imports above it, with <strong>Show all</strong>, where a busy file filled the
+screen with 60.</li>
+<li><strong>On phones and tablets the search button is inside the search box</strong>, not
+a row of its own. The mode buttons below it fill the width evenly, in two
+rows of three on a phone, where they used to wrap unevenly.</li>
 <li><strong>C# symbols and references come from a newer parser</strong> (tree-sitter-c-sharp
 0.25), which knows C# 15 syntax. Calls written <code>a?.B()</code> are now references,
 and <code>namespace X;</code> lines are symbols. Over 7,116 files of Newtonsoft.Json,
