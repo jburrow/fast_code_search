@@ -120,8 +120,8 @@ the worse run.
 The deep tree (`--shape deep`, job "Deep tree", a five-minute stream) on
 the same runners: nightly run 49449944616 (2026-12-15, commit 675770d) /
 run 49704243066 (2026-12-16, commit 262f928). These two runs are behind
-`benches/scoreboard/targets-deep.toml`, set the same way, except for two
-branch-switch targets (below).
+`benches/scoreboard/targets-deep.toml`, set the same way, except for the
+branch-switch targets below.
 
 | Scenario | p50 | p99 | Max | Symbol p99 | Ready | Fresh after | Max pending | Own memory |
 |---|---|---|---|---|---|---|---|---|
@@ -153,8 +153,9 @@ and in 0 of 6 after (and 0 of 16 on 2 cores, against 7 of 16 before).
 The next three nights had no rescan: runs 50956877796, 51231103279 and
 51494291447 (2026-12-22 to 24) were fresh after 46.7, 47.2 and 25.3 s with
 1,095, 1,066 and 1,097 MB. The branch switch's `fresh_secs` (62 s, was
-150) and `peak_anon_mb` (1,270 MB, was 1,670) come from those, so that a
-rescan fails them again; the other targets are unchanged.
+150) and `peak_anon_mb` (1,270 MB, was 1,670) come from those, and
+`rescans = 0` fails the night on any rescan, as a quick one can stay
+within both. The other targets are unchanged.
 
 The second of those nights failed on symbol p99 (815 ms after a restart,
 919 ms in the branch switch, #348). A server that had loaded a saved
@@ -162,8 +163,8 @@ index rebuilt its symbol name dictionary while holding every search
 back, about 0.75 s each time. With that fixed (#349), the third night
 measured 149 and 507 ms.
 
-Apart from that, the deep tree measures close to the flat one; nothing was turned away, refused or
-failed, nothing crashed and the check found nothing.
+Apart from that, the deep tree measures close to the flat one; nothing
+was turned away, refused or failed, nothing crashed and the check found nothing.
 
 On 2026-10-25 (commit d943516, a 4 vCPU, 16 GB VM) the same scenarios
 measured: cold build ready in 618 s, branch switch fresh in 169 s,

@@ -17,7 +17,7 @@
 # branch switch's fresh_secs and peak_anon_mb therefore come from the first
 # three nights with the watcher fix that ended those rescans (runs
 # 50956877796, 51231103279 and 51494291447, 2026-12-22 to 24: 46.7, 47.2
-# and 25.3 s; 1095, 1066 and 1097 MB), so a rescan now fails them. The
+# and 25.3 s; 1095, 1066 and 1097 MB), and rescans = 0 fails the night on any rescan. The
 # measurements are on the book's "Scale scoreboard" page; change a target
 # only with a new measurement there.
 
@@ -48,6 +48,7 @@ symbol_p99_ms = 480
 peak_anon_mb = 690
 
 [branch-switch]
+rescans = 0
 fresh_secs = 62
 p99_ms = 1820
 max_ms = 1980
