@@ -45,8 +45,19 @@ can load there with parts of its styling missing.
   end of a page says so: its badge reads "3 of 7 hits", and **Show 4 more
   hits in this file** under its code fetches the rest in place. "7+" means
   the file reached the per-file cap and may hold more.
-- Files whose *path* matches the query are listed in a **FILES** box above
-  the results, so typing or pasting `src/web/api.rs` (or just `api.rs`)
+- Every file with hits is listed beside the results, best first and in the
+  same order, each with its number of hits, so you can see what else there
+  is when one file fills the first page. The file you are reading is marked.
+  Click one to go to its hits. If **Load more** has not reached it yet, its
+  hits are fetched and shown below **Load more**, with a note saying how
+  many files rank in between; loading more moves it into its place. The
+  first 200 files are listed and a button at the end shows the rest. The
+  heading says "113+ files" when the search stopped at a limit, and a note
+  under the list says which. **Hide files** above the results removes the
+  column (kept in this browser). On a narrow screen the list is folded
+  above the results.
+- Files whose *path* matches the query are listed above the files with
+  hits, so typing or pasting `src/web/api.rs` (or just `api.rs`)
   finds the file even when no line mentions it. File names rank first;
   click a path to open the file. Five show at first, **Show more** lists
   up to fifty. Text and regex searches only. The count above the results
@@ -136,6 +147,8 @@ The buttons above the file act on the selected line (the marked one):
 | Results | `j` `k` or ↓ ↑ | Next or previous hit |
 | Results | `J` `K` | First hit of the next or previous file |
 | Results | Enter | Open the file at the hit |
+| Results | `f` | To the list of files, at the one you are in |
+| List of files | `j` `k` or ↓ ↑, Enter, Esc | Move, go to the file's hits, back to the results |
 | Results, viewer | `c` | Copy `path:line` |
 | Results, viewer | `e` | Open in the editor or code host, if set up |
 | Viewer | `n` `p` | Next or previous match |

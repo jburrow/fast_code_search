@@ -146,6 +146,11 @@ pub struct SearchQuery {
     /// (`offset=0`) of a text or regex search.
     #[serde(default)]
     files: usize,
+    /// Also list this many of the files holding hits, in the order their
+    /// hits rank and whatever page those are on, in `hit_files` (0 = none,
+    /// the default). `total_hit_files` counts them all.
+    #[serde(default)]
+    hit_files: usize,
     /// Candidate files fast ranking may open (default: the server's
     /// `fast_rank_files`, 2000; capped by `max_fast_rank_files`).
     #[serde(default)]
@@ -257,6 +262,19 @@ pub struct FileMatchJson {
     pub match_ranges: Vec<[usize; 2]>,
 }
 
+/// A file holding hits (the `hit_files` parameter of `/api/search`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HitFileJson {
+    /// The path as results show it.
+    pub file_path: String,
+    /// Hits the search found in it, as a result's `file_hits`.
+    pub hits: u32,
+    /// The file may hold more (a result's `file_hits_capped`). Absent when
+    /// false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub capped: bool,
+}
+
 /// Search response
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchResponse {
@@ -268,6 +286,15 @@ pub struct SearchResponse {
     /// How many files' paths matched in all (only when `files` was asked for).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_files: Option<usize>,
+    /// The files holding hits, in the order their hits rank (only when asked
+    /// for with `hit_files`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hit_files: Vec<HitFileJson>,
+    /// How many files hold hits in all (only when `hit_files` was asked
+    /// for); at least this many when `limits_hit` names more than the
+    /// per-file cap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_hit_files: Option<usize>,
     /// How current the index is, so clients can warn that recent writes
     /// may be missing when no file watcher is running.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -573,6 +600,8 @@ pub async fn search_handler(
             results: vec![],
             files: vec![],
             total_files: None,
+            hit_files: vec![],
+            total_hit_files: None,
             index: None,
             query: String::new(),
             total_results: 0,
@@ -610,6 +639,7 @@ pub async fn search_handler(
             .then(|| std::time::Duration::from_millis(params.timeout_ms)),
         max_files: params.max_files,
         path_matches: params.files.min(state.search_settings.max_path_matches),
+        hit_files: params.hit_files,
         deps: split_graph_param(&params.deps),
         rdeps: split_graph_param(&params.rdeps),
         branch: split_graph_param(&params.branch),
@@ -671,9 +701,24 @@ pub async fn search_handler(
             .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
         probe.searched(&outcome.info, outcome.matches.len());
         let has_more = outcome.has_more(offset);
-        let ranking_info = outcome.info;
+        let mut ranking_info = outcome.info;
         let (files, total_files) = match outcome.paths {
             Some(found) => (file_matches_to_json(found.matches), Some(found.total)),
+            None => (Vec::new(), None),
+        };
+        let (hit_files, total_hit_files) = match ranking_info.hit_files.take() {
+            Some(found) => (
+                found
+                    .files
+                    .into_iter()
+                    .map(|f| HitFileJson {
+                        file_path: f.file_path,
+                        hits: f.hits,
+                        capped: f.capped,
+                    })
+                    .collect(),
+                Some(found.total),
+            ),
             None => (Vec::new(), None),
         };
         // Context lines: each file is read and split ONCE per request (the
@@ -692,6 +737,8 @@ pub async fn search_handler(
             results,
             files,
             total_files,
+            hit_files,
+            total_hit_files,
             index: Some(engine.freshness()),
             query,
             total_results,

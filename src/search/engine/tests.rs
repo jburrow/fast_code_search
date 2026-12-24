@@ -6234,3 +6234,83 @@ fn capped_searches_keep_the_best_hits_of_the_full_ranking() {
         }
     }
 }
+
+/// `hit_files` lists every file with hits, in the order a walk through all
+/// the pages meets them and with the counts it would add up to, whatever
+/// page was asked for; without it nothing is listed.
+#[test]
+fn hit_files_lists_the_files_every_page_walks_through() {
+    use crate::search::{SearchMode, SearchRequest};
+    let dir = TempDir::new().unwrap();
+    let mut engine = SearchEngine::new();
+    for i in 0..30usize {
+        let p = dir.path().join(format!("m{i:02}.py"));
+        let mut body = "x = needle_thing\n".repeat(i % 7);
+        if i % 5 == 0 {
+            body.push_str("def needle_thing():\n    pass\n");
+        }
+        fs::write(&p, body).unwrap();
+        engine.index_file(&p).unwrap();
+    }
+    engine.resolve_imports();
+    engine.finalize();
+
+    for mode in [
+        SearchMode::Text,
+        SearchMode::Regex,
+        SearchMode::Symbols,
+        SearchMode::References,
+    ] {
+        let req = |hit_files, offset| SearchRequest {
+            query: "needle_thing".to_string(),
+            mode,
+            hit_files,
+            offset,
+            max_results: 4,
+            ..Default::default()
+        };
+        let run = |r: SearchRequest| {
+            let limits = r.limits(&Default::default(), None).unwrap();
+            engine.run(&r, limits).unwrap()
+        };
+        let mut walked: Vec<(String, u32)> = Vec::new();
+        let mut offset = 0;
+        loop {
+            let page = run(req(0, offset));
+            assert!(page.info.hit_files.is_none(), "{mode:?}: not asked for");
+            if page.matches.is_empty() {
+                break;
+            }
+            offset += page.matches.len();
+            for m in page.matches {
+                match walked.last_mut() {
+                    Some((path, n)) if *path == m.file_path => *n += 1,
+                    _ => walked.push((m.file_path, 1)),
+                }
+            }
+        }
+        assert!(walked.len() > 4, "{mode:?}: {walked:?}");
+        for offset in [0, 8, 10_000] {
+            let all = run(req(1000, offset)).info.hit_files.unwrap();
+            let listed: Vec<_> = all
+                .files
+                .into_iter()
+                .map(|f| (f.file_path, f.hits))
+                .collect();
+            assert_eq!(listed, walked, "{mode:?} from {offset}");
+            assert_eq!(all.total, walked.len());
+        }
+        let some = run(req(3, 0)).info.hit_files.unwrap();
+        assert_eq!(some.files.len(), 3);
+        assert_eq!(some.total, walked.len(), "the count is of every file");
+        assert_eq!(some.files[2].file_path, walked[2].0);
+    }
+
+    let none = SearchRequest {
+        query: "nothing_has_this".to_string(),
+        hit_files: 10,
+        ..Default::default()
+    };
+    let none = engine.run(&none, SearchLimits::new(5)).unwrap();
+    assert_eq!(none.info.hit_files, Some(HitFiles::default()));
+}

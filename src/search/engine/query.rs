@@ -1018,12 +1018,11 @@ impl SearchEngine {
                 idx = end;
                 if idx < upper_ranked.len() {
                     let next_upper = upper_ranked[idx].0;
-                    let certified: usize = best_scores
+                    let (certified_files, certified) = best_scores
                         .iter()
                         .filter(|&&(best, _)| best > next_upper)
-                        .map(|&(_, cnt)| cnt)
-                        .sum();
-                    if certified >= need {
+                        .fold((0, 0), |(files, hits), &(_, cnt)| (files + 1, hits + cnt));
+                    if certified >= need && certified_files >= limits.hit_files {
                         break;
                     }
                 }
@@ -1032,7 +1031,7 @@ impl SearchEngine {
             if budget_cut {
                 hit_limits.insert(SearchLimit::MatchBudget);
             }
-            let matches = self.sort_and_page(file_groups, &limits);
+            let (matches, hit_files) = self.sort_and_page(file_groups, &limits);
             return Ok((
                 matches,
                 SearchRankingInfo {
@@ -1042,6 +1041,7 @@ impl SearchEngine {
                     truncated_by_budget: file_capped || budget_cut,
                     total_matches: None,
                     limits_hit: hit_limits.into_iter().collect(),
+                    hit_files,
                 },
             ));
         }
@@ -1340,7 +1340,7 @@ impl SearchEngine {
                 }
             }
         }
-        let matches = self.sort_and_page(file_groups, &limits);
+        let (matches, hit_files) = self.sort_and_page(file_groups, &limits);
 
         if budget_cut {
             hit.insert(SearchLimit::MatchBudget);
@@ -1357,6 +1357,7 @@ impl SearchEngine {
                 truncated_by_budget: truncated,
                 total_matches: if truncated { None } else { Some(found) },
                 limits_hit: hit.into_iter().collect(),
+                hit_files,
             },
         )
     }
@@ -1382,12 +1383,13 @@ impl SearchEngine {
     ///
     /// Every hit on the page carries how many hits its file has in the whole
     /// result (`file_hits`), so a file cut at a page boundary does not read
-    /// as a file with only the hits shown.
+    /// as a file with only the hits shown. The second value lists the first
+    /// `limits.hit_files` files in the same order, when asked for.
     pub(super) fn sort_and_page(
         &self,
         file_groups: Vec<(u32, DocHits, bool)>,
         limits: &SearchLimits,
-    ) -> Vec<SearchMatch> {
+    ) -> (Vec<SearchMatch>, Option<HitFiles>) {
         // Each file's place is where its best hit ranks; its other hits
         // follow it, still in score order. Only the files that reach the
         // returned page have their hits sorted and `SearchMatch` materialized.
@@ -1412,8 +1414,9 @@ impl SearchEngine {
 
         let start = limits.offset;
         let end = start.saturating_add(limits.max_results);
+        let total_files = ranked.len();
         if end == 0 || ranked.is_empty() {
-            return Vec::new();
+            return (Vec::new(), (limits.hit_files > 0).then(HitFiles::default));
         }
 
         // Ties break on the display path, then line, then file id. Display
@@ -1432,12 +1435,26 @@ impl SearchEngine {
 
         // Every entry in `ranked` has >= 1 hit, so at most the top `end` files
         // can ever contribute a hit to `0..end`. Partition in O(N) and sort
-        // only those top `end` files instead of sorting thousands of files.
-        if ranked.len() > end {
-            ranked.select_nth_unstable_by(end - 1, cmp);
-            ranked.truncate(end);
+        // only those top `end` files instead of sorting thousands of files
+        // (or as many as the file list wants, if that is more).
+        let keep = end.max(limits.hit_files);
+        if ranked.len() > keep {
+            ranked.select_nth_unstable_by(keep - 1, cmp);
+            ranked.truncate(keep);
         }
         ranked.sort_unstable_by(cmp);
+        let hit_files = (limits.hit_files > 0).then(|| HitFiles {
+            files: ranked
+                .iter()
+                .take(limits.hit_files)
+                .map(|(_, _, file_id, doc, capped)| HitFile {
+                    file_path: self.display_path_cow(*file_id).into_owned(),
+                    hits: doc.len() as u32,
+                    capped: *capped,
+                })
+                .collect(),
+            total: total_files,
+        });
 
         let mut page: Vec<SearchMatch> = Vec::with_capacity(limits.max_results.min(64));
         let mut pos = 0usize;
@@ -1469,7 +1486,7 @@ impl SearchEngine {
                 pos += 1;
             }
         }
-        page
+        (page, hit_files)
     }
 
     /// Search for a query using parallel processing (uses Auto ranking mode).

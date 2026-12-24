@@ -392,6 +392,59 @@
         .result-code + .result-code { border-top: 1px dashed var(--border-faint); }
         .hit-line { display: flex; align-items: baseline; border-left: 3px solid transparent; }
         .hit-line.hit-match { background: var(--hl-line-bg); border-left-color: var(--hl-left-border); }
+        /* The file column: one list of paths that match, one of files with
+           hits. From 1024px it stands beside the results and stays put while
+           they scroll; below that it comes first, the hits list folded. */
+        .files-column { display: flex; flex-direction: column; gap: 1rem; min-width: 0; }
+        .files-column:not(:has(> .file-list:not([hidden], [style*="none"]))), .files-hidden .files-column { display: none; }
+        .file-list { background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius); box-shadow: var(--shadow-sm); font-size: 0.75rem; overflow: hidden; }
+        .list-head { padding: 0.5rem 0.75rem; background: var(--surface-head); border-bottom: 1px solid var(--line-strong); font-family: var(--font-label); font-weight: 700; color: var(--text); }
+        .list-fold { display: none; }
+        .list-rows { list-style: none; margin: 0; padding: 0; overflow-y: auto; overscroll-behavior: contain; }
+        .list-rows li { display: flex; align-items: center; }
+        .list-rows li[hidden] { display: none; }
+        .list-row { display: flex; align-items: baseline; gap: 0.5rem; flex: 1; min-width: 0; padding: 0.3rem 0.75rem 0.3rem calc(0.75rem - 3px); background: none; border: 0; border-left: 3px solid transparent; text-align: left; font-family: var(--font-mono); color: var(--text-3); cursor: pointer; }
+        .list-name { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; color: var(--text); }
+        .list-dir { flex: 1 1 0; min-width: 2.5rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+        .list-count { flex-shrink: 0; font-variant-numeric: tabular-nums; color: var(--text-2); }
+        .list-row:hover { background: var(--hover); }
+        .list-row:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: -2px; }
+        .hit-file[aria-current] { background: var(--accent-wash); border-left-color: var(--accent-ink); }
+        .hit-file[aria-busy] { cursor: progress; opacity: 0.6; }
+        .list-actions { display: flex; align-items: center; padding-right: 0.5rem; }
+        .list-actions a, .list-actions button { display: flex; padding: 0.25rem; border: 0; background: none; color: var(--text-3); cursor: pointer; }
+        .list-actions a:hover, .list-actions button:hover { color: var(--accent-ink); }
+        /* With a mouse they appear over the row's end, leaving it to the path. */
+        @media (hover: hover) {
+            .list-rows li { position: relative; }
+            .list-actions { position: absolute; right: 0; top: 0; bottom: 0; padding-left: 0.5rem; background: var(--surface); opacity: 0; }
+            li:hover > .list-actions, li:focus-within > .list-actions { opacity: 1; }
+        }
+        .list-more { display: block; width: 100%; padding: 0.4rem 0.75rem; border: 0; border-top: 1px solid var(--border-soft); background: none; text-align: left; font-family: var(--font-label); text-decoration: underline; color: var(--accent-ink); cursor: pointer; }
+        .list-more:hover { background: var(--hover); }
+        .list-note { padding: 0.4rem 0.75rem; border-top: 1px solid var(--border-soft); font-family: var(--font-label); color: var(--text-2); }
+        .picked-note { padding: 0.5rem 0.75rem; border-left: 3px solid var(--accent-ink); font-family: var(--font-label); font-size: 0.8rem; color: var(--text-2); }
+        @media (min-width: 1024px) {
+            .results-layout { display: flex; align-items: flex-start; gap: 1.25rem; }
+            .results-layout > #results { flex: 1; min-width: 0; }
+            .files-column { flex: 0 0 18.5rem; position: sticky; top: 4.75rem; max-height: calc(100vh - 6rem); }
+            .file-list { display: flex; flex-direction: column; min-height: 0; }
+            .file-list[hidden] { display: none; }
+            .file-matches { flex-shrink: 0; max-height: 40vh; }
+        }
+        @media (max-width: 1023px) {
+            .files-column { margin-bottom: 1rem; }
+            #hit-files .list-head { padding: 0; }
+            #hit-files .list-head span { display: none; }
+            .list-fold { display: block; width: 100%; padding: 0.5rem 0.75rem; border: 0; background: none; text-align: left; font: inherit; color: inherit; cursor: pointer; }
+            .list-fold::before { content: '▸ '; }
+            .list-fold[aria-expanded="true"]::before { content: '▾ '; }
+            #hit-files:not(.open) > :not(.list-head) { display: none; }
+            #hit-files .list-rows { max-height: 50vh; }
+        }
+        @media (pointer: coarse) { .list-row, .list-fold, .list-more { min-height: 2.75rem; align-items: center; }
+            .list-actions a, .list-actions button { padding: 0.875rem 0.5rem; }
+        }
         /* The hit j/k is on; the margins keep it clear of the page header and tab bar */
         .hit-line.hit-selected { box-shadow: inset 0 0 0 2px var(--accent-ink); }
         .group-more-btn.hit-selected { outline: 2px solid var(--accent-ink); outline-offset: 2px; }
@@ -721,6 +774,7 @@
                     <span id="results-count" class="font-label label-case text-xs font-bold bg-black text-on-ink px-2 py-0.5"></span>
                     <span id="search-meta" class="font-label text-xs text-outline"></span>
                     <button type="button" id="ranking-help-btn" class="ranking-help-link font-label text-xs text-outline" aria-expanded="false" aria-controls="ranking-help" title="How results are ordered">Best matches first</button>
+                    <button type="button" id="files-toggle" class="ranking-help-link font-label text-xs text-outline" aria-expanded="true" title="Show or hide the list of files (f goes to it)">Hide files</button>
                     <button type="button" id="shortcuts-btn" class="ranking-help-link font-label text-xs text-outline" title="Keyboard shortcuts (?)">Shortcuts</button>
                     <button type="button" id="more-files-btn" class="font-label label-case text-xs font-bold underline hover:text-black" style="display: none;"></button>
                     <span id="index-freshness" class="font-label text-xs text-outline" style="display: none;"></span>
@@ -814,8 +868,12 @@
             </details>
         </section>
 
-        <!-- Files whose path matches the query (above the content results) -->
-        <section id="file-matches" class="file-matches" aria-label="Files whose path matches" style="display: none;"></section>
+        <div class="results-layout">
+        <!-- Beside the results: files whose path matches, then every file with hits -->
+        <div class="files-column">
+            <section id="file-matches" class="file-list file-matches" aria-label="Files whose path matches" style="display: none;"></section>
+            <nav id="hit-files" class="file-list" aria-label="Files with hits, best first" hidden></nav>
+        </div>
 
         <!-- Results -->
         <section id="results" class="space-y-4">
@@ -823,6 +881,7 @@
                 <p>Enter a search query to find code</p>
             </div>
         </section>
+        </div>
 
     </main>
 
