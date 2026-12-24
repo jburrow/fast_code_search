@@ -120,7 +120,8 @@ the worse run.
 The deep tree (`--shape deep`, job "Deep tree", a five-minute stream) on
 the same runners: nightly run 49449944616 (2026-12-15, commit 675770d) /
 run 49704243066 (2026-12-16, commit 262f928). These two runs are behind
-`benches/scoreboard/targets-deep.toml`, set the same way.
+`benches/scoreboard/targets-deep.toml`, set the same way, except for two
+branch-switch targets (below).
 
 | Scenario | p50 | p99 | Max | Symbol p99 | Ready | Fresh after | Max pending | Own memory |
 |---|---|---|---|---|---|---|---|---|
@@ -147,8 +148,21 @@ the watcher ignored: a save cost four events instead
 of two, and each file the server opened to index cost one more. It now
 asks only for the events it uses. On a 4-core VM with 16 busy threads, a
 40,000-file rewrite of the deep tree lost events in 6 of 6 runs before
-and in 0 of 6 after (and 0 of 16 on 2 cores, against 7 of 16 before). Apart from that, the deep
-tree measures close to the flat one; nothing was turned away, refused or
+and in 0 of 6 after (and 0 of 16 on 2 cores, against 7 of 16 before).
+
+The next three nights had no rescan: runs 50956877796, 51231103279 and
+51494291447 (2026-12-22 to 24) were fresh after 46.7, 47.2 and 25.3 s with
+1,095, 1,066 and 1,097 MB. The branch switch's `fresh_secs` (62 s, was
+150) and `peak_anon_mb` (1,270 MB, was 1,670) come from those, so that a
+rescan fails them again; the other targets are unchanged.
+
+The second of those nights failed on symbol p99 (815 ms after a restart,
+919 ms in the branch switch, #348). A server that had loaded a saved
+index rebuilt its symbol name dictionary while holding every search
+back, about 0.75 s each time. With that fixed (#349), the third night
+measured 149 and 507 ms.
+
+Apart from that, the deep tree measures close to the flat one; nothing was turned away, refused or
 failed, nothing crashed and the check found nothing.
 
 On 2026-10-25 (commit d943516, a 4 vCPU, 16 GB VM) the same scenarios
