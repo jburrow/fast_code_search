@@ -37,7 +37,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "ayu";
-            window.path_to_searchindex_js = "searchindex-bd4e6b8a.js";
+            window.path_to_searchindex_js = "searchindex-da5bf408.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-f9920e67.js"></script>
@@ -287,7 +287,7 @@ and containers. Before a release is published, its musl archive is started
 on Ubuntu 20.04, Debian 11, AlmaLinux 8, Amazon Linux 2 and Alpine, indexes
 a public tree and must answer like <code>rg</code> (workflow “Release smoke”).</p>
 <p>The <code>gnu</code> archive links against the system glibc and needs one at least as
-new as the release runner’s. For v0.22.0 through v0.27.0 that is <strong>glibc 2.39</strong> (the
+new as the release runner’s. For v0.22.0 through v0.28.0 that is <strong>glibc 2.39</strong> (the
 binaries use <code>pidfd_spawnp</code> and <code>pidfd_getpid</code>, added in 2.39):</p>
 <div class="table-wrapper">
 <table>
@@ -316,12 +316,12 @@ identity.
 The checksum proves the file is intact; the signature proves it was built
 by this repository’s release workflow for this tag, and not merely
 uploaded by someone holding the account.</p>
-<pre><code class="language-bash">sha256sum -c fast_code_search-v0.27.0-x86_64-unknown-linux-musl.tar.gz.sha256
+<pre><code class="language-bash">sha256sum -c fast_code_search-v0.28.0-x86_64-unknown-linux-musl.tar.gz.sha256
 cosign verify-blob \
-  --bundle fast_code_search-v0.27.0-x86_64-unknown-linux-musl.tar.gz.sigstore.json \
+  --bundle fast_code_search-v0.28.0-x86_64-unknown-linux-musl.tar.gz.sigstore.json \
   --certificate-identity-regexp '^https://github.com/jburrow/fast_code_search/' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  fast_code_search-v0.27.0-x86_64-unknown-linux-musl.tar.gz
+  fast_code_search-v0.28.0-x86_64-unknown-linux-musl.tar.gz
 </code></pre>
 <p><a href="https://docs.sigstore.dev/cosign/installation/"><code>cosign</code></a> is a single
 binary; no key management is involved because the signing is keyless.</p>
@@ -340,7 +340,7 @@ its repository exists; until then use the archive, <code>cargo binstall</code> o
 container image.</p>
 <h2 id="container-image"><a class="header" href="#container-image">Container image</a></h2>
 <p>Every release from v0.13.0 is also published as
-<code>ghcr.io/jburrow/fast_code_search</code> (tags <code>latest</code>, <code>0.27</code>, <code>0.27.0</code>). The
+<code>ghcr.io/jburrow/fast_code_search</code> (tags <code>latest</code>, <code>0.28</code>, <code>0.28.0</code>). The
 image indexes whatever is mounted at <code>/src</code>, watches it for changes, and
 serves the web UI and REST API on port 8080 and gRPC on 50051 (add
 <code>--single-port</code> to the command, or <code>single_port = true</code> in its config, to
@@ -8254,58 +8254,53 @@ scenario, <code>tests/lifecycle_model.rs</code> and <code>tests/branch_oracle.rs
 <p>All notable changes to this project will be documented in this file.</p>
 <p>The format is based on <a href="https://keepachangelog.com/en/1.1.0/">Keep a Changelog</a>,
 and this project adheres to <a href="https://semver.org/spec/v2.0.0.html">Semantic Versioning</a>.</p>
-<h2 id="unreleased"><a class="header" href="#unreleased"><a href="https://github.com/jburrow/fast_code_search/compare/v0.27.0...HEAD">Unreleased</a></a></h2>
+<h2 id="unreleased"><a class="header" href="#unreleased"><a href="https://github.com/jburrow/fast_code_search/compare/v0.28.0...HEAD">Unreleased</a></a></h2>
+<h2 id="0280---2026-12-24"><a class="header" href="#0280---2026-12-24"><a href="https://github.com/jburrow/fast_code_search/compare/v0.27.0...v0.28.0">0.28.0</a> - 2026-12-24</a></h2>
+<p>A web UI that is quicker to find your way around, and an index that tells
+you what it left out. Results work from the keyboard hit by hit, every file
+with hits is listed beside them, and the file viewer steps through its
+matches. The Index page and <code>fcs check --live</code> now say which files are not
+indexed and why. A link to a search shows everyone the same results.</p>
+<p><strong>Upgrading:</strong> replace the binaries and restart. Indexes saved by 0.27.0 are
+still used, but the first start reads the symbols of every file again,
+because C# has a newer parser. That happens once, whatever languages you
+index, and makes that one start slower. No config change is needed. In the
+web UI <code>j</code>/<code>k</code> now move by hit; <code>J</code>/<code>K</code> move by file, as <code>j</code>/<code>k</code> used to.</p>
 <h3 id="added"><a class="header" href="#added">Added</a></h3>
 <ul>
-<li>
-<p><strong>The web UI’s results work from the keyboard, hit by hit.</strong> After a
+<li><strong>The web UI’s results work from the keyboard, hit by hit.</strong> After a
 search, ↓ goes from the box into the results. <code>j</code>/<code>k</code> now stop at every
 hit (they used to move a whole file at a time, and Enter always opened the
 file’s first hit); <code>J</code>/<code>K</code> move by file. <code>c</code> copies <code>path:line</code>, Escape
 leaves the search box, and <code>?</code> lists the shortcuts. In the search box ↑
-now opens recent searches when results are showing.</p>
-</li>
-<li>
-<p><strong>The file viewer steps through its matches</strong>: “↑ 3 of 81 ↓”, or <code>n</code> and
+now opens recent searches when results are showing.</li>
+<li><strong>The file viewer steps through its matches</strong>: “↑ 3 of 81 ↓”, or <code>n</code> and
 <code>p</code>. It also has an outline of the file’s definitions (<code>o</code>) and a <strong>Copy
-path:line</strong> button.</p>
-</li>
-<li>
-<p><strong>Every file with hits is listed beside the web UI’s results</strong>, in the
+path:line</strong> button.</li>
+<li><strong>Every file with hits is listed beside the web UI’s results</strong>, in the
 same rank order, with its number of hits, so one file filling the first
 page no longer hides what else there is. Click one, or press <code>f</code> and use
 the arrow keys, to go straight to its hits, even when <strong>Load more</strong> has
 not reached them. The results and their order are unchanged. <strong>Hide
 files</strong> removes the column. Path matches moved from above the results to
 the top of it. Scripts can ask for the same list with <code>hit_files=N</code> on
-<code>/api/search</code>.</p>
-</li>
-<li>
-<p><strong>Open a file in your editor or on your code host</strong> from the viewer, with
+<code>/api/search</code>.</li>
+<li><strong>Open a file in your editor or on your code host</strong> from the viewer, with
 the new <code>[server] source_link</code>, such as
-<code>vscode://file/home/me/code/{path}:{line}</code>. Without it nothing changes.</p>
-</li>
-<li>
-<p><strong>The web UI’s start page has something to click</strong>: up to four example
-searches that find something in your index, and your last five searches.</p>
-</li>
-<li>
-<p><strong>Filters are offered as you type.</strong> <code>fi</code> offers <code>file:</code>, <code>la</code> offers
+<code>vscode://file/home/me/code/{path}:{line}</code>. Without it nothing changes.</li>
+<li><strong>The web UI’s start page has something to click</strong>: up to four example
+searches that find something in your index, and your last five searches.</li>
+<li><strong>Filters are offered as you type.</strong> <code>fi</code> offers <code>file:</code>, <code>la</code> offers
 <code>lang:</code>, and <code>lang:</code> lists the languages; also <code>case:yes</code>, <code>word:yes</code> and
 the <code>-file:</code> and <code>-lang:</code> forms. Pick one with ↓ and Enter or a click.
-When a filter is offered, ↓ goes to it before the results.</p>
-</li>
-<li>
-<p><strong>See which files are not indexed, and why.</strong> The Index page counts them
+When a filter is offered, ↓ goes to it before the results.</li>
+<li><strong>See which files are not indexed, and why.</strong> The Index page counts them
 on request (binary, too large, not UTF-8, excluded, another extension)
 with examples. <code>fcs check --live</code> prints the same counts, and <code>/api/check</code>
 has them as <code>skipped</code>. Files in folders left out whole, and files named by
-<code>.gitignore</code>, are not counted.</p>
-</li>
-<li>
-<p><code>/api/stats</code> has <code>folders</code> and <code>index</code> (how current the index is), and
-<code>/api/diagnostics</code> lists every file extension instead of the top 20.</p>
-</li>
+<code>.gitignore</code>, are not counted.</li>
+<li><code>/api/stats</code> has <code>folders</code> and <code>index</code> (how current the index is), and
+<code>/api/diagnostics</code> lists every file extension instead of the top 20.</li>
 </ul>
 <h3 id="changed"><a class="header" href="#changed">Changed</a></h3>
 <ul>
