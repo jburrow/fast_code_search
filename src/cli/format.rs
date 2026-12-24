@@ -284,6 +284,8 @@ pub fn response_from(query: &str, results: Vec<SearchResultJson>) -> SearchRespo
         results,
         files: Vec::new(),
         total_files: None,
+        hit_files: Vec::new(),
+        total_hit_files: None,
         index: None,
         query: query.to_string(),
         total_results: n,

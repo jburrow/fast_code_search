@@ -323,6 +323,40 @@ function fileMatchesLabel(total) {
     return total === 1 ? `${n} path matches` : `${n} paths match`;
 }
 
+/** "113 files with hits"; "at least" when a limit stopped the search early. */
+function hitFilesLabel(data) {
+    const total = Number(data.total_hit_files) || 0;
+    const partial = limitsHitDetail(data, FILE_LIST_LIMITS) !== '';
+    return `${total.toLocaleString('en-US')}${partial ? '+' : ''} file${total === 1 && !partial ? '' : 's'} with hits`;
+}
+
+/** Limits that can leave files out of the list (the per-file cap cannot). */
+const FILE_LIST_LIMITS = ['match_budget', 'timeout', 'max_files', 'indexing'];
+
+/** Why files may be missing from the list, or '' when it has them all. */
+function hitFilesNote(data) {
+    const why = limitsHitDetail(data, FILE_LIST_LIMITS);
+    return why && `Other files may have hits too: ${why}.`;
+}
+
+/**
+ * Files opened from the list that Load more has not reached: which of
+ * `picked` still stand apart from the results, in the list's order, and how
+ * many files rank above the last of them without being on the page.
+ * @param {string[]} order - paths in the file list's (rank) order
+ * @param {string[]} loaded - paths of the results loaded in order
+ * @param {string[]} picked - paths opened from the list
+ * @returns {{paths: string[], between: number}}
+ */
+function pickedFiles(order, loaded, picked) {
+    const onPage = new Set(loaded);
+    const wanted = new Set(picked.filter(p => !onPage.has(p)));
+    const paths = order.filter(p => wanted.has(p));
+    if (!paths.length) return { paths, between: 0 };
+    const above = order.slice(0, order.indexOf(paths[paths.length - 1]));
+    return { paths, between: above.filter(p => !onPage.has(p) && !wanted.has(p)).length };
+}
+
 // ---------- Query syntax (mirrors src/search/query_syntax.rs) ----------
 
 function isYesToken(v) {
@@ -1342,6 +1376,9 @@ if (typeof module !== 'undefined' && module.exports) {
         mergeRanges,
         pathMatchRuns,
         fileMatchesLabel,
+        hitFilesLabel,
+        hitFilesNote,
+        pickedFiles,
         isYesToken,
         tokenizeQuery,
         parseQueryTerms,

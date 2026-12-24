@@ -1116,6 +1116,8 @@ function buildSearchParams(s) {
     if (s.maxFiles) params.set('max_files', String(s.maxFiles));
     // Files whose path matches (text and regex searches only).
     if (!s.isReferences && !s.symbolsOnly) params.set('files', String(FILE_MATCHES_FETCH));
+    // The files with hits, for the list beside the results.
+    params.set('hit_files', String(HIT_FILES_FETCH));
     return params;
 }
 
@@ -1210,6 +1212,7 @@ async function performSearch(opts = {}) {
     };
 
     clearFileMatches();
+    clearHitFiles();
 
     // Keep URL/history in sync so searches can be shared and navigated
     writeUrlState(trigger);
@@ -1440,7 +1443,7 @@ async function loadMoreResults() {
             if (b) b.textContent = `Index updating, retrying… (${attempt}/${max})`;
         });
         if (signal.aborted || _currentSearch !== search) return;
-        const firstNewGroup = groupResultsByFile(search.results).length;
+        const firstNewGroup = _render.groups.length;
         // Keep everything that was on screen (plus the first new chunk) in the
         // re-render, so the page does not shrink under the reader.
         const renderedBefore = getResultGroups().length;
@@ -1512,6 +1515,7 @@ function renderSearch(search, durationMs, opts = {}) {
     }
 
     renderFileMatches(data);
+    renderHitFiles(search);
 
     if (search.results.length === 0) {
         resetRenderState();
@@ -1526,6 +1530,9 @@ function renderSearch(search, durationMs, opts = {}) {
     }
 
     const groupedResults = groupResultsByFile(search.results).map(g => withFileHits(g, search));
+    const apart = pickedFiles((data.hit_files || []).map(f => f.file_path),
+        groupedResults.map(g => g.filePath), search.picked || []);
+    const pickedGroups = apart.paths.map(path => withFileHits({ filePath: path, hits: [] }, search));
     if (!opts.preserveSelection) { // reset keyboard selection on each new search
         _selectedGroupIndex = -1;
         _selectedHitIndex = -1;
@@ -1554,6 +1561,11 @@ function renderSearch(search, durationMs, opts = {}) {
                 <button id="load-more-btn" type="button" class="load-more-btn"
                     title="${loadMoreTitle(search)}">Load more</button>
                </div>`
+            : '') +
+        (pickedGroups.length
+            ? `<div class="picked-note" role="presentation"><strong>Opened from the file list.</strong>${apart.between
+                ? ` ${apart.between.toLocaleString('en-US')} file${apart.between === 1 ? ' ranks' : 's rank'} between the results above and here. Load more goes through them in order.`
+                : ''}</div><div id="picked-groups" class="space-y-4" role="presentation"></div>`
             : '');
 
     const loadMoreBtn = document.getElementById('load-more-btn');
@@ -1561,12 +1573,23 @@ function renderSearch(search, durationMs, opts = {}) {
 
     _render = {
         groups: groupedResults,
+        picked: pickedGroups,
         rendered: 0,
         sentinel: resultsContainer.querySelector('.render-sentinel'),
         observer: null,
     };
-    const initial = Math.max(RENDER_INITIAL_GROUPS, opts.minRendered || 0, _selectedGroupIndex + 1);
+    // Groups are told apart by their place on the page, so the results are
+    // all rendered before the files that follow them.
+    const initial = pickedGroups.length
+        ? Infinity
+        : Math.max(RENDER_INITIAL_GROUPS, opts.minRendered || 0, _selectedGroupIndex + 1);
     renderPendingGroups(initial);
+    if (pickedGroups.length) {
+        const holder = document.getElementById('picked-groups');
+        holder.innerHTML = pickedGroups.map(renderGroupHtml).join('');
+        wireResultGroups(holder);
+    }
+    syncHitFiles();
     if (_render && _render.rendered < _render.groups.length) {
         if (typeof IntersectionObserver === 'function') {
             _render.observer = new IntersectionObserver((entries, observer) => {
@@ -1612,21 +1635,14 @@ function clearFileMatches() {
 }
 
 /**
- * One path, its directory muted and the matched parts marked (a match that
- * crosses into the file name stays one mark).
+ * A path as the file lists show it: the name first, then its folder, which
+ * is cut at its start when the column is narrow (the title has it all).
+ * Matched parts are marked.
  */
-function fileMatchPathHtml(path, ranges) {
-    let html = '';
-    let inMark = false;
-    for (const run of pathMatchRuns(path, ranges)) {
-        if (run.hit !== inMark) {
-            html += run.hit ? '<mark class="highlight">' : '</mark>';
-            inMark = run.hit;
-        }
-        const style = run.name ? 'color:var(--accent-ink);font-weight:700' : 'color:var(--text-3)';
-        html += `<span style="${style}">${escapeHtml(run.text)}</span>`;
-    }
-    return inMark ? html + '</mark>' : html;
+function listPathHtml(path, ranges = []) {
+    const part = (name) => pathMatchRuns(path, ranges).filter(run => run.name === name)
+        .map(run => (run.hit ? `<mark class="highlight">${escapeHtml(run.text)}</mark>` : escapeHtml(run.text))).join('');
+    return `<span class="list-name">${part(true)}</span> <span class="list-dir"><bdi>${part(false)}</bdi></span>`;
 }
 
 /** The "Files" group: the response's path matches, or nothing. */
@@ -1640,52 +1656,32 @@ function renderFileMatches(data) {
     const total = typeof data.total_files === 'number' ? data.total_files : files.length;
     const rows = files.map((f, i) => `
         <li${i >= FILE_MATCHES_COLLAPSED ? ' class="file-match-extra" hidden' : ''}>
-          <div style="display:flex;align-items:center;gap:12px;padding-right:16px;border-top:1px solid var(--border-soft)">
-            <button type="button" class="file-match-row" data-file-path="${escapeHtml(f.file_path)}"
-                title="Open ${escapeHtml(f.file_path)}"
-                style="display:flex;align-items:center;gap:8px;flex:1;min-width:0;text-align:left;padding:6px 0 6px 16px;background:none;border:none;cursor:pointer;font-family:var(--font-mono);font-size:12px">
-                ${iconSvg(fileIconName(f.file_path), 16)}
-                <span class="truncate">${fileMatchPathHtml(f.file_path, f.match_ranges)}</span>
-            </button>
-            <div class="flex items-center gap-2 flex-shrink-0">
-                ${hasImportGraph(f.file_path) ? `<a class="explore-graph-link hover:text-primary transition-colors"
-                    style="color:var(--text-3);display:flex"
+            <button type="button" class="list-row file-match-row" data-file-path="${escapeHtml(f.file_path)}"
+                title="Open ${escapeHtml(f.file_path)}">${listPathHtml(f.file_path, f.match_ranges)}</button>
+            <span class="list-actions">
+                ${hasImportGraph(f.file_path) ? `<a class="explore-graph-link"
                     href="${escapeHtml(graphExplorerUrl(f.file_path))}"
                     aria-label="Explore this file's imports"
                     title="Explore imports in the dependency explorer">${iconSvg('account_tree', 16)}</a>` : ''}
-                <button type="button" class="copy-path-btn hover:text-primary transition-colors"
-                    style="cursor:pointer;color:var(--text-3);background:none;border:none;padding:0;display:flex"
-                    data-file-path="${escapeHtml(f.file_path)}"
-                    aria-label="Copy file path"
-                    title="Copy file path">${iconSvg('content_copy', 16)}</button>
-                <button type="button" class="view-file-btn hover:text-primary transition-colors"
-                    style="cursor:pointer;color:var(--text-3);background:none;border:none;padding:0;display:flex"
-                    data-file-path="${escapeHtml(f.file_path)}"
-                    data-line-number="1"
-                    data-whole-file="true"
-                    aria-label="View full file"
-                    title="View full file">${iconSvg('open_in_new', 18)}</button>
-            </div>
-          </div>
+                <button type="button" class="copy-path-btn" data-file-path="${escapeHtml(f.file_path)}"
+                    aria-label="Copy file path" title="Copy file path">${iconSvg('content_copy', 16)}</button>
+                <button type="button" class="view-file-btn" data-file-path="${escapeHtml(f.file_path)}"
+                    data-line-number="1" data-whole-file="true"
+                    aria-label="Preview the file" title="Preview the file (click to keep it open)">${iconSvg('open_in_new', 16)}</button>
+            </span>
         </li>`).join('');
     const hiddenCount = Math.max(0, files.length - FILE_MATCHES_COLLAPSED);
     const notFetched = total - files.length;
     const footer = hiddenCount > 0
-        ? `<button type="button" class="file-matches-more load-more-btn" style="margin:8px 16px">Show ${hiddenCount} more</button>`
+        ? `<button type="button" class="list-more file-matches-more">Show ${hiddenCount} more</button>`
         : '';
     const narrow = notFetched > 0
-        ? `<p class="file-matches-narrow" ${hiddenCount > 0 ? 'hidden' : ''} style="margin:8px 16px;font-size:12px;color:var(--text-3)">${notFetched.toLocaleString('en-US')} more not shown; add to the path to narrow it.</p>`
+        ? `<p class="list-note file-matches-narrow" ${hiddenCount > 0 ? 'hidden' : ''}>${notFetched.toLocaleString('en-US')} more not shown; add to the path to narrow it.</p>`
         : '';
     fileMatchesSection.innerHTML = `
-        <div class="bg-white border border-black rounded overflow-hidden" style="box-shadow:var(--shadow-sm);margin-bottom:16px">
-            <div class="border-b border-black px-4 py-2 flex items-center gap-2" style="background:var(--surface-head)">
-                ${iconSvg('description', 16)}
-                <span class="font-label label-case text-xs font-bold tracking-tight">Files</span>
-                <span class="label-case" style="padding:2px 6px;background:var(--chip);border:1px solid var(--border);color:var(--text-2);font-size:10px;font-family:var(--font-label)">${fileMatchesLabel(total)}</span>
-            </div>
-            <ul style="list-style:none;margin:0;padding:0">${rows}</ul>
-            ${footer}${narrow}
-        </div>`;
+        <h2 class="list-head">${fileMatchesLabel(total)}</h2>
+        <ul class="list-rows">${rows}</ul>
+        ${footer}${narrow}`;
     fileMatchesSection.style.display = '';
     fileMatchesSection.querySelectorAll('.file-match-row').forEach(btn => {
         btn.addEventListener('click', () => showFileModal(btn.dataset.filePath, 1));
@@ -1704,6 +1700,223 @@ function renderFileMatches(data) {
 }
 
 // ============================================
+// FILES WITH HITS (beside the results)
+//
+// Every file the search found hits in, in rank order with its hit count:
+// one file can fill the first page of results, and this shows what else
+// there is. Picking a file goes to its hits; one that Load more has not
+// reached yet is fetched on its own and shown after the results.
+// ============================================
+
+/** Files asked for with each search; "Show all" asks for the rest. */
+const HIT_FILES_FETCH = 200;
+/** Rows added to the list at a time as it is scrolled. */
+const HIT_FILES_CHUNK = 300;
+
+const hitFilesSection = document.getElementById('hit-files');
+const filesToggle = document.getElementById('files-toggle');
+
+function clearHitFiles() {
+    if (!hitFilesSection) return;
+    hitFilesSection.hidden = true;
+    hitFilesSection.innerHTML = '';
+}
+
+/** The rows of the list, as far as they are rendered. */
+function hitFileRows() {
+    return hitFilesSection ? Array.from(hitFilesSection.querySelectorAll('.hit-file')) : [];
+}
+
+function renderHitFiles(search) {
+    if (!hitFilesSection) return;
+    const files = search.last.hit_files || [];
+    if (!files.length) { clearHitFiles(); return; }
+    const label = hitFilesLabel(search.last);
+    const more = search.last.total_hit_files - files.length;
+    const note = hitFilesNote(search.last);
+    hitFilesSection.innerHTML = `
+        <h2 class="list-head"><button type="button" class="list-fold" aria-expanded="false" aria-controls="hit-file-rows">${label}</button><span>${label}</span></h2>
+        <ul id="hit-file-rows" class="list-rows"></ul>
+        ${more > 0 ? `<button type="button" class="list-more hit-files-all" title="The list has the first ${files.length.toLocaleString('en-US')}, best first">Show ${more.toLocaleString('en-US')} more files</button>` : ''}
+        ${note ? `<p class="list-note">${escapeHtml(note)}</p>` : ''}`;
+    hitFilesSection.hidden = false;
+    const list = hitFilesSection.querySelector('.list-rows');
+    list.addEventListener('scroll', () => {
+        if (list.scrollTop + list.clientHeight > list.scrollHeight - 400) renderHitFileRows(hitFileRows().length + HIT_FILES_CHUNK);
+    }, { passive: true });
+    // Below the two-column width the list is folded until asked for.
+    const fold = hitFilesSection.querySelector('.list-fold');
+    const setFold = (open) => {
+        hitFilesSection.classList.toggle('open', open);
+        fold.setAttribute('aria-expanded', String(open));
+    };
+    setFold(hitFilesSection.classList.contains('open'));
+    fold.addEventListener('click', () => setFold(!hitFilesSection.classList.contains('open')));
+    hitFilesSection.querySelector('.hit-files-all')?.addEventListener('click', (e) => showAllHitFiles(e.currentTarget));
+    renderHitFileRows(HIT_FILES_CHUNK);
+}
+
+/** Have at least `n` rows of the list in the page. */
+function renderHitFileRows(n) {
+    const list = hitFilesSection?.querySelector('.list-rows');
+    const files = _currentSearch?.last?.hit_files || [];
+    if (!list) return;
+    const from = list.childElementCount;
+    const rows = files.slice(from, n).map((f, i) => {
+        const count = `${f.hits.toLocaleString('en-US')}${f.capped ? '+' : ''}`;
+        return `<li><button type="button" class="list-row hit-file" tabindex="${from + i === 0 ? 0 : -1}" data-file-path="${escapeHtml(f.file_path)}"
+            title="${escapeHtml(f.file_path)}">${listPathHtml(f.file_path)} <span class="list-count">${count}<span class="sr-only"> hit${count === '1' ? '' : 's'}</span></span></button></li>`;
+    });
+    list.insertAdjacentHTML('beforeend', rows.join(''));
+}
+
+/** Ask for every file with hits: the same search, without its context lines. */
+async function showAllHitFiles(btn) {
+    const search = _currentSearch;
+    if (!search) return;
+    btn.disabled = true;
+    btn.textContent = 'Loading…';
+    try {
+        const params = new URLSearchParams(search.params);
+        params.set('max', String(Math.min(MAX_RESULTS_LIMIT, Math.max(search.results.length, search.maxResults))));
+        params.set('hit_files', String(search.last.total_hit_files));
+        params.delete('context');
+        params.delete('files');
+        const data = await fetchSearchPage(params, undefined);
+        if (_currentSearch !== search) return;
+        // Load more keeps the longer list.
+        search.params.set('hit_files', params.get('hit_files'));
+        search.last = { ...search.last, hit_files: data.hit_files, total_hit_files: data.total_hit_files };
+        const at = hitFilesSection.querySelector('.list-rows').scrollTop;
+        renderHitFiles(search);
+        hitFilesSection.querySelector('.list-rows').scrollTop = at;
+        syncHitFiles();
+    } catch (error) {
+        console.error('File list error:', error);
+        btn.disabled = false;
+        btn.textContent = 'Could not load the files; try again';
+    }
+}
+
+/** Go to a file's hits, fetching them when Load more has not reached it. */
+async function openHitFile(row) {
+    const search = _currentSearch;
+    const path = row.dataset.filePath;
+    const find = () => (_render ? [..._render.groups, ..._render.picked].findIndex(g => g.filePath === path) : -1);
+    if (!search) return;
+    let index = find();
+    if (index < 0) {
+        row.setAttribute('aria-busy', 'true');
+        try {
+            await fetchFileHits(search, path);
+        } catch (error) {
+            console.error('File hits error:', error);
+            row.removeAttribute('aria-busy');
+            hitFilesSection.querySelector('.hit-files-error')?.remove();
+            hitFilesSection.querySelector('.list-head').insertAdjacentHTML('afterend',
+                `<p class="list-note hit-files-error" role="alert">Could not load the hits in ${escapeHtml(path)}: ${escapeHtml(error.message)}</p>`);
+            return;
+        }
+        if (_currentSearch !== search) return;
+        row.removeAttribute('aria-busy');
+        hitFilesSection.querySelector('.hit-files-error')?.remove();
+        search.picked = [...(search.picked || []), path];
+        renderSearch(search, search.last.elapsed_ms, { preserveSelection: true });
+        index = find();
+        if (index < 0) return;
+    }
+    selectResult(index, 0);
+    // To the top of the page, not just into view: the file is what was asked for.
+    getResultGroups()[index].querySelector('.group-head').scrollIntoView({ block: 'start' });
+    syncHitFiles();
+}
+
+/** Mark the file the reader is in: the selected one, or the first on screen. */
+function syncHitFiles() {
+    const rows = hitFileRows();
+    if (!rows.length) return;
+    const groups = getResultGroups();
+    const top = groups.find(g => g.getBoundingClientRect().bottom > 90);
+    const selected = groups[_selectedGroupIndex];
+    const box = selected?.getBoundingClientRect();
+    const current = box && box.bottom > 90 && box.top < window.innerHeight ? selected : top;
+    const path = current?.dataset.filePath;
+    const at = (_currentSearch?.last?.hit_files || []).findIndex(f => f.file_path === path);
+    if (at >= rows.length) renderHitFileRows(at + 1);
+    hitFilesSection.querySelectorAll('.hit-file[aria-current]').forEach(r => {
+        if (r.dataset.filePath !== path) r.removeAttribute('aria-current');
+    });
+    const row = hitFileRows()[at];
+    if (!row || row.hasAttribute('aria-current')) return;
+    row.setAttribute('aria-current', 'true');
+    // One Tab stop for the whole list, at the current file.
+    if (!hitFilesSection.contains(document.activeElement)) focusableHitFile(row);
+    // Scroll the list alone: scrollIntoView would move the page too.
+    const list = row.closest('.list-rows');
+    const r = row.getBoundingClientRect();
+    const l = list.getBoundingClientRect();
+    if (r.top < l.top) list.scrollTop -= l.top - r.top;
+    else if (r.bottom > l.bottom) list.scrollTop += r.bottom - l.bottom;
+}
+
+function focusableHitFile(row) {
+    hitFilesSection.querySelectorAll('.hit-file[tabindex="0"]').forEach(r => { r.tabIndex = -1; });
+    row.tabIndex = 0;
+}
+
+/** Keys inside the list: arrows or j/k move, Enter picks, Escape goes back. */
+function hitFilesKey(e, row) {
+    const step = { ArrowDown: 1, j: 1, ArrowUp: -1, k: -1 }[e.key];
+    if (step) {
+        const at = hitFileRows().indexOf(row) + step;
+        renderHitFileRows(at + 1);
+        const next = hitFileRows()[at] || (step > 0 ? hitFilesSection.querySelector('.hit-files-all') : null);
+        if (next?.matches('.hit-file')) focusableHitFile(next);
+        next?.focus();
+    } else if (e.key === 'Escape') {
+        selectResult(Math.max(0, _selectedGroupIndex), Math.max(0, _selectedHitIndex));
+    } else {
+        return false;
+    }
+    e.preventDefault();
+    return true;
+}
+
+/** `f`: to the list, showing it first when it is hidden or folded. */
+function focusHitFiles() {
+    if (!hitFilesSection || hitFilesSection.hidden) return;
+    if (document.body.classList.contains('files-hidden')) toggleFiles(true);
+    const fold = hitFilesSection.querySelector('.list-fold');
+    if (fold.offsetParent && fold.getAttribute('aria-expanded') === 'false') fold.click();
+    hitFilesSection.querySelector('.hit-file[tabindex="0"]')?.focus();
+}
+
+/** Show or hide the file column; the browser remembers. */
+function toggleFiles(show) {
+    document.body.classList.toggle('files-hidden', !show);
+    filesToggle.textContent = show ? 'Hide files' : 'Show files';
+    filesToggle.setAttribute('aria-expanded', String(show));
+    try { localStorage.setItem('fcs-files-hidden', show ? '0' : '1'); } catch (_) { /* private mode */ }
+}
+
+if (hitFilesSection) {
+    hitFilesSection.addEventListener('click', (e) => {
+        const row = e.target.closest('.hit-file');
+        if (row) { focusableHitFile(row); openHitFile(row); }
+    });
+    let pending = false;
+    window.addEventListener('scroll', () => {
+        if (pending || hitFilesSection.hidden) return;
+        pending = true;
+        requestAnimationFrame(() => { pending = false; syncHitFiles(); });
+    }, { passive: true });
+    let hidden = false;
+    try { hidden = localStorage.getItem('fcs-files-hidden') === '1'; } catch (_) { /* private mode */ }
+    toggleFiles(!hidden);
+    filesToggle.addEventListener('click', () => toggleFiles(document.body.classList.contains('files-hidden')));
+}
+
+// ============================================
 // RESULT RENDERING (on demand)
 // ============================================
 
@@ -1713,7 +1926,9 @@ const RENDER_CHUNK_GROUPS = 40;
 /**
  * The result groups of the search on screen and how many are in the DOM.
  * null when nothing is rendered.
- * @type {{groups: Array, rendered: number, sentinel: Element, observer: IntersectionObserver|null}|null}
+ * `picked` are files opened from the file list ahead of their turn, shown
+ * after Load more and always rendered.
+ * @type {{groups: Array, picked: Array, rendered: number, sentinel: Element, observer: IntersectionObserver|null}|null}
  */
 let _render = null;
 
@@ -1724,7 +1939,7 @@ function resetRenderState() {
 
 /** Total groups of the current search, rendered or not. */
 function totalResultGroups() {
-    return _render ? _render.groups.length : getResultGroups().length;
+    return _render ? _render.groups.length + _render.picked.length : getResultGroups().length;
 }
 
 /**
@@ -1880,10 +2095,20 @@ function renderGroupHtml(group) {
 }
 
 /**
- * Fetch every hit of one file (the same search, filtered to that path) and
- * redraw its group with them. The hits are kept on the search so a LOAD MORE
- * redraw keeps the group whole.
+ * Fetch every hit of one file (the same search, filtered to that path). The
+ * hits are kept on the search, so every later redraw shows the file whole.
  */
+async function fetchFileHits(search, filePath) {
+    const params = new URLSearchParams(search.params);
+    params.set('include', exactPathGlob(filePath));
+    params.set('max', String(MAX_RESULTS_LIMIT));
+    ['offset', 'files', 'hit_files'].forEach(p => params.delete(p));
+    const data = await fetchSearchPage(params, undefined);
+    if (!search.fileHits) search.fileHits = new Map();
+    search.fileHits.set(normalizeFileGroupKey(filePath), data.results.filter(r => r.file_path === filePath));
+}
+
+/** Load a file's remaining hits and redraw its group with them. */
 async function showAllFileHits(btn) {
     const search = _currentSearch;
     const filePath = btn.dataset.filePath;
@@ -1891,16 +2116,8 @@ async function showAllFileHits(btn) {
     btn.disabled = true;
     btn.textContent = 'Loading…';
     try {
-        const params = new URLSearchParams(search.params);
-        params.set('include', exactPathGlob(filePath));
-        params.set('max', '1000');
-        params.delete('offset');
-        params.delete('files');
-        const data = await fetchSearchPage(params, undefined);
+        await fetchFileHits(search, filePath);
         if (_currentSearch !== search) return;
-        const hits = data.results.filter(r => r.file_path === filePath);
-        if (!search.fileHits) search.fileHits = new Map();
-        search.fileHits.set(normalizeFileGroupKey(filePath), hits);
         const groupEl = btn.closest('.result-group');
         const groups = _render ? _render.groups : null;
         const index = groups ? groups.findIndex(g => g.filePath === filePath) : -1;
@@ -2091,6 +2308,7 @@ function selectResult(groupIndex, hitIndex) {
     _selectedGroupIndex = groupIndex;
     _selectedHitIndex = hitIndex < 0 ? count - 1 : Math.min(hitIndex, count - 1);
     highlightSelectedGroup(groups);
+    syncHitFiles();
 }
 
 /**
@@ -2102,15 +2320,18 @@ function moveResultSelection(delta, byFile = false) {
     if (!total) return;
     const loadMore = document.getElementById('load-more-btn');
     if (_selectedGroupIndex < 0) { selectResult(0, 0); return; }
+    // Load more follows the results and comes before files opened from the list.
+    const loaded = _render ? _render.groups.length : total;
     if (loadMore && document.activeElement === loadMore) {
-        if (delta < 0) selectResult(_selectedGroupIndex, byFile ? 0 : _selectedHitIndex);
+        if (delta < 0) selectResult(loaded - 1, byFile ? 0 : -1);
+        else if (loaded < total) selectResult(loaded, 0);
         return;
     }
     const last = groupStops(getResultGroups()[_selectedGroupIndex]).length - 1;
     if (!byFile && delta > 0 && _selectedHitIndex < last) selectResult(_selectedGroupIndex, _selectedHitIndex + 1);
     else if (!byFile && delta < 0 && _selectedHitIndex > 0) selectResult(_selectedGroupIndex, _selectedHitIndex - 1);
-    else if (delta > 0 && _selectedGroupIndex + 1 < total) selectResult(_selectedGroupIndex + 1, 0);
-    else if (delta > 0) loadMore?.focus();
+    else if (loadMore && _selectedGroupIndex === (delta > 0 ? loaded - 1 : loaded)) loadMore.focus();
+    else if (delta > 0) { if (_selectedGroupIndex + 1 < total) selectResult(_selectedGroupIndex + 1, 0); }
     else if (_selectedGroupIndex > 0) selectResult(_selectedGroupIndex - 1, byFile ? 0 : -1);
     else selectResult(0, 0);
 }
@@ -2179,6 +2400,8 @@ document.addEventListener('keydown', (e) => {
         return;
     }
     if (document.querySelector('[aria-modal="true"]')) return;
+    const fileRow = e.target.closest?.('.hit-file');
+    if (fileRow && hitFilesKey(e, fileRow)) return;
 
     const keys = {
         '/': () => queryInput.focus(),
@@ -2189,6 +2412,7 @@ document.addEventListener('keydown', (e) => {
         k: () => moveResultSelection(-1),
         J: () => moveResultSelection(1, true),
         K: () => moveResultSelection(-1, true),
+        f: focusHitFiles,
         c: copySelectedHit,
         e: () => { const hit = selectedHit(); if (hit) openSource(hit.file, hit.line); },
     };
@@ -2220,6 +2444,7 @@ function shortcutSections() {
         ['Results', [
             [['j', 'k', '↓', '↑'], 'Next or previous hit'],
             [['J', 'K'], 'Next or previous file'],
+            [['f'], 'Go to the list of files, then ↓ ↑ and Enter'],
             [['Enter'], 'Open the file at the hit'],
             [['c'], 'Copy path:line'],
             ...open,
@@ -3270,6 +3495,9 @@ queryInput.addEventListener('blur', () => {
     recordSettledQuery();
 });
 queryInput.addEventListener('focus', () => {
+    // The page focuses the box as it loads. On a link to a search, recent
+    // searches would open over its results without anyone asking.
+    if (queryInput.value.trim() && navigator.userActivation?.hasBeenActive === false) return;
     showHistoryDropdown(queryInput.value.trim());
 });
 document.addEventListener('click', (e) => {

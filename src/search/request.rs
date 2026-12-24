@@ -84,6 +84,9 @@ pub struct SearchRequest {
     /// on the first page of a text or regex search. Front ends cap it at
     /// `search.max_path_matches` ([`SearchSettings::max_path_matches`]).
     pub path_matches: usize,
+    /// Also list this many of the files holding hits, in rank order (0 =
+    /// none): [`SearchRankingInfo::hit_files`].
+    pub hit_files: usize,
     /// Graph filters as `PATH[:N|:*]`, a leading `-` to leave the files out:
     /// the same as `deps:` / `rdeps:` in the query, and the only way to
     /// scope a regex search (whose query is all pattern).
@@ -140,7 +143,8 @@ impl SearchRequest {
         let mut limits = SearchLimits::new(self.page_size(settings))
             .with_budget_rule(settings.budget)
             .with_offset(self.offset)
-            .with_every_file(self.rank == RankMode::Full);
+            .with_every_file(self.rank == RankMode::Full)
+            .with_hit_files(self.hit_files);
         if let Some(t) = timeout {
             limits = limits.with_timeout(t);
         }
@@ -213,6 +217,11 @@ impl SearchEngine {
                 .search_parsed(&parsed, &req.include, &req.exclude, limits, req.rank)
                 .map_err(filter_error)?,
         };
+
+        // A search with nothing to scan leaves the list out: it is empty.
+        if req.hit_files > 0 {
+            info.hit_files.get_or_insert_with(Default::default);
+        }
 
         // Searches made while the index is still being built see only the
         // files indexed so far: the total is unknown, and the reply says why.
