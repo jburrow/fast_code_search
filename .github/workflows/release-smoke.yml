@@ -87,15 +87,15 @@ jobs:
           - target: x86_64-unknown-linux-musl
             image: ""
           - target: x86_64-unknown-linux-musl
-            image: public.ecr.aws/docker/library/ubuntu:20.04
+            image: ubuntu:20.04
           - target: x86_64-unknown-linux-musl
-            image: public.ecr.aws/docker/library/debian:11
+            image: debian:11
           - target: x86_64-unknown-linux-musl
-            image: public.ecr.aws/docker/library/almalinux:8
+            image: almalinux:8
           - target: x86_64-unknown-linux-musl
-            image: public.ecr.aws/docker/library/amazonlinux:2
+            image: amazonlinux:2
           - target: x86_64-unknown-linux-musl
-            image: public.ecr.aws/docker/library/alpine:3.20
+            image: alpine:3.20
     steps:
       - uses: actions/checkout@v7
 
@@ -133,9 +133,7 @@ jobs:
 
       - name: Pull the image
         if: matrix.image != ''
-        run: |
-          for i in 1 2 3; do docker pull -q "${{ matrix.image }}" && exit 0; sleep $((i * 10)); done
-          exit 1
+        run: scripts/release/pull-image.sh "${{ matrix.image }}"
 
       - name: Smoke
         run: scripts/release/smoke.sh bin bench-corpus/tokio "${{ matrix.image }}"

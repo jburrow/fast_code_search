@@ -121,6 +121,8 @@ done
 
 first=${WORDS%% *}
 out=$(run "$BIN_DIR/fcs" --server "$base" search "$first" 2>&1) || fail "fcs search failed: $out"
-echo "$out" | grep -qi -- "$first" || fail "fcs search printed no line with '$first': $out"
+# Not `echo | grep -q`: grep stops at the first match, and under pipefail the
+# echo it cuts off then counts as a failed search.
+grep -qi -- "$first" <<<"$out" || fail "fcs search printed no line with '$first': $out"
 echo "ok: fcs search against the server"
 echo "release smoke passed${IMAGE:+ on $IMAGE}"
