@@ -1,13 +1,13 @@
 {
  "schema": 1,
- "commit": "68fd17e8027e73d9c6b1b9329a665960fd513b34",
+ "commit": "e0468107182d1c25dd93a97590babac46a557a94",
  "instructions": {
   "index_build": 3656149612,
   "text/common": 40328208,
   "text/identifier": 11600499,
   "text/no_match": 2412,
   "text/short": 17663344,
-  "text/full_rank": 40303229,
+  "text/full_rank": 40300642,
   "text/filtered": 21036815,
   "regex/literal": 12347323,
   "regex/case_insensitive": 4238951,
