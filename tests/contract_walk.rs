@@ -1244,6 +1244,18 @@ async fn the_file_list_reaches_every_file() -> Result<()> {
     Ok(())
 }
 
+/// The start page's examples, the filters offered while typing, the phone
+/// layout and the Index page, in the browser.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_start_and_index_pages_say_what_is_searched() -> Result<()> {
+    let s = start().await?;
+    let ran = tokio::task::block_in_place(|| browser_script("start_page.cjs", &[&s.web, "def"]))?;
+    if let Some(shown) = ran {
+        assert_eq!(shown["problems"], serde_json::json!([]));
+    }
+    Ok(())
+}
+
 /// A link shows the same search whatever its reader used last, and no page has
 /// an accessibility fault a scan can find, in any theme.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

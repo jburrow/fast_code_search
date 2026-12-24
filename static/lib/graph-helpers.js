@@ -101,6 +101,15 @@ function capModuleMap(map, max) {
     };
 }
 
+/** Files the server lists for one side at most (`expand`). */
+const LEVEL_MAX = 500;
+
+/** The button after the first few files; honest when not all can be listed. */
+function showAllLabel(total) {
+    const n = Number(total).toLocaleString('en-US');
+    return total > LEVEL_MAX ? `Show ${LEVEL_MAX} of ${n}` : `Show all ${n}`;
+}
+
 if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { graphBaseName, graphFolderOf, searchIncludeFor, layerFolders, capModuleMap };
+    module.exports = { graphBaseName, graphFolderOf, searchIncludeFor, layerFolders, capModuleMap, showAllLabel };
 }

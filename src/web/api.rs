@@ -391,6 +391,11 @@ impl LimitHitJson {
 /// Index stats response
 #[derive(Debug, Serialize)]
 pub struct StatsResponse {
+    /// The names of the configured folders (the last part of each path), in
+    /// configuration order. Empty when the server has no configuration.
+    pub folders: Vec<String>,
+    /// How current the index is, as in every search response.
+    pub index: IndexFreshness,
     pub num_files: usize,
     pub total_size: u64,
     pub num_trigrams: usize,
@@ -858,15 +863,31 @@ pub fn results_to_json(
         .collect()
 }
 
+/// The name of a configured folder: the last part of its path, resolving
+/// `.` and `..`, or the path as written when it has none (`/`).
+fn folder_name(path: &str) -> String {
+    let name = |p: &std::path::Path| p.file_name().map(|n| n.to_string_lossy().into_owned());
+    let path_ref = std::path::Path::new(path);
+    name(path_ref)
+        .or_else(|| name(&path_ref.canonicalize().ok()?))
+        .unwrap_or_else(|| path.to_string())
+}
+
 /// Handle stats requests
 pub async fn stats_handler(State(state): State<WebState>) -> Result<Json<StatsResponse>, ApiError> {
     let engine = state.engine.clone();
+    let config = state.indexer_config.clone();
     tokio::task::spawn_blocking(move || -> Result<_, (StatusCode, String)> {
+        let folders = config
+            .map(|c| c.paths.iter().map(|p| folder_name(p)).collect())
+            .unwrap_or_default();
         let engine = try_read_engine(&engine)?;
 
         let stats = engine.get_stats();
 
         Ok(Json(StatsResponse {
+            folders,
+            index: engine.freshness(),
             num_files: stats.num_files,
             total_size: stats.total_size,
             num_trigrams: stats.num_trigrams,
@@ -1542,8 +1563,13 @@ pub async fn diagnostics_handler(
                         total_bytes: bytes,
                     })
                     .collect();
-                v.sort_by_key(|f| std::cmp::Reverse(f.count));
-                v.truncate(20); // Top 20 extensions
+                // Every extension, most files first (then by name, so equal
+                // counts keep one order from call to call).
+                v.sort_by(|a, b| {
+                    b.count
+                        .cmp(&a.count)
+                        .then_with(|| a.extension.cmp(&b.extension))
+                });
                 let memory = engine.memory_breakdown();
                 if let Ok(mut c) = diagnostics_cache.lock() {
                     *c = Some(DiagnosticsCache {

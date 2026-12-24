@@ -10,7 +10,7 @@
 // bar in place before the page paints, so all pages share one copy and
 // cannot drift apart. `data-page` marks the current nav entry; the optional
 // template's content goes between the nav and the theme button (the search
-// page's index stats and compact search box).
+// page's index summary and compact search box).
 // The theme button opens the menu in theme.js.
 (function () {
     'use strict';

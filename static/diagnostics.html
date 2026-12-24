@@ -11,11 +11,23 @@
     <link rel="stylesheet" href="/app.css"/>
     <link rel="stylesheet" href="/fonts.css"/>
     <style>
-        .extension-list { max-height: 200px; overflow-y: auto; }
-        .extension-item { display: flex; justify-content: space-between; padding: 0.5rem; border-bottom: 1px solid var(--border); }
+        .extension-item { display: flex; justify-content: space-between; padding: 0.35rem 0.25rem; border-bottom: 1px solid var(--border); }
         .extension-item:last-child { border-bottom: none; }
         .extension-name { font-family: var(--font-mono); color: var(--accent-ink); font-size: 0.825rem; }
         .extension-count { color: var(--text-2); }
+        .scroll-list { max-height: 220px; }
+        .scroll-hint { font-size: 0.75rem; color: var(--text-3); margin-top: 0.4rem; }
+        .list-count { font-weight: 400; color: var(--text-3); text-transform: none; letter-spacing: normal; }
+        .card h2 { font-size: 1rem; font-weight: 700; margin-bottom: 0.75rem; }
+        .section-title { font-size: 1rem; font-weight: 700; margin: 0.5rem 0 0.75rem; }
+        .card-note { font-size: 0.85rem; color: var(--text-2); margin-top: 0.75rem; }
+        .card-warn { color: var(--warn); }
+        .card-problems { border-left: 6px solid var(--warn); margin-bottom: 1rem; }
+        .card-problems ul { list-style: disc; padding-left: 1.25rem; font-size: 0.875rem; overflow-wrap: anywhere; }
+        #count-left-out { margin-top: 0.75rem; }
+        .left-out { margin-top: 0.75rem; display: grid; gap: 0.6rem; font-size: 0.875rem; }
+        .left-out-exts { color: var(--text-2); font-size: 0.8rem; font-family: var(--font-mono); overflow-wrap: anywhere; }
+        .left-out summary { cursor: pointer; font-size: 0.8rem; color: var(--text-3); }
     </style>
 </head>
 
@@ -27,6 +39,7 @@
 
     <main class="max-w-[1440px] mx-auto p-6">
         <h1 class="sr-only">Index</h1>
+        <p id="page-status" class="sr-only" role="status"></p>
         <div id="content">
             <div class="loading">
                 Loading diagnostics…
@@ -35,6 +48,8 @@
     </main>
 
 
+    <!-- For the freshness wording (indexFreshnessLabel, formatAge) -->
+    <script src="/lib/keyword-helpers.js"></script>
     <script>
         let isLoading = false;
 
@@ -52,14 +67,18 @@
 
             try {
                 const url = `/api/diagnostics?force_refresh=${forceRefresh}&sample_count=10`;
-                const response = await fetch(url);
+                const [response, stats] = await Promise.all([
+                    fetch(url),
+                    // How current the index is; the page works without it.
+                    fetch('/api/stats').then(r => (r.ok ? r.json() : null)).catch(() => null),
+                ]);
 
                 if (!response.ok) {
                     throw new Error(`HTTP ${response.status}: ${await response.text()}`);
                 }
 
                 const data = await response.json();
-                renderDiagnostics(data);
+                renderDiagnostics(data, stats);
             } catch (error) {
                 content.innerHTML = `
                     <div class="error-state">
@@ -77,29 +96,156 @@
             }
         }
 
-        // Running APIs, where the index is saved, and problems to fix (a busy
-        // port, an index owned by another server, low disk space or inodes).
+        const plural = (n, word) => `${fmtNum(n)} ${word}${n === 1 ? '' : 's'}`;
+        const listLine = (text) => `<div class="sample-file">${escapeHtml(text)}</div>`;
+
+        // A list with its whole length in the heading. One that is taller
+        // than its box says so below it (markScrollable).
+        function scrollList(title, rows, word, note) {
+            return `
+                <div class="card">
+                    <h3>${title} <span class="list-count">${note ? `${fmtNum(rows.length)} ${note}` : plural(rows.length, word)}</span></h3>
+                    ${rows.length ? `
+                        <div class="sample-files scroll-list" tabindex="0" role="group" aria-label="${title}">${rows.join('')}</div>
+                        <p class="scroll-hint" hidden>Scroll the list for the rest</p>` : '<p class="card-note">None</p>'}
+                </div>`;
+        }
+
+        function markScrollable() {
+            document.querySelectorAll('.scroll-list').forEach(el => {
+                const hint = el.nextElementSibling;
+                if (hint) hint.hidden = el.scrollHeight <= el.clientHeight + 1;
+            });
+        }
+        window.addEventListener('resize', markScrollable);
+
+        // How current the index is, in the words the search page uses.
+        function renderFreshness(stats, config) {
+            const index = stats && stats.index;
+            if (!index) return '<p class="card-note">How current the index is cannot be read just now.</p>';
+            const trouble = indexFreshnessLabel(index, Date.now());
+            const scanned = typeof index.synced_at_ms === 'number'
+                ? `Folders last scanned ${formatAge(Date.now() - index.synced_at_ms)}.` : 'The first scan has not finished.';
+            const changed = typeof index.updated_at_ms === 'number'
+                ? ` Last change picked up ${formatAge(Date.now() - index.updated_at_ms)}.` : '';
+            return trouble
+                ? `<p class="card-note card-warn"><strong>${escapeHtml(trouble.text)}</strong><br>${escapeHtml(trouble.title)}</p>`
+                : `<p class="card-note"><strong>${typeof index.synced_at_ms === 'number' ? 'Up to date' : 'Being built'}</strong><br>${config.watch_enabled ? 'Changes on disk are picked up as they happen. ' : ''}${scanned}${changed}</p>`;
+        }
+
+        // Files the server left out of the index. Counting them walks every
+        // folder, so it runs when asked for; the answer stays over refreshes.
+        const LEFT_OUT = {
+            binary: ['binary', 'not text, by extension or by content'],
+            too_large: ['too large', 'over max_file_size'],
+            not_utf8: ['not UTF-8', 'transcode_non_utf8 is off'],
+            excluded: ['excluded', 'match an exclude pattern or exclude_files'],
+            other_extension: ['with other extensions', 'not in include_extensions'],
+            gone: ['gone', 'deleted during the count'],
+        };
+        const EXTENSIONS_NAMED = 5;
+        let leftOut = { state: 'idle' };
+
+        function renderLeftOut() {
+            const button = (text) => `<button type="button" class="btn" id="count-left-out"${leftOut.state === 'busy' ? ' disabled' : ''}>${text}</button>`;
+            const scope = 'Folders left out whole (such as .git), and files named by .gitignore or .ignore, are not in this count.';
+            if (leftOut.state === 'done') {
+                const { report, at } = leftOut;
+                const reasons = Object.entries(report.skipped || {}).sort((a, b) => b[1].files - a[1].files);
+                const total = reasons.reduce((n, [, r]) => n + r.files, 0);
+                const missing = (report.discovery || {}).missing || 0;
+                return `
+                    <h2>Files not indexed</h2>
+                    <div class="stat-item">
+                        <div class="value">${fmtNum(total)}</div>
+                        <div class="label">Found and left out</div>
+                    </div>
+                    <ul class="left-out">
+                        ${reasons.map(([reason, r]) => {
+                            const [name, why] = LEFT_OUT[reason] || [reason, ''];
+                            const exts = Object.entries(r.by_extension || {}).sort((a, b) => b[1] - a[1]);
+                            const named = exts.slice(0, EXTENSIONS_NAMED).map(([e, n]) => `${extensionLabel(e)} ${fmtNum(n)}`).join(', ');
+                            const rest = exts.length > EXTENSIONS_NAMED ? `, and ${plural(exts.length - EXTENSIONS_NAMED, 'other extension')}` : '';
+                            const examples = (report.examples || {})[`skipped.${reason}`] || [];
+                            return `<li>
+                                <strong>${fmtNum(r.files)} ${escapeHtml(name)}</strong>${why ? ` (${escapeHtml(why)})` : ''}
+                                <div class="left-out-exts">${escapeHtml(named + rest)}</div>
+                                ${examples.length ? `<details data-reason="${escapeHtml(reason)}"${leftOut.open.has(reason) ? ' open' : ''}><summary>${examples.length < r.files ? `First ${examples.length} of ${fmtNum(r.files)}` : 'Which'}</summary>${examples.map(listLine).join('')}</details>` : ''}
+                            </li>`;
+                        }).join('')}
+                    </ul>
+                    ${missing ? `<p class="card-note card-warn">${plural(missing, 'file')} should be in the index and ${missing === 1 ? 'is' : 'are'} not. Run <code>fcs check --live --show-paths</code> to see which.</p>` : ''}
+                    <p class="card-note">Counted ${escapeHtml(formatAge(Date.now() - at))}. ${scope}</p>
+                    ${button('Count again')}`;
+            }
+            return `
+                <h2>Files not indexed</h2>
+                <p class="card-note">A file that never shows up in results may have been left out: too large, not text, or excluded by the settings. ${scope}</p>
+                ${leftOut.state === 'failed' ? `<p class="card-note card-warn" role="alert">${escapeHtml(leftOut.message)}</p>` : ''}
+                ${button(leftOut.state === 'busy' ? 'Counting…' : 'Count them')}
+                ${leftOut.state === 'busy' ? '<p class="card-note">This reads through every indexed folder. A large one can take minutes.</p>' : ''}`;
+        }
+
+        function drawLeftOut() {
+            const card = document.getElementById('left-out');
+            if (card) card.innerHTML = renderLeftOut();
+        }
+
+        document.addEventListener('toggle', (e) => {
+            const reason = e.target.dataset?.reason;
+            if (!reason || !leftOut.open) return;
+            if (e.target.open) leftOut.open.add(reason); else leftOut.open.delete(reason);
+        }, true);
+
+        document.addEventListener('click', async (e) => {
+            if (!e.target.closest('#count-left-out')) return;
+            leftOut = { state: 'busy' };
+            drawLeftOut();
+            announce('Counting files that are not indexed');
+            try {
+                const response = await fetch('/api/check?content=0&examples=5');
+                if (response.status === 429) throw new Error('The server is already running a check. Try again when it has finished.');
+                if (!response.ok) throw new Error(`The count failed: HTTP ${response.status}`);
+                leftOut = { state: 'done', report: await response.json(), at: Date.now(), open: new Set() };
+                const total = Object.values(leftOut.report.skipped || {}).reduce((n, r) => n + r.files, 0);
+                announce(`${plural(total, 'file')} not indexed`);
+            } catch (error) {
+                leftOut = { state: 'failed', message: error.message };
+            }
+            drawLeftOut();
+            // The button that was pressed has been replaced: keep the focus there.
+            if (document.activeElement === document.body) document.getElementById('count-left-out')?.focus({ preventScroll: true });
+        });
+
+        function announce(text) {
+            document.getElementById('page-status').textContent = text;
+        }
+
+        // Problems to fix (a busy port, an index owned by another server, low
+        // disk space or inodes).
+        function renderProblems(service) {
+            const problems = (service && service.problems) || [];
+            if (!problems.length) return '';
+            return `
+                <div class="card card-problems">
+                    <h2>${plural(problems.length, 'problem')} to fix</h2>
+                    <ul>${problems.map(p => `<li>${escapeHtml(p)}</li>`).join('')}</ul>
+                </div>`;
+        }
+
+        // Running APIs and where the index is saved.
         function renderService(service) {
             if (!service || !service.persistence) return '';
-            const problems = service.problems || [];
             const row = (label, value) => `
                 <div class="sample-file"><strong>${label}:</strong> ${escapeHtml(value || 'unknown')}</div>`;
             return `
-                <div class="card" style="margin-bottom: 1.5rem;">
+                <div class="card">
                     <h3>Service</h3>
                     <div class="sample-files">
                         ${row('Web UI / REST', service.web_ui)}
                         ${row('gRPC', service.grpc)}
                         ${row('Index persistence', service.persistence)}
                     </div>
-                    ${problems.length > 0 ? `
-                        <div class="sample-files" style="margin-top: 0.75rem;">
-                            <div class="sample-file"><strong>Problems (${problems.length}):</strong></div>
-                            ${problems.map(p => `
-                                <div class="sample-file" style="white-space: normal; color: var(--warn);">${escapeHtml(p)}</div>
-                            `).join('')}
-                        </div>
-                    ` : ''}
                 </div>`;
         }
 
@@ -114,7 +260,7 @@
             const row = (label, value, warn) => `
                 <div class="sample-file"${warn ? ' style="color: var(--warn);"' : ''}><strong>${label}:</strong> ${escapeHtml(value)}</div>`;
             return `
-                <div class="card" style="margin-bottom: 1.5rem;">
+                <div class="card">
                     <h3>Checked against disk</h3>
                     <div class="sample-files">
                         ${row('Files checked', `${n(scrub.files_checked)} (${n(scrub.passes)} full pass${Number(scrub.passes) === 1 ? '' : 'es'})`)}
@@ -127,7 +273,7 @@
                 </div>`;
         }
 
-        function renderDiagnostics(data) {
+        function renderDiagnostics(data, stats) {
             // Every string below comes from the server and, through it, from
             // file names in arbitrary indexed repositories: escape all of them.
             const status = ['healthy', 'degraded', 'unhealthy'].includes(data.status) ? data.status : 'unhealthy';
@@ -137,6 +283,10 @@
             const index = data.index || {};
             const config = data.config || {};
             const summary = data.test_summary || {};
+            const extensions = index.files_by_extension || [];
+            // A refresh keeps the place in every list that was scrolled.
+            const scrolled = new Map([...document.querySelectorAll('.scroll-list')]
+                .map(el => [el.getAttribute('aria-label'), el.scrollTop]));
 
             const content = document.getElementById('content');
             content.innerHTML = `
@@ -149,12 +299,11 @@
                     <button id="refresh-btn" class="btn btn-primary" onclick="loadDiagnostics(true)">Refresh</button>
                 </div>
 
-                ${renderService(data.service)}
-                ${renderScrub(data.scrub)}
+                ${renderProblems(data.service)}
 
                 <div class="cards-grid">
                     <div class="card">
-                        <h3>Index statistics</h3>
+                        <h2>What is indexed</h2>
                         <div class="stat-grid">
                             <div class="stat-item">
                                 <div class="value">${fmtNum(index.num_files)}</div>
@@ -164,56 +313,41 @@
                                 <div class="value">${escapeHtml(index.total_size_human)}</div>
                                 <div class="label" title="Total size of the indexed files">Indexed content</div>
                             </div>
+                        </div>
+                        ${renderFreshness(stats, config)}
+                    </div>
+
+                    <div class="card" id="left-out">${renderLeftOut()}</div>
+                </div>
+
+                <div class="cards-grid">
+                    ${scrollList('Files by extension', extensions.map(ext => `
+                        <div class="extension-item">
+                            <span class="extension-name">${escapeHtml(extensionLabel(ext.extension))}</span>
+                            <span class="extension-count">${plural(ext.count, 'file')}</span>
+                        </div>`), 'extension')}
+                    ${scrollList('Indexed folders', (config.indexed_paths || []).map(listLine), 'folder')}
+                    ${scrollList('Exclude patterns', (config.exclude_patterns || []).map(listLine), 'pattern')}
+                </div>
+
+                <h2 class="section-title">Server and self-checks</h2>
+                <div class="cards-grid">
+                    ${renderService(data.service)}
+                    ${renderScrub(data.scrub)}
+                    <div class="card">
+                        <h3>Index internals</h3>
+                        <div class="stat-grid">
                             <div class="stat-item">
                                 <div class="value">${fmtNum(index.num_trigrams)}</div>
-                                <div class="label">Trigrams</div>
+                                <div class="label" title="Different three-character sequences in the index">Trigrams</div>
                             </div>
                             <div class="stat-item">
                                 <div class="value">${fmtNum(index.dependency_edges)}</div>
-                                <div class="label">Dependencies</div>
+                                <div class="label" title="Imports from one indexed file to another">Dependencies</div>
                             </div>
                         </div>
                     </div>
-
-                    <div class="card">
-                        <h3>Files by extension</h3>
-                        <div class="extension-list" tabindex="0" role="group" aria-label="Files by extension">
-                            ${(index.files_by_extension || []).slice(0, 10).map(ext => `
-                                <div class="extension-item">
-                                    <span class="extension-name">${escapeHtml(extensionLabel(ext.extension))}</span>
-                                    <span class="extension-count">${fmtNum(ext.count)} files</span>
-                                </div>
-                            `).join('')}
-                        </div>
-                    </div>
-
-                    <div class="card">
-                        <h3>Sample indexed files</h3>
-                        <div class="sample-files" tabindex="0" role="group" aria-label="Sample indexed files">
-                            ${(index.sample_files || []).map(f => `
-                                <div class="sample-file">${escapeHtml(f)}</div>
-                            `).join('')}
-                        </div>
-                    </div>
-
-                    <div class="card">
-                        <h3>Configuration</h3>
-                        <div class="sample-files" tabindex="0" role="group" aria-label="Configuration">
-                            <div class="sample-file"><strong>Indexed paths:</strong></div>
-                            ${(config.indexed_paths || []).map(p => `
-                                <div class="sample-file">&nbsp;&nbsp;${escapeHtml(p)}</div>
-                            `).join('')}
-                            ${(config.exclude_patterns || []).length > 0 ? `
-                                <div class="sample-file" style="margin-top: 0.5rem;"><strong>Exclusions:</strong></div>
-                                ${config.exclude_patterns.slice(0, 5).map(p => `
-                                    <div class="sample-file">&nbsp;&nbsp;${escapeHtml(p)}</div>
-                                `).join('')}
-                            ` : ''}
-                            <div class="sample-file" style="margin-top: 0.5rem;">
-                                <strong>File watcher:</strong> ${config.watch_enabled ? 'Enabled' : 'Disabled'}
-                            </div>
-                        </div>
-                    </div>
+                    ${scrollList('Sample indexed files', (index.sample_files || []).map(listLine), 'file', 'picked at random')}
                 </div>
 
                 <div class="test-results">
@@ -245,6 +379,10 @@
                     <span>Server: keyword search (trigram index)</span>
                 </div>
             `;
+            document.querySelectorAll('.scroll-list').forEach(el => {
+                el.scrollTop = scrolled.get(el.getAttribute('aria-label')) || 0;
+            });
+            markScrollable();
         }
 
         // Quote-escaping (same as common.js, which this page does not load) so a

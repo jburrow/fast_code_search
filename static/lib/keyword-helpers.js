@@ -413,6 +413,104 @@ function isKnownLang(name) {
     return KNOWN_LANGS.has(n) || /^[a-z0-9]+$/.test(n);
 }
 
+/** The languages offered after `lang:`, and the files each one means. */
+const LANG_CHOICES = [
+    ['bash', '.sh .bash .zsh'], ['c', '.c .h'], ['cpp', '.cpp .cc .cxx .hpp .hxx .hh .inl'],
+    ['csharp', '.cs'], ['css', '.css .scss'], ['go', '.go'], ['html', '.html .htm'],
+    ['java', '.java'], ['javascript', '.js .jsx .mjs .cjs'], ['json', '.json .jsonc'],
+    ['markdown', '.md .markdown'], ['php', '.php .phtml'], ['python', '.py .pyi .pyw'],
+    ['ruby', '.rb .rake .gemspec'], ['rust', '.rs'], ['toml', '.toml'],
+    ['typescript', '.ts .tsx .mts .cts'], ['yaml', '.yaml .yml'],
+];
+
+/** The filters offered while typing. `more`: a value has to follow. */
+const OPERATOR_CHOICES = [
+    { text: 'file:', hint: 'only files whose path matches, as in file:src/', more: true },
+    { text: 'lang:', hint: 'only one language, as in lang:python', more: true },
+    { text: 'case:yes', hint: 'match upper and lower case exactly', more: false },
+    { text: 'word:yes', hint: 'whole words only', more: false },
+    { text: '-file:', hint: 'leave out files whose path matches', more: true },
+    { text: '-lang:', hint: 'leave out one language', more: true },
+];
+
+/**
+ * Filters that would complete the word before the caret: `fi` offers
+ * `file:`, `lang:py` offers `lang:python`. Nothing is offered in the middle
+ * of a word, for a single letter, or once the filter is complete.
+ * @param {string} query the search box as typed
+ * @param {number} [caret] caret position (default: the end)
+ * @returns {Array<{query: string, caret: number, label: string, hint: string, more: boolean}>}
+ *   `query` and `caret` are the box after taking the suggestion; `more` says
+ *   that the filter still needs a value.
+ */
+function operatorCompletions(query, caret = String(query || '').length) {
+    const s = String(query || '');
+    if (caret < s.length && !/\s/.test(s[caret])) return [];
+    const word = /\S*$/.exec(s.slice(0, caret))[0];
+    if (word.length < 2) return [];
+    const start = caret - word.length;
+    const complete = (text, hint, more) => {
+        // A finished filter gets a space after it, ready for the next word.
+        const gap = more || caret < s.length ? '' : ' ';
+        return {
+            query: s.slice(0, start) + text + gap + s.slice(caret),
+            caret: start + text.length + gap.length,
+            label: text,
+            hint,
+            more,
+        };
+    };
+    const lang = /^(-?lang:)(.*)$/.exec(word);
+    if (lang) {
+        const typed = lang[2].toLowerCase();
+        return LANG_CHOICES
+            .filter(([name]) => name.startsWith(typed) && name !== typed)
+            .map(([name, files]) => complete(lang[1] + name, files, false));
+    }
+    return OPERATOR_CHOICES
+        .filter(o => o.text.startsWith(word) && o.text !== word)
+        .map(o => complete(o.text, o.hint, o.more));
+}
+
+/**
+ * The searches the start page may offer, best first in each group. The page
+ * runs them and shows the first of each group that finds something, so an
+ * example never leads to an empty page.
+ */
+const START_EXAMPLES = [
+    ['In some files only', [
+        'TODO file:src/', 'TODO file:test', 'import file:test', 'return file:src/',
+    ].map(query => ({ query }))],
+    ['In one language', [
+        'rust', 'python', 'typescript', 'javascript', 'go', 'java', 'cpp', 'csharp', 'c', 'ruby', 'php',
+    ].map(lang => ({ query: `error lang:${lang}` }))],
+    ['Either word, as a regex', ['TODO|FIXME', 'error|warning', '\\w+Error\\b']
+        .map(query => ({ query, regex: true }))],
+    ['Where a name is defined', ['main', 'init', 'get', 'test'].map(query => ({ query, symbols: true }))],
+].map(([label, tries]) => tries.map(t => ({ regex: false, symbols: false, label, ...t })));
+
+/**
+ * What the header says about the index: how many files, from which folders,
+ * and how current.
+ * @param {{num_files?: number, folders?: string[], index?: object}} stats `/api/stats`
+ * @param {number} nowMs
+ * @returns {{files: string, state: string, title: string, warn: boolean}}
+ */
+function indexSummary(stats, nowMs) {
+    const n = Number(stats.num_files) || 0;
+    const folders = stats.folders || [];
+    const named = folders.slice(0, 2).join(', ')
+        + (folders.length > 2 ? ` +${(folders.length - 2).toLocaleString('en-US')} more` : '');
+    const files = `${n.toLocaleString('en-US')} file${n === 1 ? '' : 's'}${named ? ` in ${named}` : ''}`;
+    const trouble = indexFreshnessLabel(stats.index, nowMs);
+    const current = !trouble && stats.index && stats.index.watching && typeof stats.index.synced_at_ms === 'number';
+    const state = trouble ? trouble.text : (current ? 'Up to date' : '');
+    const why = trouble ? trouble.title
+        : (current ? 'The file watcher has applied every change it has seen.' : '');
+    const all = folders.length ? `Indexed folders: ${folders.join(', ')}.` : '';
+    return { files, state, title: [all, why].filter(Boolean).join(' '), warn: !!trouble };
+}
+
 /**
  * Parse a plain-text query exactly like src/search/query_syntax.rs: the
  * `file:`/`lang:`/`deps:`/`rdeps:` filters (and their `-` forms) are
@@ -1417,6 +1515,11 @@ if (typeof module !== 'undefined' && module.exports) {
         searchMetaLabel,
         formatAge,
         indexFreshnessLabel,
+        operatorCompletions,
+        LANG_CHOICES,
+        KNOWN_LANGS,
+        START_EXAMPLES,
+        indexSummary,
         escapeRegex,
         regexToLiteral,
         relaxRegexSpacing,

@@ -91,6 +91,35 @@ search p95 was 4.8 ms during checks and 4.7 ms between them (it was
 224 ms during checks in 0.25.0 and earlier, when the check shared the search
 threads).
 
+## Files that are not indexed
+
+When a file you expect never shows up in results, it may have been left
+out. The check counts the files it came across that fcs does not index, and
+says why. They are not problems and do not change the exit status:
+
+```text
+left out: 1384 files (not counted as problems)
+  binary: 1384
+```
+
+| Reason | Meaning |
+|---|---|
+| `binary` | A binary extension (`.png`, `.mo`), or content that is not text |
+| `too_large` | Over `max_file_size` |
+| `not_utf8` | Not UTF-8, with `transcode_non_utf8` off |
+| `excluded` | Matches `exclude_patterns`, or named in `exclude_files` |
+| `other_extension` | Not in `include_extensions`, when that is set |
+| `gone` | Deleted while the check ran |
+
+`--show-paths` adds example files, and `--json` (or `skipped` in
+`/api/check`) the number of files per extension. **Count them** under
+**Files not indexed** on the web UI's Index page shows the same. It walks
+the indexed folders, so on a very large index it takes a while.
+
+Not in the count: files in a folder that is left out whole (`.git`,
+`node_modules` with an exclude pattern for it), and files that `.gitignore`
+or `.ignore` name. The walk never sees them.
+
 ## The background scrub
 
 The server also checks itself continuously, a few files at a time
@@ -105,8 +134,8 @@ The server also checks itself continuously, a few files at a time
   logged as a warning, counted, and queued for the watcher to index again.
 - The invariants are checked every hour (`scrub_invariants_minutes`).
 
-The counts are in `fcs check --live`, on the diagnostics page (Index
-scrub) and in `/api/diagnostics` under `scrub`. Any non-zero drift is
+The counts are in `fcs check --live`, on the Index page (Checked
+against disk) and in `/api/diagnostics` under `scrub`. Any non-zero drift is
 worth reporting: it means a change was lost and would have stayed lost.
 
 ## Where the checks also run

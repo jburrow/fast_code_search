@@ -18,6 +18,17 @@ can load there with parts of its styling missing.
   Focusing the box lists recent searches (kept in this browser): one
   counts once you press Enter, pause for two seconds or move on to the
   results.
+- While the box is empty the page offers up to four searches to try (in some
+  files, in one language, a regex, a definition) and your last five. The
+  examples are ones that find something in your index: the page tries them
+  first, once per browser tab, and leaves out any that find nothing.
+- As you type the start of a filter (`fi`, `la`, `ca`, `wo`, or `-f` and
+  `-l` to leave files out), the box offers it with a line on what it does;
+  after `lang:` it lists the languages. Pick one with ↓ and Enter, or a
+  click. It is only an offer: Enter without ↓ searches for what you typed.
+  **REGEX** has no filters, so nothing is offered there.
+- The header says how many files are indexed, from which folders, and
+  whether the index is up to date. Click it for the Index page.
 - **REGEX**, **SYMBOLS** and **REFERENCES** switch modes; **FILTER** opens
   page size, context lines and the path filters (**SEARCH ONLY
   IN** and **SKIP PATHS**: globs separated by `,` or `;`). While a path
@@ -146,7 +157,7 @@ The buttons above the file act on the selected line (the marked one):
 | Where | Key | Does |
 |---|---|---|
 | Anywhere | `/` or Ctrl+K (⌘K) | Go to the search box |
-| Search box | ↓ | Into the results, once they are for what the box says |
+| Search box | ↓ | To the filters offered, if there are any; else into the results, once they are for what the box says |
 | Search box | ↑ | Recent searches containing what you typed |
 | Search box | Esc | Close the recent searches; again to leave the box |
 | Results | `j` `k` or ↓ ↑ | Next or previous hit |
@@ -184,6 +195,11 @@ its source. Pick a file on the left (most connected first) and switch view:
 - **Module map**: folders laid out so each only imports folders to its
   left; red marks import cycles.
 
+Above the source are the files that import it and the files it imports, ten
+of each, most connected first. **Show all 61** lists the rest in place, in
+a box that scrolls. The server lists at most 500 for one side; over that
+the link says "Show 500 of 799" and the list ends with "+299 more".
+
 Click a box to read the file (import lines are marked beside its
 scrollbar) and a line to open the import statement it stands for; double-click (or Enter) to centre the graph on it. Import lines
 in the source are highlighted and link to their target; imports of
@@ -217,11 +233,17 @@ header, which previews on hover the same way. The choice is kept in your browser
 
 ## Other pages
 
-- **Index** (`/diagnostics.html`): file counts, extension breakdown, the
-  configuration in effect, and self-tests that search for sampled files.
-  Its **Service** card says whether the web UI and gRPC started, where the
-  index is saved (or that it is memory only or read-only), and any startup
-  or storage problems. When there are some, the search page shows "Server
+- **Index** (`/diagnostics.html`): what is indexed and how current it is,
+  then every file extension, folder and exclude pattern. **Files not
+  indexed** counts on request the files that were left out and says why
+  (binary, too large, not UTF-8, excluded, another extension), with
+  examples; see
+  [Checking a live index](../guides/checking-the-index.md#files-that-are-not-indexed).
+  Below are the **Service** card (whether the web UI and gRPC started, and
+  where the index is saved, or that it is memory only or read-only), the
+  background check against the disk, and self-tests that search for sampled
+  files. Startup and storage problems are listed at the top of the page.
+  When there are some, the search page shows "Server
   started with N problems" with a link to it.
 - **Docs** (`/docs.html`): a one-page cheat sheet (query operators, regex,
   keys, `fcs` and MCP, the main API calls) with links into this book.

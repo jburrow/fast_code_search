@@ -64,3 +64,9 @@ test('capModuleMap keeps the most connected folders and their edges', () => {
     assert.equal(capped.hidden, 1);
     assert.equal(G.capModuleMap(map, 5).hidden, 0);
 });
+
+test('showAllLabel says when the server cannot list every file', () => {
+    assert.equal(G.showAllLabel(61), 'Show all 61');
+    assert.equal(G.showAllLabel(500), 'Show all 500');
+    assert.equal(G.showAllLabel(1799), 'Show 500 of 1,799');
+});

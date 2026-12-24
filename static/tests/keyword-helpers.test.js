@@ -920,3 +920,73 @@ test('outlineKind: a Rust impl block is not called a class', () => {
     assert.equal(H.outlineKind('struct', 'rust'), 'struct');
     assert.equal(H.outlineKind('class', 'python'), 'class');
 });
+
+// ---------- filters offered while typing ----------
+
+const offered = (query, caret) => H.operatorCompletions(query, caret).map(c => c.label);
+
+test('operatorCompletions offers the filters that start with the word being typed', () => {
+    assert.deepEqual(offered('TODO fi'), ['file:']);
+    assert.deepEqual(offered('la'), ['lang:']);
+    assert.deepEqual(offered('case:'), ['case:yes']);
+    assert.deepEqual(offered('wor'), ['word:yes']);
+    assert.deepEqual(offered('x -f'), ['-file:']);
+    // One letter, other words, a complete filter, a finished word: nothing.
+    for (const q of ['', 'f', '-', 'TODO', 'find', 'file:', 'file:src/', 'word:yes', 'fi ', 'FI']) {
+        assert.deepEqual(offered(q), [], JSON.stringify(q));
+    }
+});
+
+test('operatorCompletions replaces only the word before the caret', () => {
+    const [c] = H.operatorCompletions('fi TODO', 2);
+    assert.equal(c.query, 'file: TODO');
+    assert.equal(c.caret, 5);
+    assert.equal(c.more, true);
+    assert.deepEqual(offered('fi TODO', 1), []); // inside the word
+    const [y] = H.operatorCompletions('Get ca');
+    assert.equal(y.query, 'Get case:yes '); // what was typed keeps its case
+    assert.equal(y.caret, y.query.length);
+});
+
+test('operatorCompletions completes languages, each a name the server knows', () => {
+    assert.deepEqual(offered('x lang:py'), ['lang:python']);
+    assert.deepEqual(offered('x -lang:ja'), ['-lang:java', '-lang:javascript']);
+    assert.deepEqual(offered('lang:rust'), []);
+    assert.deepEqual(offered('lang:c'), ['lang:cpp', 'lang:csharp', 'lang:css']);
+    assert.equal(offered('lang:').length, H.LANG_CHOICES.length);
+    for (const [name] of H.LANG_CHOICES) assert.ok(H.KNOWN_LANGS.has(name), name);
+    // The files named beside each language are the server's (lang_globs).
+    const rust = require('node:fs').readFileSync(path.join(__dirname, '../../src/search/query_syntax.rs'), 'utf8');
+    for (const [name, files] of H.LANG_CHOICES) {
+        const arm = rust.split('\n').find(l => l.includes('=> &[') && l.split('=>')[0].includes(`"${name}"`));
+        assert.ok(arm, name);
+        assert.deepEqual(files.split(' '), [...arm.split('=>')[1].matchAll(/"([^"]+)"/g)].map(m => `.${m[1]}`), name);
+    }
+});
+
+test('START_EXAMPLES: four groups, and lang: names the server knows', () => {
+    assert.equal(H.START_EXAMPLES.length, 4);
+    for (const e of H.START_EXAMPLES.flat()) {
+        assert.ok(e.query.length >= 3 && e.label, e.query);
+        const lang = /lang:(\S+)/.exec(e.query);
+        if (lang) assert.ok(H.KNOWN_LANGS.has(lang[1]), lang[1]);
+    }
+});
+
+// ---------- the header's summary of the index ----------
+
+test('indexSummary names the folders and how current the index is', () => {
+    const live = { watching: true, synced_at_ms: 1000 };
+    const s = (stats) => H.indexSummary(stats, 2000);
+    assert.equal(s({ num_files: 6624, folders: ['tokio', 'Django'], index: live }).files, '6,624 files in tokio, Django');
+    assert.equal(s({ num_files: 6624, folders: ['tokio'], index: live }).state, 'Up to date');
+    assert.equal(s({ num_files: 1, folders: ['a', 'b', 'c', 'd'] }).files, '1 file in a, b +2 more');
+    assert.match(s({ num_files: 1, folders: ['a', 'b', 'c'] }).title, /a, b, c/);
+    assert.equal(s({ num_files: 0, folders: [] }).files, '0 files');
+    // Behind, unknown or still building: never "up to date"
+    const behind = s({ num_files: 5, index: { ...live, pending_changes: 3 } });
+    assert.match(behind.state, /3 file changes to apply/);
+    assert.equal(behind.warn, true);
+    assert.equal(s({ num_files: 5, index: { watching: true } }).state, '');
+    assert.match(s({ num_files: 5, index: { watching: false, synced_at_ms: 1000 } }).state, /watching off/);
+});

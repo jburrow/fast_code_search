@@ -26,6 +26,7 @@
 
 use crate::config::IndexerConfig;
 use crate::search::engine::{FileCheck, InvariantReport};
+use crate::search::file_discovery::{add_skip, SkipReason, Skips};
 use crate::search::{engine_lock, FileDiscoveryIterator, PartialIndexedFile, SearchEngine};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -85,6 +86,12 @@ pub struct IntegrityReport {
     /// in the index), `extra` (in the index, but gone or excluded now),
     /// `unreadable` (on disk, can't be read).
     pub discovery: BTreeMap<String, usize>,
+    /// Files the walk came across that fcs does not index, by reason:
+    /// `binary`, `too_large`, `not_utf8`, `excluded`, `other_extension`
+    /// (examples: `skipped.binary`, …). Not problems. Files in folders left
+    /// out whole, and files an ignore file names, are not counted.
+    #[serde(default)]
+    pub skipped: Skips,
     /// Changes the watcher still had to apply when the check ended.
     pub pending_changes: usize,
     /// Folders the last scan could not read: their files are not indexed,
@@ -196,6 +203,28 @@ impl IntegrityReport {
                 &self.discovery,
             ),
             None => line(&mut out, "discovery: not run".into()),
+        }
+        if !self.skipped.is_empty() {
+            line(
+                &mut out,
+                format!(
+                    "left out: {} files (not counted as problems)",
+                    self.skipped.values().map(|s| s.files).sum::<usize>()
+                ),
+            );
+            for (reason, skipped) in &self.skipped {
+                line(&mut out, format!("  {reason}: {}", skipped.files));
+                if with_paths {
+                    for e in self
+                        .examples
+                        .get(&format!("skipped.{reason}"))
+                        .into_iter()
+                        .flatten()
+                    {
+                        line(&mut out, format!("    {e}"));
+                    }
+                }
+            }
         }
         if self.awaiting_branch_rescan > 0 {
             line(
@@ -459,6 +488,7 @@ fn check_on_this_pool(
             }
         }
         report.on_disk = Some(diff.on_disk);
+        report.skipped = std::mem::take(&mut diff.skipped);
         let e = read(engine);
         for (kind, paths) in [
             ("missing", &diff.missing),
@@ -467,6 +497,19 @@ fn check_on_this_pool(
         ] {
             for p in paths {
                 report.add("discovery", kind, e.make_display_path(p), opts.examples);
+            }
+        }
+        for (reason, skipped) in &report.skipped {
+            let examples: Vec<String> = skipped
+                .examples
+                .iter()
+                .take(opts.examples)
+                .map(|p| e.make_display_path(p))
+                .collect();
+            if !examples.is_empty() {
+                report
+                    .examples
+                    .insert(format!("skipped.{reason}"), examples);
             }
         }
         for p in waiting {
@@ -651,6 +694,8 @@ pub struct DiscoveryDiff {
     pub extra: Vec<PathBuf>,
     /// On disk, not in the index, and can't be read.
     pub unreadable: Vec<PathBuf>,
+    /// On disk, and left out by the settings or for what they hold.
+    pub skipped: Skips,
 }
 
 impl DiscoveryDiff {
@@ -690,6 +735,7 @@ impl DiscoveryDiff {
             missing: keep(&self.missing, again.missing),
             extra: keep(&self.extra, again.extra),
             unreadable: keep(&self.unreadable, again.unreadable),
+            skipped: again.skipped,
         }
     }
 }
@@ -703,11 +749,24 @@ pub fn discovery_diff(engine: &Arc<RwLock<SearchEngine>>, config: &IndexerConfig
         .filter_map(|p| std::fs::canonicalize(crate::config::expand_path(p, None)).ok())
         .map(|p| p.to_string_lossy().into_owned())
         .collect();
-    let walked: HashSet<PathBuf> =
-        FileDiscoveryIterator::new(&config.discovery_config(roots.clone()))
-            .filter(|p| !config.is_file_excluded(p))
-            .map(|p| p.canonicalize().unwrap_or(p))
-            .collect();
+    let mut excluded_files = Vec::new();
+    let mut walk =
+        FileDiscoveryIterator::new(&config.discovery_config(roots.clone())).counting_skips();
+    let walked: HashSet<PathBuf> = walk
+        .by_ref()
+        .filter(|p| {
+            let excluded = config.is_file_excluded(p);
+            if excluded {
+                excluded_files.push(p.clone());
+            }
+            !excluded
+        })
+        .map(|p| p.canonicalize().unwrap_or(p))
+        .collect();
+    let mut skipped = walk.take_skips();
+    for p in &excluded_files {
+        add_skip(&mut skipped, SkipReason::Excluded, p);
+    }
     let indexed: HashSet<PathBuf> = {
         let e = read(engine);
         roots
@@ -719,30 +778,27 @@ pub fn discovery_diff(engine: &Arc<RwLock<SearchEngine>>, config: &IndexerConfig
     // Discovered but not indexed: read it to see whether the indexer would
     // index it (it skips binary content and, without transcoding, non-UTF-8).
     let candidates: Vec<&PathBuf> = walked.difference(&indexed).collect();
-    let classified: Vec<(PathBuf, Option<bool>)> = candidates
+    let classified: Vec<(PathBuf, std::io::Result<Option<SkipReason>>)> = candidates
         .par_iter()
         .map(|p| {
-            let state = match PartialIndexedFile::process_checked(
-                p,
-                config.transcode_non_utf8,
-                config.max_file_size,
-            ) {
-                Ok(Some(_)) => Some(true),
-                Ok(None) => Some(false),
-                Err(_) => None,
-            };
-            ((*p).clone(), state)
+            let reason =
+                PartialIndexedFile::skip_reason(p, config.transcode_non_utf8, config.max_file_size);
+            ((*p).clone(), reason)
         })
         .collect();
     let mut diff = DiscoveryDiff::default();
     let mut not_indexable = 0;
     for (path, state) in classified {
         match state {
-            Some(true) => diff.missing.push(path),
-            Some(false) => not_indexable += 1,
-            None => diff.unreadable.push(path),
+            Ok(None) => diff.missing.push(path),
+            Ok(Some(reason)) => {
+                not_indexable += 1;
+                add_skip(&mut skipped, reason, &path);
+            }
+            Err(_) => diff.unreadable.push(path),
         }
     }
+    diff.skipped = skipped;
     diff.on_disk = walked.len() - not_indexable;
     diff.extra = indexed.difference(&walked).cloned().collect();
     diff.missing.sort();
@@ -974,18 +1030,72 @@ mod tests {
             missing: vec![p("/r/lost.rs"), p("/r/new_then_indexed.rs")],
             extra: vec![p("/r/stale.rs"), p("/r/renamed_from.rs")],
             unreadable: vec![p("/r/locked.rs"), p("/r/gone_meanwhile.rs")],
+            skipped: Skips::new(),
         };
         let again = DiscoveryDiff {
             on_disk: 11,
             missing: vec![p("/r/lost.rs"), p("/r/renamed_during_second.rs")],
             extra: vec![p("/r/stale.rs"), p("/r/deleted_during_second.rs")],
             unreadable: vec![p("/r/locked.rs")],
+            skipped: Skips::new(),
         };
         let kept = first.still_in(again);
         assert_eq!(kept.on_disk, 11);
         assert_eq!(kept.missing, vec![p("/r/lost.rs")]);
         assert_eq!(kept.extra, vec![p("/r/stale.rs")]);
         assert_eq!(kept.unreadable, vec![p("/r/locked.rs")]);
+    }
+
+    /// Every file the walk comes across is either to index or counted as
+    /// left out, once, under its reason, with an example.
+    #[test]
+    fn check_counts_left_out_files_by_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        for (name, content) in [
+            ("a.py", &b"x = 1\n"[..]),
+            ("blob.mo", b"\x00\x01binary"),
+            ("logo.PNG", b"\x89PNG"),
+            ("big.txt", &[b'x'; 3000]),
+            ("latin.txt", b"caf\xe9 cr\xe8me\n"),
+            ("app.min.js", b"var x;\n"),
+            ("named.txt", b"left out by name\n"),
+        ] {
+            std::fs::write(root.join(name), content).unwrap();
+        }
+        let config = IndexerConfig {
+            paths: vec![root.to_string_lossy().to_string()],
+            exclude_patterns: vec!["**/*.min.js".into()],
+            exclude_files: vec![root.join("named.txt").to_string_lossy().to_string()],
+            max_file_size: 2000,
+            transcode_non_utf8: false,
+            ..Default::default()
+        };
+        let engine = build(&config);
+        let report = check(&engine, &config, &IntegrityOptions::default());
+        assert_eq!(report.problems(), 0, "{report:?}");
+        assert_eq!((report.files, report.on_disk), (1, Some(1)));
+        let counts: Vec<(&str, usize)> = report
+            .skipped
+            .iter()
+            .map(|(k, s)| (k.as_str(), s.files))
+            .collect();
+        assert_eq!(
+            counts,
+            [
+                ("binary", 2),
+                ("excluded", 2),
+                ("not_utf8", 1),
+                ("too_large", 1)
+            ]
+        );
+        assert_eq!(report.skipped["binary"].by_extension["mo"], 1);
+        assert_eq!(report.skipped["binary"].by_extension["PNG"], 1);
+        assert!(report.examples["skipped.too_large"][0].ends_with("big.txt"));
+        let text = report.render(false);
+        assert!(text.contains("left out: 6 files"), "{text}");
+        assert!(!text.contains("big.txt"), "{text}");
+        assert!(report.render(true).contains("big.txt"));
     }
 
     /// Clean after a build; then, with nothing watching, a changed, a

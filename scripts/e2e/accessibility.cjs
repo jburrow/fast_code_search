@@ -137,7 +137,13 @@ async function main() {
 
         // --- Every page, in every theme.
         const views = {
-            'start page': async (page) => { await page.goto(`${base}/`); },
+            'start page': async (page) => { await page.goto(`${base}/`); await page.waitForSelector('#start-examples .suggestion-btn'); },
+            filters: async (page) => {
+                await page.goto(`${base}/`);
+                await page.locator('#query').pressSequentially('def lang:');
+                await page.waitForSelector('.history-filter');
+                await page.keyboard.press('ArrowDown');
+            },
             results: async (page) => {
                 await page.goto(link);
                 await results(page);
@@ -170,7 +176,7 @@ async function main() {
                     .filter(([shown, said]) => !said.startsWith(shown)).map(pair => pair.join(' / ')));
                 check(misnamed.length === 0, `graph boxes are not named by what they show: ${misnamed[0]}`);
             },
-            index: async (page) => { await page.goto(`${base}/diagnostics.html`); await page.waitForSelector('.status-banner'); },
+            index: async (page) => { await page.goto(`${base}/diagnostics.html`); await page.click('#count-left-out'); await page.waitForSelector('#left-out .value'); },
             docs: async (page) => { await page.goto(`${base}/docs.html`); },
         };
         for (const theme of axe ? THEMES : []) {

@@ -30,11 +30,6 @@ const searchMetaEl = document.getElementById('search-meta');
 const moreFilesBtn = document.getElementById('more-files-btn');
 const searchHistoryDropdown = document.getElementById('search-history-dropdown');
 
-// Stats elements
-const statFiles = document.getElementById('stat-files');
-const statTrigrams = document.getElementById('stat-trigrams');
-const statDeps = document.getElementById('stat-deps');
-
 // Progress elements
 const progressPanel = document.getElementById('progress-panel');
 const progressBar = document.getElementById('progress-bar');
@@ -253,14 +248,45 @@ function clearHistory() {
     hideHistoryDropdown();
 }
 
-function showHistoryDropdown(filter) {
+function showHistoryDropdown() {
     showSearchHistoryDropdown(searchHistoryDropdown, queryInput, LS_HISTORY_KEY,
         (selectedQuery) => {
             queryInput.value = selectedQuery;
             submitSearch();
         },
-        () => showHistoryDropdown(queryInput.value.trim())
+        () => showHistoryDropdown(),
+        // A regex takes no filters: `file:` in one is just text.
+        regexModeCheckbox?.checked ? [] : operatorCompletions(queryInput.value, queryInput.selectionStart ?? undefined),
+        takeCompletion
     );
+}
+
+/**
+ * Put a filter picked from the list into the box. One that still needs a
+ * value waits for it (after `lang:` the list shows the languages); a complete
+ * one searches.
+ */
+function takeCompletion(completion) {
+    queryInput.value = completion.query;
+    queryInput.focus();
+    queryInput.setSelectionRange(completion.caret, completion.caret);
+    if (completion.more) {
+        debouncedSearch.cancel();
+        settleHistory.cancel();
+        showHistoryDropdown();
+    } else {
+        hideHistoryDropdown();
+        debouncedSearch();
+        settleHistory();
+    }
+}
+
+/** The filter the arrow keys are on in the list, if it still needs a value. */
+function pickedUnfinishedFilter() {
+    const picked = searchHistoryDropdown?.querySelector('.history-filter.history-picked');
+    if (!picked) return null;
+    const completion = { query: picked.dataset.query, caret: Number(picked.dataset.caret) };
+    return completion.query[completion.caret - 1] === ':' ? { ...completion, more: true } : null;
 }
 
 function hideHistoryDropdown() {
@@ -440,11 +466,15 @@ const searchReadiness = new SearchReadinessManager({
     searchInputId: 'query',
     resultsContainerId: 'results',
     searchSectionId: 'search-section',
-    additionalInputIds: ['include-filter', 'exclude-filter', 'max-results', 'case-mode', 'regex-mode', 'symbols-mode', 'references-mode', 'context-lines'],
+    additionalInputIds: ['include-filter', 'exclude-filter', 'max-results', 'case-mode', 'regex-mode', 'symbols-mode', 'references-mode', 'context-lines', 'search-btn-phone'],
+    showEmpty: () => showStartPage(),
     onReadyChange: (isReady, status) => {
         if (isReady && queryInput.value.trim()) {
             // If user typed while waiting, trigger search now
             performSearch({ trigger: 'option' });
+        } else if (isReady) {
+            // The start page's examples need the finished index.
+            fetchStats().then(() => { if (resultsContainer.querySelector('.start-page')) showStartExamples(); });
         }
     }
 });
@@ -533,16 +563,29 @@ async function fetchStats() {
         const response = await fetch(`${API_BASE}/api/stats`);
         if (!response.ok) throw new Error('Failed to fetch stats');
         
-        const stats = await response.json();
-        updateStat('stat-files', formatNumber(stats.num_files));
-        updateStat('stat-content', formatBytes(stats.total_content_bytes || 0));
-        updateStat('stat-size', formatBytes(stats.total_size));
-        updateStat('stat-trigrams', formatNumber(stats.num_trigrams));
-        updateStat('stat-deps', formatNumber(stats.dependency_edges || 0));
+        updateIndexSummary(await response.json());
     } catch (error) {
         console.error('Failed to fetch stats:', error);
-        ['stat-files', 'stat-content', 'stat-size', 'stat-trigrams', 'stat-deps'].forEach(id => updateStat(id, '-'));
     }
+}
+
+// What the header last heard about the index; each source sends a part of it
+// (/api/stats all, the progress stream no folders, a search only `index`).
+const _indexStats = {};
+
+function updateIndexSummary(stats) {
+    for (const key of ['num_files', 'folders', 'index']) {
+        if (stats[key] !== undefined && stats[key] !== null) _indexStats[key] = stats[key];
+    }
+    const link = document.getElementById('header-index');
+    if (!link || _indexStats.num_files === undefined) return;
+    const summary = indexSummary(_indexStats, Date.now());
+    document.getElementById('header-files').textContent = summary.files;
+    const state = document.getElementById('header-state');
+    state.textContent = summary.state;
+    state.classList.toggle('header-warn', summary.warn);
+    link.title = `${summary.title} Open the Index page.`.trim();
+    link.hidden = false;
 }
 
 // Progress WebSocket instance (real-time updates)
@@ -639,14 +682,8 @@ function updateProgressUI(status) {
         progressMessage.textContent = status.message || '';
     }
     
-    // Update stats from WebSocket message (no separate HTTP request needed)
-    if (status.num_files !== undefined) {
-        updateStat('stat-files', formatNumber(status.num_files));
-        updateStat('stat-content', formatBytes(status.total_content_bytes || 0));
-        updateStat('stat-size', formatBytes(status.total_size || 0));
-        updateStat('stat-trigrams', formatNumber(status.num_trigrams || 0));
-        updateStat('stat-deps', formatNumber(status.dependency_edges || 0));
-    }
+    // `index` is absent while the engine is busy, and the counts are then 0.
+    if (status.index) updateIndexSummary(status);
 }
 
 // ============================================
@@ -1224,7 +1261,7 @@ async function performSearch(opts = {}) {
         _currentSearch = null;
         resetRenderState();
         resultsHeader.style.display = 'none';
-        resultsContainer.innerHTML = '<div class="empty-state"><p>Enter a search query to find code</p></div>';
+        showStartPage();
         return;
     }
 
@@ -1268,6 +1305,78 @@ async function performSearch(opts = {}) {
             showError('results', searchErrorText(error));
         }
     }
+}
+
+// ============================================
+// START PAGE (nothing searched yet)
+// ============================================
+
+const RECENT_SHOWN = 5;
+
+/** Examples to click and the latest searches, while the box is empty. */
+function showStartPage() {
+    const recent = loadHistory().slice(0, RECENT_SHOWN);
+    resultsContainer.innerHTML = `<div class="empty-state start-page">
+        <p>Enter a search query to find code</p>
+        <div id="start-examples" hidden></div>
+        ${recent.length ? `<h2>Recent searches</h2><div class="suggestion-list">${recent.map((q, i) =>
+            `<button type="button" class="suggestion-btn" data-recent="${i}"><code>${escapeHtml(q)}</code></button>`).join('')}</div>` : ''}
+    </div>`;
+    resultsContainer.querySelectorAll('[data-recent]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            queryInput.value = recent[Number(btn.dataset.recent)];
+            submitSearch();
+        });
+    });
+    showStartExamples();
+}
+
+/** The first search of each example group that finds something here. */
+async function findStartExamples() {
+    // Once per tab and set of folders: a reload does not search again.
+    const key = 'fcs_start_examples:' + (_indexStats.folders || []).join(';');
+    try {
+        const saved = JSON.parse(sessionStorage.getItem(key));
+        if (Array.isArray(saved) && saved.length) return saved;
+    } catch (_) { /* none saved */ }
+    const found = (await Promise.all(START_EXAMPLES.map(async (tries) => {
+        for (const example of tries) {
+            const params = new URLSearchParams({ q: example.query, max: '1' });
+            if (example.regex) { params.set('regex', 'true'); params.set('case', 'false'); }
+            if (example.symbols) params.set('symbols', 'true');
+            const response = await fetch(`${API_BASE}/api/search?${params}`);
+            // Busy or failing: offer nothing rather than keep asking.
+            if (!response.ok) return null;
+            if ((await response.json()).results.length) return example;
+        }
+        return null;
+    }))).filter(Boolean);
+    try { sessionStorage.setItem(key, JSON.stringify(found)); } catch (_) { /* storage unavailable */ }
+    return found;
+}
+
+async function showStartExamples() {
+    if (!searchReadiness.isReady || !_indexStats.num_files) return;
+    let examples;
+    try { examples = await findStartExamples(); } catch (_) { return; }
+    const box = document.getElementById('start-examples');
+    if (!box || !examples.length) return;
+    box.innerHTML = `<h2>Try one of these</h2><div class="suggestion-list">${suggestionButtonsHtml(examples)}</div>`;
+    box.hidden = false;
+    box.querySelectorAll('[data-suggestion]').forEach(btn => {
+        btn.addEventListener('click', () => applyExample(examples[Number(btn.dataset.suggestion)]));
+    });
+}
+
+/** Run an example with exactly its own mode, whatever was switched on. */
+function applyExample(example) {
+    queryInput.value = example.query;
+    modeCheckboxes().forEach(cb => { cb.checked = false; });
+    if (caseModeCheckbox) caseModeCheckbox.checked = false;
+    if (example.regex && regexModeCheckbox) regexModeCheckbox.checked = true;
+    if (example.symbols && symbolsModeCheckbox) symbolsModeCheckbox.checked = true;
+    syncToggleVisuals();
+    submitSearch();
 }
 
 // ============================================
@@ -1497,6 +1606,7 @@ function renderSearch(search, durationMs, opts = {}) {
             : '';
         moreFilesBtn.onclick = more ? () => performSearch({ trigger: 'option', maxFiles: more.maxFiles }) : null;
     }
+    updateIndexSummary({ index: data.index });
     const freshnessEl = document.getElementById('index-freshness');
     const freshness = indexFreshnessLabel(data.index, Date.now());
     if (freshnessEl) {
@@ -3451,24 +3561,27 @@ function runInitialSearchFromUrl() {
 // EVENT LISTENERS
 // ============================================
 
-queryInput.addEventListener('input', (e) => {
+queryInput.addEventListener('input', () => {
     debouncedSearch();
     settleHistory();
-    showHistoryDropdown(e.target.value.trim());
+    showHistoryDropdown();
 });
 // With the box's results on the page, ↓ goes to them and ↑ to the recent
 // searches; before that, or once a recent search is picked, both walk the
-// recent searches.
+// recent searches. While the list offers filters for the word being typed, ↓
+// goes to those first.
 queryInput.addEventListener('keydown', (e) => {
     const listOpen = !!searchHistoryDropdown && searchHistoryDropdown.style.display !== 'none';
     const picked = listOpen && Number(searchHistoryDropdown.dataset.focusedIdx) >= 0;
     const resultsShown = !!_currentSearch && _currentSearch.query === queryInput.value.trim() && totalResultGroups() > 0;
     if (e.key === 'ArrowDown') {
         e.preventDefault();
-        if (resultsShown && !picked) {
+        const offering = listOpen && !!searchHistoryDropdown.querySelector('.history-filter');
+        if (resultsShown && !picked && !offering) {
             hideHistoryDropdown();
             selectResult(Math.max(0, _selectedGroupIndex), Math.max(0, _selectedHitIndex));
         } else {
+            if (!listOpen) showHistoryDropdown();
             navigateHistoryDropdown(1);
         }
         return;
@@ -3485,6 +3598,12 @@ queryInput.addEventListener('keydown', (e) => {
         return;
     }
     if (e.key === 'Enter') {
+        const unfinished = listOpen && pickedUnfinishedFilter();
+        if (unfinished) {
+            e.preventDefault();
+            takeCompletion(unfinished);
+            return;
+        }
         hideHistoryDropdown();
         // Explicit submit: cancels the pending debounce and records history.
         submitSearch();
@@ -3495,10 +3614,10 @@ queryInput.addEventListener('blur', () => {
     recordSettledQuery();
 });
 queryInput.addEventListener('focus', () => {
-    // The page focuses the box as it loads. On a link to a search, recent
-    // searches would open over its results without anyone asking.
-    if (queryInput.value.trim() && navigator.userActivation?.hasBeenActive === false) return;
-    showHistoryDropdown(queryInput.value.trim());
+    // The page focuses the box as it loads. Recent searches would open over
+    // the results, or over the start page, without anyone asking.
+    if (navigator.userActivation?.hasBeenActive === false) return;
+    showHistoryDropdown();
 });
 document.addEventListener('click', (e) => {
     if (e.target !== queryInput && !searchHistoryDropdown?.contains(e.target)) {
@@ -3572,7 +3691,10 @@ history.replaceState({ typed: false }, '', location.href);
 // Inputs start enabled (optimistic) — health check disables them only on failure.
 checkBackendHealth().then(() => {
     progressWS.start();
-    fetchStats();
+    fetchStats().then(() => {
+        if (resultsContainer.querySelector('.start-page')) showStartExamples();
+    });
+    if (!queryInput.value.trim() && resultsContainer.querySelector('.empty-state')) showStartPage();
     runInitialSearchFromUrl();
     openFileViewFromHash();
 });
