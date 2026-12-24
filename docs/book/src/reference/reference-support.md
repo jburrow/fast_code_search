@@ -48,7 +48,7 @@ reason.
 | TypeScript | yes | yes | partly | yes | **no** | `Foo[]`, `Foo<T>`, `A \| B`, `ns.Type`, type arguments, `type` aliases, `extends` and `implements`, `instanceof`, imports |
 | Go | yes | yes | yes | composite literals (`Item{}`) | n/a | functions as values (`Run: helper`, `cb := helper`), field reads, imports |
 | Java | yes | yes | **partly** | yes | yes | field, parameter, local and generic types, annotations, `Foo.class`, `Foo::bar`, the class in `Util.f()`, casts, imports |
-| C# | **member calls only** | yes | partly | yes | yes | plain calls `Helper()`, generic calls `Make<T>()`, parameter and generic types, attributes, `typeof`, casts, the class in `Util.F()`, `using` |
+| C# | **member calls only** | yes | partly | yes | yes | plain calls `Helper()`, generic calls `Make<T>()`, parameter and generic types, attributes, `typeof`, casts, the class in `Util.F()`, `using`, code in `#else` sections |
 | C | **no** | **no** | **no** | n/a | n/a | everything: no references are recorded |
 | C++ | **no** | **no** | **no** | **no** | **no** | everything: no references are recorded |
 | Ruby | yes | yes | constants | `Item.new` | yes | see below: also returns local variables |
@@ -191,7 +191,7 @@ as a conversion, and both are type mentions.
 
 | Form | Found |
 |---|---|
-| `this.Helper()`, `Util.DoThing()` (the `DoThing`) | yes |
+| `this.Helper()`, `Util.DoThing()` (the `DoThing`), `util?.DoThing()` | yes |
 | `new Item()`, `Item x = …`, field types | yes |
 | `class S : Base, IFace` | yes |
 | Plain calls: `Helper(e)` | **no** |
@@ -200,6 +200,11 @@ as a conversion, and both are type mentions.
 | The class in `Util.DoThing()` | **no** |
 | Attributes (`[Serializable]`), `typeof(Item)`, casts | **no** |
 | `using` lines | **no** |
+| Anything between `#elif` or `#else` and its `#endif` | **no** |
+
+The C# parser skips `#elif` and `#else` sections, so definitions there are
+also missing from symbol search and outlines. The `#if` section is read.
+Text and regex search find both.
 
 ## C and C++
 

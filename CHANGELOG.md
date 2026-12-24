@@ -22,6 +22,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the new `[server] source_link`, such as
   `vscode://file/home/me/code/{path}:{line}`. Without it nothing changes.
 
+### Changed
+
+- **C# symbols and references come from a newer parser** (tree-sitter-c-sharp
+  0.25), which knows C# 15 syntax. Calls written `a?.B()` are now references,
+  and `namespace X;` lines are symbols. Over 7,116 files of Newtonsoft.Json,
+  Dapper and EF Core it finds about 1% more symbols, but two things get
+  worse: code between `#elif` or `#else` and its `#endif` no longer has
+  symbols or references, and a few files it cannot read lose many of theirs.
+  Text and regex search are not affected. A saved index re-reads the symbols
+  of all its files once, on the first start.
+
 ## [0.27.0] - 2026-12-24
 
 Searches that find everything, and servers that don't pause. Three cases
