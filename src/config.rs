@@ -1582,7 +1582,7 @@ scrub_invariants_minutes = 60.0
 /// re-extracted from file content on load instead of restored, so a change
 /// to what is captured (say, TypeScript call sites) reaches an existing
 /// index without a full rebuild. Bump when extraction changes.
-pub const SYMBOL_SCHEMA_TAG: &str = "|sym5";
+pub const SYMBOL_SCHEMA_TAG: &str = "|sym6";
 
 /// Whether an index saved with `fingerprint` used the current extraction.
 pub fn symbols_schema_current(fingerprint: &str) -> bool {
